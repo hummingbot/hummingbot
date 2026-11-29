@@ -206,8 +206,7 @@ class HyperliquidPerpetualDerivative(PerpetualDerivativePyBase):
         szDecimals=1, so it accepts 5 decimals, but a market order priced at
         BestBid * 1.05 quantizes to 0.094605 and the exchange rejects it with
         "Order has invalid price." Rounding to min_price_increment fixes that:
-        the increment is derived from the markPx decimals, which for perpetuals
-        is never finer than szDecimals allows.
+        the increment is derived from szDecimals (10 ** -(MAX_DECIMALS - szDecimals)).
         """
         # HL allows at most 5 significant figures on limitPx
         price = Decimal(str(float(f"{price:.5g}")))
@@ -1040,7 +1039,7 @@ class HyperliquidPerpetualDerivative(PerpetualDerivativePyBase):
                 trading_pair = await self.trading_pair_associated_to_exchange_symbol(symbol=ex_symbol)
                 step_size = Decimal(str(10 ** -coin_info.get("szDecimals")))
 
-                price_size = Decimal(str(10 ** -len(price_info.get("markPx").split('.')[1])))
+                price_size = Decimal(1).scaleb(-(CONSTANTS.MAX_DECIMALS - int(coin_info.get("szDecimals"))))
                 min_order_size = step_size
                 collateral_token = CONSTANTS.CURRENCY
                 return_val.append(
@@ -1067,7 +1066,7 @@ class HyperliquidPerpetualDerivative(PerpetualDerivativePyBase):
                 trading_pair = await self.trading_pair_associated_to_exchange_symbol(symbol=coin_name)
 
                 step_size = Decimal(str(10 ** -dex_info.get("szDecimals")))
-                price_size = Decimal(str(10 ** -len(dex_info.get("markPx").split('.')[1])))
+                price_size = Decimal(1).scaleb(-(CONSTANTS.MAX_DECIMALS - int(dex_info.get("szDecimals"))))
                 min_order_size = step_size
                 collateral_token = quote
 
