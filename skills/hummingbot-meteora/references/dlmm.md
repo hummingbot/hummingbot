@@ -55,9 +55,9 @@ rebalances you expect per day.
 
 ## Not available through the connector
 
-- **Limit orders.** Native DLMM limit orders exist upstream. Emulate one with a
-  one-sided range (`strategies/dlmm-range-order.md`); note that an emulated order
-  converts back if price returns before you close it.
+- **Limit orders.** Native DLMM limit orders exist upstream. The nearest thing here is
+  a one-sided range: quote only below the price to buy, base only above it to sell. It
+  converts back if the price returns before the position is closed.
 - **Ranges over 70 bins at open.** Use a wider bin step, or open several adjacent
   positions.
 - **Pool creation and seeding.** Hand off to Meteora's skill.

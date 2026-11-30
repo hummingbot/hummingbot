@@ -45,8 +45,8 @@ Orca and Raydium, not Meteora. A Meteora slippage failure therefore arrives as
 the LP Rebalancer then starts a replacement at the same 0.05% default, so the failure
 repeats. A DLMM close carries no slippage value and is not affected.
 
-- **The skill's sample controllers** have a `slippage_pct` setting; set it to a workable
-  start (0.5 to 1 for majors, more for volatile pairs).
+- **The skill's sample controllers** have a `slippage_pct` setting (default 1); raise
+  it for volatile pairs.
 - **The core `lp_rebalancer`** has no slippage field and always starts executors at the
   `LPExecutorConfig` default of 0.05%, so it has no config workaround. The real fix is
   in code: add the Meteora codes to `KNOWN` with `slippage=True` (DLMM 6003

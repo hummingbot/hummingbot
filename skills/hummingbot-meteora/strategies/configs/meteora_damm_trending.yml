@@ -1,4 +1,4 @@
-# LPs into trending DAMM v2 pools quoted in SOL. See ../damm-v2-trending.md
+# LPs into trending DAMM v2 pools quoted in SOL. See ../meteora-damm-trending.md
 # dry_run is true: it logs what it would do and sends nothing.
 id: meteora_damm_trending
 controller_name: meteora_damm_trending

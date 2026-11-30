@@ -1,17 +1,18 @@
-"""Check a config for one of the skill's sample controllers against its Meteora DLMM pool.
+"""Check a Meteora controller config before running it.
 
     SOLANA_RPC_URL=... python check_config.py <config>.yml
 
-Loads the file with the config class of the controller it names (read from the skill's
-``references/controllers``, so the controller need not be installed), reads the pool
-from the chain, and works out every range the controller can open at the current price.
-Fails when a range is wider than the connector can open or sits on the wrong side of
-the price. A controller with no range of its own (the hedge, the DAMM v2 scanner) only
-has its config loaded and validated.
+Covers the skill's sample controllers (read from the skill's ``references/controllers``,
+so they need not be installed) and the core LP Rebalancer. It loads the file with the
+controller's own config class, reads the DLMM pool from the chain, and prints every
+range the controller can open at the current price, in prices and in bins. It fails
+when a range is wider than the connector can open. The DAMM v2 scanner has no range:
+its config is only loaded and validated.
 """
 
 import argparse
 import asyncio
+import importlib
 import importlib.util
 import sys
 from decimal import Decimal
@@ -37,8 +38,9 @@ def load_controller(name: str):
     return module
 
 
-def rebalancer_ranges(module, config, price: Decimal) -> list[tuple[str, Decimal, Decimal]]:
-    """Each side's range at ``price``, from the controller's own bounds code."""
+def core_rebalancer_ranges(module, config, price: Decimal, active: int, bin_price) -> list[tuple]:
+    """The core LP Rebalancer: each side's range at ``price``, from the controller's own
+    bounds code, as (label, lower price, upper price, None): its bins follow from the prices."""
     from hummingbot.core.data_type.common import TradeType
 
     controller = SimpleNamespace(config=config)
@@ -46,22 +48,30 @@ def rebalancer_ranges(module, config, price: Decimal) -> list[tuple[str, Decimal
     for side in (TradeType.RANGE, TradeType.BUY, TradeType.SELL):
         lower, upper = module.LPRebalancer._calculate_price_bounds(controller, side, price)
         label = f"{side.name} (opens first)" if side == config.side else side.name
-        ranges.append((label, lower, upper))
+        ranges.append((label, lower, upper, None))
     return ranges
 
 
-def fixed_ranges(module, config, price: Decimal) -> list[tuple[str, Decimal, Decimal]]:
-    """The one range, refused as the controller refuses it when the price has crossed it."""
-    module.MeteoraFixedRange.check_side(SimpleNamespace(config=config), price)
-    return [(config.side.name, config.lower_price, config.upper_price)]
+def meteora_rebalancer_ranges(module, config, price: Decimal, active: int, bin_price) -> list[tuple]:
+    """The Meteora Rebalancer: its first range and the two it opens after a rebalance, as
+    (label, lower price, upper price, bins). It opens by bin, so the bin count is exact."""
+    first = module.first_range(active, config.range_bins, config.base_amount, config.quote_amount, config.spread_bins)
+    return [
+        (label, bin_price(lower), bin_price(upper), upper - lower + 1)
+        for label, (lower, upper) in (
+            ("first position", first),
+            ("after a fall", module.range_above(active, config.bins_if_down, config.spread_bins)),
+            ("after a rise", module.range_below(active, config.bins_if_up, config.spread_bins)),
+        )
+    ]
 
 
+# controller_name -> (config class, where the controller is, how its ranges are worked out).
+# A controller with no range to check has None there: its config is only loaded and validated.
 CONTROLLERS = {
-    "meteora_lp_rebalancer": ("LPRebalancerConfig", rebalancer_ranges),
-    "meteora_fixed_range": ("MeteoraFixedRangeConfig", fixed_ranges),
-    # No range of their own: the config is loaded and validated, nothing is read on chain.
-    "meteora_lp_hedge": ("MeteoraLPHedgeConfig", None),
-    "meteora_damm_trending": ("MeteoraDammTrendingConfig", None),
+    "meteora_rebalancer": ("MeteoraRebalancerConfig", "skill", meteora_rebalancer_ranges),
+    "meteora_damm_trending": ("MeteoraDammTrendingConfig", "skill", None),
+    "lp_rebalancer": ("LPRebalancerConfig", "controllers.generic.lp_rebalancer.lp_rebalancer", core_rebalancer_ranges),
 }
 
 
@@ -76,13 +86,13 @@ async def check(path: Path) -> list[str]:
     name = raw.get("controller_name")
     if name not in CONTROLLERS:
         raise SystemExit(f"controller_name is {name!r}: this check covers {', '.join(sorted(CONTROLLERS))}")
-    config_class, ranges_of = CONTROLLERS[name]
-    module = load_controller(name)
+    config_class, source, ranges_of = CONTROLLERS[name]
+    module = load_controller(name) if source == "skill" else importlib.import_module(source)
     config = getattr(module, config_class)(**raw)
     if ranges_of is None:
         print(f"controller  {name}\nconfig loads and passes the controller's validation; it has no range to check")
         return []
-    if config.lp_provider != "meteora_clmm":
+    if getattr(config, "lp_provider", "meteora_clmm") != "meteora_clmm":
         raise SystemExit(f"lp_provider is {config.lp_provider!r}: this check is for meteora_clmm")
 
     rpc = _common.rpc()
@@ -105,19 +115,22 @@ async def check(path: Path) -> list[str]:
     print(f"pair        {config.trading_pair}: confirm base and quote are the mints above\n")
 
     problems: list[str] = []
-    try:
-        ranges = ranges_of(module, config, price)
-    except ValueError as refusal:
-        return [str(refusal)]
-    for label, lower, upper in ranges:
+
+    def bin_price(bin_id: int) -> Decimal:
+        return dlmm.bin_price(bin_id, step, dx, dy)
+
+    ranges = ranges_of(module, config, price, info["activeBinId"], bin_price)
+    for label, lower, upper, bins in ranges:
         if lower <= 0 or lower >= upper:
             problems.append(f"{label}: invalid bounds [{lower}, {upper}]")
             continue
-        low = dlmm.bin_id_from_price(lower, dx, dy, step, True)
-        high = dlmm.bin_id_from_price(upper, dx, dy, step, False)
-        bins = high - low + 1
+        if bins is None:
+            low = dlmm.bin_id_from_price(lower, dx, dy, step, True)
+            high = dlmm.bin_id_from_price(upper, dx, dy, step, False)
+            bins = high - low + 1
         fits = bins <= dlmm.MAX_OPEN_BINS
-        print(f"{label:<22} [{lower:.6g}, {upper:.6g}]  {bins} bins  {'ok' if fits else 'TOO WIDE'}")
+        width = (upper / lower - 1) * 100
+        print(f"{label:<22} [{lower:.6g}, {upper:.6g}]  {width:.3g}% wide  {bins} bins  {'ok' if fits else 'TOO WIDE'}")
         if not fits:
             problems.append(f"{label}: {bins} bins; this pool opens at most {dlmm.MAX_OPEN_BINS} ({span:.3g}% span)")
     return problems

@@ -1,9 +1,9 @@
 ---
 name: hummingbot-meteora
-description: "Trade and provide liquidity on Meteora (Solana) with Hummingbot's in-process Meteora connectors: pick a DLMM or DAMM v2 pool, size a range that fits the connector's limits, install and run one of the skill's sample controllers (LP rebalancer, hedged LP with a perp or spot hedge, new and trending DAMM v2 pools, fixed range and range orders), read pools and positions on chain, and diagnose failures. Use for any Hummingbot task that names Meteora, DLMM, DAMM v2, meteora_clmm, meteora_amm, bin step, or LP on Solana. For token launches, pool creation, DLMM Pro, DBC, vaults and limit orders, this skill hands off to Meteora's own skill."
+description: "Trade and provide liquidity on Meteora (Solana) with Hummingbot's in-process Meteora connectors: pick a DLMM or DAMM v2 pool, size a range that fits the connector's limits, install and run one of the skill's two sample controllers (a DLMM rebalancer with a hybrid shape, reshaping and swapless rebalancing; new and trending DAMM v2 pools), read pools and positions on chain, and diagnose failures. Use for any Hummingbot task that names Meteora, DLMM, DAMM v2, meteora_clmm, meteora_amm, bin step, or LP on Solana. For token launches, pool creation, DLMM Pro, DBC, vaults and limit orders, this skill hands off to Meteora's own skill."
 license: Apache-2.0
 compatibility: "Runs inside a Hummingbot checkout that has the in-process Solana transaction module (hummingbot/connector/gateway/solana). Scripts need the repo's Python environment (condor_tx_py installed) and a Solana mainnet RPC URL."
-metadata: {"author": "hummingbot", "version": "0.2.0", "connectors": ["meteora_clmm", "meteora_amm"], "upstream_skill": "MeteoraAg/meteora-invent skills/meteora 2.1.0"}
+metadata: {"author": "hummingbot", "version": "0.3.0", "connectors": ["meteora_clmm", "meteora_amm"], "upstream_skill": "MeteoraAg/meteora-invent skills/meteora 2.1.0"}
 ---
 
 # Hummingbot on Meteora
@@ -22,7 +22,7 @@ one runs bots in pools that already exist. `coverage.yaml` records which is whic
 |---|---|---|---|---|---|---|---|---|
 | **DLMM** | `meteora_clmm` | yes | yes | yes | yes | yes | yes | Open is at most 70 bins, one position, one transaction |
 | **DAMM v2** | `meteora_amm` | yes | yes | yes | yes | yes | yes | Position is an NFT over the pool's whole range |
-| DLMM limit orders | none | | | | | | | Emulate with a one-sided range (`strategies/dlmm-range-order.md`) |
+| DLMM limit orders | none | | | | | | | A one-sided range is the nearest thing (`references/dlmm.md`) |
 | DLMM Pro (beta) | none | | | | | | | Hand off |
 | DBC | none | | | | | | | Hand off; graduated pools trade as DAMM v2 |
 | DAMM v1, vaults, locks, farms, zap | none | | | | | | | Hand off |
@@ -75,13 +75,10 @@ key in chat, never print one, never write one to a file.
 |---|---|---|
 | Find a pool worth providing to | `scripts/pools.py --query SOL-USDC` | `references/pools.md` |
 | Understand one pool | `scripts/pool.py <POOL>` | `references/dlmm.md` or `references/damm-v2.md` |
-| Earn fees around the price, hands off | `meteora_lp_rebalancer`, `side: 3` | `strategies/dlmm-rebalancer.md` |
-| Earn fees without the token's price risk | `meteora_lp_hedge` beside a liquidity controller | `strategies/dlmm-hedged.md` |
-| LP into new or trending tokens | `meteora_damm_trending` (dry run first) | `strategies/damm-v2-trending.md` |
-| Buy below or sell above the market with LP fees | `meteora_fixed_range`, one-sided | `strategies/dlmm-range-order.md` |
-| Hold one range and never move it | `meteora_fixed_range`, `side: 3` | `strategies/dlmm-static-range.md` |
-| Accumulate or distribute across a band | `meteora_lp_rebalancer`, BidAsk shape | `strategies/dlmm-bid-ask.md` |
-| Write their own controller | Start from the closest sample | `references/controllers/README.md` |
+| Provide liquidity on DLMM and keep it working as the price moves | `meteora_rebalancer` (dry run first) | `strategies/meteora-rebalancer.md` |
+| LP into new or trending tokens on DAMM v2 | `meteora_damm_trending` (dry run first) | `strategies/meteora-damm-trending.md` |
+| A plain range that follows the price | The core LP Rebalancer, `lp_provider: meteora_clmm` | `controllers/generic/lp_rebalancer/README.md` |
+| Write their own controller | Start from the closer sample | `references/controllers/README.md` |
 | See open positions and unclaimed fees | `scripts/positions.py <WALLET>` | `references/connector.md` |
 | Fix a failed open or close | | `references/troubleshooting.md` |
 | Launch a token, create a pool, DLMM Pro, DBC, limit orders | Hand off to Meteora's skill | `coverage.yaml` |
@@ -109,11 +106,11 @@ endpoint rate-limits position scans.
 
 ## Sample controllers live in this skill
 
-The controllers these strategies run on are files in `references/controllers/`, not in
-Hummingbot's core `controllers/` folder: `meteora_lp_rebalancer`, `meteora_lp_hedge`,
-`meteora_damm_trending` and `meteora_fixed_range`. A controller is copied into
-`controllers/generic/` to run. `references/controllers/README.md` says what each does,
-what it trades through and how far it has been tested.
+Two controllers written for Meteora are files in `references/controllers/`:
+`meteora_rebalancer` (DLMM) and `meteora_damm_trending` (DAMM v2). A controller is
+copied into `controllers/generic/` to run. `references/controllers/README.md` says what
+each does and how far it has been tested. The generic LP Rebalancer stays in
+Hummingbot's core and also works on Meteora.
 
 ## Running a reference strategy
 
@@ -122,7 +119,8 @@ what it trades through and how far it has been tested.
 2. Copy the config from `strategies/configs/` to `conf/controllers/<name>.yml` and fill in
    the pool address, pair and amounts.
 3. `scripts/check_config.py conf/controllers/<name>.yml` must print `OK`.
-4. Reference it from a script config:
+4. For the interactive client only, reference it from a script config (`hbot start`
+   does this for you):
 
    ```yaml
    # conf/scripts/<name>.yml
@@ -130,8 +128,9 @@ what it trades through and how far it has been tested.
    controllers_config:
    - <name>.yml
    ```
-5. In Hummingbot: `start --v2 <name>.yml` (the file name in `conf/scripts/`), then
-   `status` to watch it and `lphistory` for realised results.
+5. Start it with `hbot start <name>.yml` and watch it with `hbot status` and
+   `hbot logs`. In the interactive client, run `start --v2` on the `conf/scripts/` file.
+   Both sample controllers start in dry run and record their own trades in the log.
 
 ## When the skill and the code disagree
 

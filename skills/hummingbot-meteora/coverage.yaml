@@ -4,7 +4,7 @@
 
 skill:
   name: hummingbot-meteora
-  version: 0.2.0
+  version: 0.3.0
   updated: 2026-11-30
 
 connector:
@@ -71,30 +71,17 @@ protocols:
   zap: {status: handoff}
 
 # Sample controllers shipped in the skill (references/controllers). They are installed
-# into controllers/generic/ to run; none lives in Hummingbot's core.
+# into controllers/generic/ to run. The generic LP Rebalancer stays in Hummingbot's core.
 controllers:
-  meteora_lp_rebalancer:
+  meteora_rebalancer:
     protocol: dlmm
-    origin: controllers/generic/lp_rebalancer at 401f345ef, plus a slippage_pct setting
-    tested: slippage setting logic-tested; rebalancing logic unchanged from core
-  meteora_lp_hedge:
-    protocol: dlmm
-    origin: new, on the pattern of controllers/generic/hedge_asset.py
-    tested: logic tests with mocked venues; not run with funds
+    origin: new; HawkFi's "Precision Hybrid + Rebalance" logic; calls the Solana client directly
+    tested: logic tests against a simulated client; instructions accepted by the connector's quote; dry run on a live pool; no transaction sent
   meteora_damm_trending:
     protocol: damm_v2
     origin: new; calls the Solana client directly
     tested: scan and entry plan run live in dry run; no transaction sent
-  meteora_fixed_range:
-    protocol: dlmm
-    origin: new, on the pattern of controllers/generic/examples/gateway_lp_executor_example.py
-    tested: logic tests; not run with funds
 
 strategies:
-  - {file: strategies/dlmm-rebalancer.md, controller: meteora_lp_rebalancer, config: dlmm_rebalancer.yml}
-  - {file: strategies/dlmm-bid-ask.md, controller: meteora_lp_rebalancer, config: dlmm_bid_ask.yml}
-  - {file: strategies/dlmm-hedged.md, controller: meteora_lp_hedge, config: dlmm_hedge.yml}
-  - {file: strategies/damm-v2-trending.md, controller: meteora_damm_trending, config: damm_trending.yml}
-  - {file: strategies/damm-v2-trending.md, controller: meteora_damm_trending, config: damm_new_pools.yml}
-  - {file: strategies/dlmm-range-order.md, controller: meteora_fixed_range, config: dlmm_range_order.yml}
-  - {file: strategies/dlmm-static-range.md, controller: meteora_fixed_range, config: dlmm_static_range.yml}
+  - {file: strategies/meteora-rebalancer.md, controller: meteora_rebalancer, config: meteora_rebalancer.yml}
+  - {file: strategies/meteora-damm-trending.md, controller: meteora_damm_trending, config: meteora_damm_trending.yml}

@@ -1,0 +1,23 @@
+# DLMM hybrid shape with reshaping and swapless rebalancing. See ../meteora-rebalancer.md
+# dry_run is true: it logs what it would do and sends nothing.
+id: meteora_rebalancer
+controller_name: meteora_rebalancer
+controller_type: generic
+connector_name: solana-mainnet-beta
+trading_pair: SOL-USDC
+pool_address: 'BGm1tav58oGcsQJehL9WXBFXF7D27vZsKefj4xJKD5Y'   # SOL-USDC, bin step 10
+base_amount: '0.35'            # both tokens: the first range is centred on the price
+quote_amount: '25'
+spot_share_pct: '50'           # half Spot, half Bid-Ask
+range_bins: 68                 # width of the first position
+reshape_bins: 34               # reshape once the price is this many bins from the shape's centre
+auto_compound: true            # put collected fees back in at each reshape
+rebalance_direction: both      # follow the price up and down without swapping
+bins_if_down: 68               # after a fall: this many bins of base above the price
+bins_if_up: 68                 # after a rise: this many bins of quote below the price
+spread_bins: 0
+out_of_range_bins: 1           # move the range at the first bin out of range
+rebalance_cooldown: 0
+slippage_pct: '1'
+refresh_interval: 10
+dry_run: true

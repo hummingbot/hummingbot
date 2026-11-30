@@ -3,9 +3,8 @@
 **For:** a user who wants to chase fee yield in new or trending tokens with small,
 time-boxed positions, and accepts that some will lose most of their value.
 
-**Controller:** `meteora_damm_trending`. **Configs:** `configs/damm_trending.yml`
-(busiest pools) and `configs/damm_new_pools.yml` (pools under a day old that already
-trade). Both ship with `dry_run: true`.
+**Controller:** `meteora_damm_trending`. **Config:** `configs/meteora_damm_trending.yml`,
+which ranks by the last hour's volume and ships with `dry_run: true`.
 
 ## What it does
 
@@ -42,7 +41,8 @@ anything. Then set `dry_run: false` with the smallest `amount_quote_per_position
 `rank_by` takes Meteora's sort fields: `volume_1h`, `volume_24h`, `fee_tvl_ratio_24h`,
 `tvl`, `pool_created_at`. Ranking by `pool_created_at` returns pools seconds old, which
 the age filter then removes; for new pools rank by `volume_1h` and set
-`max_pool_age_hours`, as `damm_new_pools.yml` does.
+`max_pool_age_hours`: for example `max_pool_age_hours: 24` with `scan_size: 200` to
+look only at pools under a day old that already trade.
 
 No filter checks who holds the token, whether liquidity is locked, or whether the
 contract is honest. Treat every position as money that can go to zero.
