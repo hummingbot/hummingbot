@@ -36,8 +36,8 @@ stable exit codes. See the **[hbot CLI guide](hummingbot/cli/README.md)** for th
 Requires [uv](https://docs.astral.sh/uv/getting-started/installation/) and a C compiler (Xcode Command Line Tools on macOS, `build-essential` on Linux) — for the Cython extensions and for dependencies such as `safe-pysha3` that lack prebuilt wheels on some platforms.
 
 ```bash
-# Clone the repository
-git clone https://github.com/hummingbot/hummingbot.git
+# Clone the latest code only (about 5 MB; a full clone downloads 550 MB of history)
+git clone --depth 1 https://github.com/hummingbot/hummingbot.git
 cd hummingbot
 
 # Create the venv, build extensions, and expose the `hbot` CLI
@@ -49,6 +49,8 @@ hbot --help
 ```
 
 To use `hbot` outside the venv, run `make link-cli` to add it to your host PATH.
+
+`--depth 1` is the right clone for running Hummingbot, and for an AI agent setting it up: it fetches only the latest commit. For another branch add `--branch <name>`. If you plan to contribute and need the full history, run `git fetch --unshallow` afterwards or clone without `--depth 1`.
 
 On first use, `hbot` prompts for a keystore password that encrypts your exchange API keys — set `HBOT_PASSWORD` or pass `--password-stdin` to run non-interactively (e.g. in scripts or agent workflows).
 
@@ -78,7 +80,7 @@ Full command reference and ontology: **[hbot CLI guide](hummingbot/cli/README.md
 Prefer containers? `hbot` works the same way — install [Docker Compose](https://docs.docker.com/compose/install/), then:
 
 ```bash
-git clone https://github.com/hummingbot/hummingbot.git
+git clone --depth 1 https://github.com/hummingbot/hummingbot.git
 cd hummingbot
 make setup            # answer `y` to "Include Gateway?" to add the DEX middleware
 make deploy           # start the container (interactive client by default)
