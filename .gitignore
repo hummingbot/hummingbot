@@ -106,8 +106,10 @@ coverage.xml
 
 **/.claude/settings.local.json
 
-# Editor/AI tool directories
-.claude/
+# Editor/AI tool directories. .claude/skills is kept: it holds links to the skills in
+# skills/, so a Claude Code checkout loads them with no setup.
+.claude/*
+!.claude/skills/
 .cursor/
 .agents/
 
@@ -115,10 +117,10 @@ coverage.xml
 # GRVT
 /grvt
 
-# Local MCP server registration. It points at whatever harness/agent tooling a
-# developer has checked out, which is not this repo's business — and it is how a
-# `hagent` server pointing at a `harness/` directory ended up committed here.
-.mcp.json
+# .mcp.json is tracked, and registers only servers that live in this repo (today
+# skills/mcp_server.py). Do not add a server that points at tooling outside the repo:
+# that is how a `hagent` server pointing at a `harness/` directory was once committed
+# here. Keep personal registrations in your user-level MCP config.
 
 # Rust build output of the native transaction module
 /native/target
