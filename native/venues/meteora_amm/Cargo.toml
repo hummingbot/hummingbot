@@ -1,0 +1,22 @@
+[package]
+name = "meteora_amm"
+description = "Meteora DAMM v2 (cp-amm) and Dynamic Bonding Curve: account reads, quote and curve math, instruction encoders"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+condor_tx_core.workspace = true
+anchor-lang.workspace = true
+ruint = "1.14"
+bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
+num-bigint = "0.4"
+num-integer = "0.1"
+num-traits = "0.2"
+
+[dev-dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[lints]
+workspace = true

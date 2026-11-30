@@ -4,8 +4,6 @@ from .connect_command import ConnectCommand
 from .create_command import CreateCommand
 from .exit_command import ExitCommand
 from .export_command import ExportCommand
-from .gateway_approve_command import GatewayApproveCommand
-from .gateway_command import GatewayCommand
 from .help_command import HelpCommand
 from .history_command import HistoryCommand
 from .import_command import ImportCommand
@@ -26,8 +24,6 @@ __all__ = [
     CreateCommand,
     ExitCommand,
     ExportCommand,
-    GatewayApproveCommand,
-    GatewayCommand,
     HelpCommand,
     HistoryCommand,
     ImportCommand,

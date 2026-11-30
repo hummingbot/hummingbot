@@ -1,0 +1,353 @@
+{
+ "source": "@raydium-io/raydium-sdk-v2 0.2.73-alpha PoolUtils.computeAmountOut/computeAmountIn, run by scripts/golden_clmm.mjs",
+ "vectors": [
+  {
+   "fixture": "clmm_swap_dynamic_fee.json",
+   "pool": "HgzV2izko9sF5UQaPyvWjThdsXdacCJnGkARVnJJc7RA",
+   "time": 1790748725,
+   "base_in": true,
+   "amount": "300",
+   "exact_in": {
+    "output": "176702",
+    "fee": "1785"
+   },
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_dynamic_fee.json",
+   "pool": "HgzV2izko9sF5UQaPyvWjThdsXdacCJnGkARVnJJc7RA",
+   "time": 1790748725,
+   "base_in": true,
+   "amount": "30000",
+   "exact_in": {
+    "output": "17670212",
+    "fee": "178487"
+   },
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_dynamic_fee.json",
+   "pool": "HgzV2izko9sF5UQaPyvWjThdsXdacCJnGkARVnJJc7RA",
+   "time": 1790748725,
+   "base_in": true,
+   "amount": "3000000",
+   "exact_in": {
+    "output": "1767005603",
+    "fee": "17848542"
+   },
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_dynamic_fee.json",
+   "pool": "HgzV2izko9sF5UQaPyvWjThdsXdacCJnGkARVnJJc7RA",
+   "time": 1790748725,
+   "base_in": true,
+   "amount": "300000000",
+   "exact_in": {
+    "output": "176544309759",
+    "fee": "1783275857"
+   },
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_dynamic_fee.json",
+   "pool": "HgzV2izko9sF5UQaPyvWjThdsXdacCJnGkARVnJJc7RA",
+   "time": 1790748725,
+   "base_in": true,
+   "amount": "30000000000",
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_dynamic_fee.json",
+   "pool": "HgzV2izko9sF5UQaPyvWjThdsXdacCJnGkARVnJJc7RA",
+   "time": 1790748725,
+   "base_in": false,
+   "amount": "300",
+   "exact_in": {
+    "output": "0",
+    "fee": "3"
+   },
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_dynamic_fee.json",
+   "pool": "HgzV2izko9sF5UQaPyvWjThdsXdacCJnGkARVnJJc7RA",
+   "time": 1790748725,
+   "base_in": false,
+   "amount": "30000",
+   "exact_in": {
+    "output": "49",
+    "fee": "300"
+   },
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_dynamic_fee.json",
+   "pool": "HgzV2izko9sF5UQaPyvWjThdsXdacCJnGkARVnJJc7RA",
+   "time": 1790748725,
+   "base_in": false,
+   "amount": "3000000",
+   "exact_in": {
+    "output": "4991",
+    "fee": "30000"
+   },
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_dynamic_fee.json",
+   "pool": "HgzV2izko9sF5UQaPyvWjThdsXdacCJnGkARVnJJc7RA",
+   "time": 1790748725,
+   "base_in": false,
+   "amount": "300000000",
+   "exact_in": {
+    "output": "499195",
+    "fee": "3000000"
+   },
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_dynamic_fee.json",
+   "pool": "HgzV2izko9sF5UQaPyvWjThdsXdacCJnGkARVnJJc7RA",
+   "time": 1790748725,
+   "base_in": false,
+   "amount": "30000000000",
+   "exact_in": {
+    "output": "49912174",
+    "fee": "300000000"
+   },
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_exact_in.json",
+   "pool": "3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+   "time": 1790748716,
+   "base_in": true,
+   "amount": "300",
+   "exact_in": {
+    "output": "35",
+    "fee": "1"
+   },
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_exact_in.json",
+   "pool": "3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+   "time": 1790748716,
+   "base_in": true,
+   "amount": "30000",
+   "exact_in": {
+    "output": "3560",
+    "fee": "12"
+   },
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_exact_in.json",
+   "pool": "3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+   "time": 1790748716,
+   "base_in": true,
+   "amount": "3000000",
+   "exact_in": {
+    "output": "356013",
+    "fee": "1200"
+   },
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_exact_in.json",
+   "pool": "3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+   "time": 1790748716,
+   "base_in": true,
+   "amount": "300000000",
+   "exact_in": {
+    "output": "35601324",
+    "fee": "120000"
+   },
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_exact_in.json",
+   "pool": "3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+   "time": 1790748716,
+   "base_in": true,
+   "amount": "30000000000",
+   "exact_in": {
+    "output": "3559911115",
+    "fee": "12000001"
+   },
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_exact_in.json",
+   "pool": "3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+   "time": 1790748716,
+   "base_in": false,
+   "amount": "300",
+   "exact_in": {
+    "output": "2518",
+    "fee": "1"
+   },
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_exact_in.json",
+   "pool": "3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+   "time": 1790748716,
+   "base_in": false,
+   "amount": "30000",
+   "exact_in": {
+    "output": "252597",
+    "fee": "12"
+   },
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_exact_in.json",
+   "pool": "3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+   "time": 1790748716,
+   "base_in": false,
+   "amount": "3000000",
+   "exact_in": {
+    "output": "25259720",
+    "fee": "1200"
+   },
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_exact_in.json",
+   "pool": "3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+   "time": 1790748716,
+   "base_in": false,
+   "amount": "300000000",
+   "exact_in": {
+    "output": "2525958859",
+    "fee": "120000"
+   },
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_exact_in.json",
+   "pool": "3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+   "time": 1790748716,
+   "base_in": false,
+   "amount": "30000000000",
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_exact_out.json",
+   "pool": "3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+   "time": 1790748721,
+   "base_in": true,
+   "amount": "300",
+   "exact_in": {
+    "output": "35",
+    "fee": "1"
+   },
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_exact_out.json",
+   "pool": "3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+   "time": 1790748721,
+   "base_in": true,
+   "amount": "30000",
+   "exact_in": {
+    "output": "3560",
+    "fee": "12"
+   },
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_exact_out.json",
+   "pool": "3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+   "time": 1790748721,
+   "base_in": true,
+   "amount": "3000000",
+   "exact_in": {
+    "output": "356012",
+    "fee": "1200"
+   },
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_exact_out.json",
+   "pool": "3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+   "time": 1790748721,
+   "base_in": true,
+   "amount": "300000000",
+   "exact_in": {
+    "output": "35601215",
+    "fee": "120000"
+   },
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_exact_out.json",
+   "pool": "3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+   "time": 1790748721,
+   "base_in": true,
+   "amount": "30000000000",
+   "exact_in": {
+    "output": "3559900107",
+    "fee": "12000001"
+   },
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_exact_out.json",
+   "pool": "3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+   "time": 1790748721,
+   "base_in": false,
+   "amount": "300",
+   "exact_in": {
+    "output": "2518",
+    "fee": "1"
+   },
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_exact_out.json",
+   "pool": "3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+   "time": 1790748721,
+   "base_in": false,
+   "amount": "30000",
+   "exact_in": {
+    "output": "252598",
+    "fee": "12"
+   },
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_exact_out.json",
+   "pool": "3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+   "time": 1790748721,
+   "base_in": false,
+   "amount": "3000000",
+   "exact_in": {
+    "output": "25259798",
+    "fee": "1200"
+   },
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_exact_out.json",
+   "pool": "3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+   "time": 1790748721,
+   "base_in": false,
+   "amount": "300000000",
+   "exact_in": {
+    "output": "2525966659",
+    "fee": "120000"
+   },
+   "exact_out_error": "Non-base58 character"
+  },
+  {
+   "fixture": "clmm_swap_exact_out.json",
+   "pool": "3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv",
+   "time": 1790748721,
+   "base_in": false,
+   "amount": "30000000000",
+   "exact_out_error": "Non-base58 character"
+  }
+ ]
+}

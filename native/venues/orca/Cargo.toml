@@ -1,0 +1,21 @@
+[package]
+name = "condor_venue_orca"
+description = "Orca Whirlpools for Condor Agents: instructions and quotes from account bytes, no I/O, on Orca's Rust SDK (used with Orca's permission: the repository's NOTICE)"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+condor_tx_core.workspace = true
+orca_whirlpools_client.workspace = true
+orca_whirlpools_core.workspace = true
+spl-token-2022-interface.workspace = true
+spl-associated-token-account-interface.workspace = true
+solana-system-interface.workspace = true
+spl-memo-interface.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+solana-program.workspace = true

@@ -1,0 +1,15 @@
+[package]
+name = "condor_venue_pump"
+description = "Pump for Condor Agents: bonding curve, fee sharing and PumpSwap instructions and math from account bytes, no I/O"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+condor_tx_core.workspace = true
+anchor-lang.workspace = true
+solana-program.workspace = true
+
+[lints]
+workspace = true

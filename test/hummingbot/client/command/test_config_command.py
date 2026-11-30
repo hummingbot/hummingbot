@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from pydantic import Field
 
+from hummingbot.client.config.client_config_map import GatewayConfigMap
 from hummingbot.client.config.config_data_types import BaseClientModel
 from hummingbot.client.config.config_helpers import ClientConfigAdapter, read_system_configs_from_yml
 from hummingbot.client.config.config_var import ConfigVar
@@ -15,9 +16,8 @@ from hummingbot.client.hummingbot_application import HummingbotApplication
 
 class ConfigCommandTest(IsolatedAsyncioWrapperTestCase):
     @patch("hummingbot.core.utils.trading_pair_fetcher.TradingPairFetcher")
-    @patch("hummingbot.core.gateway.gateway_http_client.GatewayHttpClient.start_monitor")
     @patch("hummingbot.client.hummingbot_application.HummingbotApplication.mqtt_start")
-    async def asyncSetUp(self, mock_mqtt_start, mock_gateway_start, mock_trading_pair_fetcher):
+    async def asyncSetUp(self, mock_mqtt_start, mock_trading_pair_fetcher):
         await read_system_configs_from_yml()
         self.app = HummingbotApplication()
         self.cli_mock_assistant = CLIMockingAssistant(self.app.app)
@@ -36,6 +36,8 @@ class ConfigCommandTest(IsolatedAsyncioWrapperTestCase):
         strategy_name = "some-strategy"
         self.app.trading_core.strategy_name = strategy_name
         self.app.client_config_map.commands_timeout.other_commands_timeout = Decimal("30.0")
+        # The gateway section as it is by default, whatever this machine's own client config sets.
+        self.app.client_config_map.gateway = GatewayConfigMap()
 
         strategy_config_map_mock = {
             "five": ConfigVar(key="five", prompt=""),
@@ -50,47 +52,48 @@ class ConfigCommandTest(IsolatedAsyncioWrapperTestCase):
         self.assertEqual(6, len(captures))
         self.assertEqual("\nGlobal Configurations:", captures[0])
 
-        df_str_expected = ("    +-----------------------------------+----------------------+\n"
-                           "    | Key                               | Value                |\n"
-                           "    |-----------------------------------+----------------------|\n"
-                           "    | instance_id                       | TEST_ID              |\n"
-                           "    | fetch_pairs_from_all_exchanges    | False                |\n"
-                           "    | kill_switch_mode                  | kill_switch_disabled |\n"
-                           "    | autofill_import                   | disabled             |\n"
-                           "    | mqtt_bridge                       |                      |\n"
-                           "    | ∟ mqtt_host                       | localhost            |\n"
-                           "    | ∟ mqtt_port                       | 1883                 |\n"
-                           "    | ∟ mqtt_username                   |                      |\n"
-                           "    | ∟ mqtt_password                   |                      |\n"
-                           "    | ∟ mqtt_namespace                  | hbot                 |\n"
-                           "    | ∟ mqtt_ssl                        | False                |\n"
-                           "    | ∟ mqtt_logger                     | True                 |\n"
-                           "    | ∟ mqtt_notifier                   | True                 |\n"
-                           "    | ∟ mqtt_commands                   | True                 |\n"
-                           "    | ∟ mqtt_events                     | True                 |\n"
-                           "    | ∟ mqtt_external_events            | True                 |\n"
-                           "    | ∟ mqtt_autostart                  | False                |\n"
-                           "    | send_error_logs                   | True                 |\n"
-                           "    | gateway                           |                      |\n"
-                           "    | ∟ gateway_api_host                | localhost            |\n"
-                           "    | ∟ gateway_api_port                | 15888                |\n"
-                           "    | ∟ gateway_use_ssl                 | False                |\n"
-                           "    | rate_oracle_source                | gate_io              |\n"
-                           "    | global_token                      |                      |\n"
-                           "    | ∟ global_token_name               | USDT                 |\n"
-                           "    | ∟ global_token_symbol             | $                    |\n"
-                           "    | ∟ usd_equivalent_tokens           | ['USD']              |\n"
-                           "    | rate_limits_share_pct             | 100.0                |\n"
-                           "    | commands_timeout                  |                      |\n"
-                           "    | ∟ create_command_timeout          | 10.0                 |\n"
-                           "    | ∟ other_commands_timeout          | 30.0                 |\n"
-                           "    | tables_format                     | psql                 |\n"
-                           "    | tick_size                         | 1.0                  |\n"
-                           "    | market_data_collection            |                      |\n"
-                           "    | ∟ market_data_collection_enabled  | False                |\n"
-                           "    | ∟ market_data_collection_interval | 60                   |\n"
-                           "    | ∟ market_data_collection_depth    | 20                   |\n"
-                           "    +-----------------------------------+----------------------+")
+        df_str_expected = ("    +-----------------------------------+-------------------------------------+\n"
+                           "    | Key                               | Value                               |\n"
+                           "    |-----------------------------------+-------------------------------------|\n"
+                           "    | instance_id                       | TEST_ID                             |\n"
+                           "    | fetch_pairs_from_all_exchanges    | False                               |\n"
+                           "    | kill_switch_mode                  | kill_switch_disabled                |\n"
+                           "    | autofill_import                   | disabled                            |\n"
+                           "    | mqtt_bridge                       |                                     |\n"
+                           "    | ∟ mqtt_host                       | localhost                           |\n"
+                           "    | ∟ mqtt_port                       | 1883                                |\n"
+                           "    | ∟ mqtt_username                   |                                     |\n"
+                           "    | ∟ mqtt_password                   |                                     |\n"
+                           "    | ∟ mqtt_namespace                  | hbot                                |\n"
+                           "    | ∟ mqtt_ssl                        | False                               |\n"
+                           "    | ∟ mqtt_logger                     | True                                |\n"
+                           "    | ∟ mqtt_notifier                   | True                                |\n"
+                           "    | ∟ mqtt_commands                   | True                                |\n"
+                           "    | ∟ mqtt_events                     | True                                |\n"
+                           "    | ∟ mqtt_external_events            | True                                |\n"
+                           "    | ∟ mqtt_autostart                  | False                               |\n"
+                           "    | send_error_logs                   | True                                |\n"
+                           "    | gateway                           |                                     |\n"
+                           "    | ∟ solana_rpc_url                  | https://api.mainnet-beta.solana.com |\n"
+                           "    | ∟ solana_rpc_requests_per_second  | 10                                  |\n"
+                           "    | ∟ solana_swap_providers           | ['jupiter']                         |\n"
+                           "    | ∟ solana_slippage_pct             | 1                                   |\n"
+                           "    | rate_oracle_source                | gate_io                             |\n"
+                           "    | global_token                      |                                     |\n"
+                           "    | ∟ global_token_name               | USDT                                |\n"
+                           "    | ∟ global_token_symbol             | $                                   |\n"
+                           "    | ∟ usd_equivalent_tokens           | ['USD']                             |\n"
+                           "    | rate_limits_share_pct             | 100.0                               |\n"
+                           "    | commands_timeout                  |                                     |\n"
+                           "    | ∟ create_command_timeout          | 10.0                                |\n"
+                           "    | ∟ other_commands_timeout          | 30.0                                |\n"
+                           "    | tables_format                     | psql                                |\n"
+                           "    | tick_size                         | 1.0                                 |\n"
+                           "    | market_data_collection            |                                     |\n"
+                           "    | ∟ market_data_collection_enabled  | False                               |\n"
+                           "    | ∟ market_data_collection_interval | 60                                  |\n"
+                           "    | ∟ market_data_collection_depth    | 20                                  |\n"
+                           "    +-----------------------------------+-------------------------------------+")
 
         self.assertEqual(df_str_expected, captures[1])
         self.assertEqual("\nColor Settings:", captures[2])

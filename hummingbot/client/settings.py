@@ -44,7 +44,6 @@ CONTROLLERS_MODULE = "controllers"
 CONTROLLERS_PATH = root_path() / CONTROLLERS_MODULE
 DEFAULT_GATEWAY_CERTS_PATH = root_path() / "certs"
 
-GATEWAY_SSL_CONF_FILE = root_path() / "gateway" / "conf" / "ssl.yml"
 
 # Certificates for securely communicating with the gateway api
 GATEAWAY_CA_CERT_PATH = DEFAULT_GATEWAY_CERTS_PATH / "ca_cert.pem"
@@ -65,9 +64,6 @@ class ConnectorType(Enum):
     Connector = "connector"
     Exchange = "exchange"
     Derivative = "derivative"
-
-
-# GatewayConnectionSetting has been removed - gateway connectors are now configured in Gateway, not Hummingbot
 
 
 class ConnectorSetting(NamedTuple):
@@ -156,12 +152,8 @@ class ConnectorSetting(NamedTuple):
         trading_pairs = trading_pairs or []
         api_keys = api_keys or {}
         if self.uses_gateway_generic_connector():  # init parameters for gateway connectors
-            params = {}
-            if self.config_keys is not None:
-                params: Dict[str, Any] = {k: v.value for k, v in self.config_keys.items()}
-
-            # Gateway connector format: connector/type (e.g., uniswap/amm)
-            # Connector will handle chain, network, and wallet internally
+            # The wallet's private key, as `connect` stored it.
+            params: Dict[str, Any] = dict(api_keys)
             params.update(connector_name=self.name)
             params.update(gateway_config=gateway_config)
         elif not self.is_sub_domain:
@@ -301,11 +293,35 @@ class AllConnectorSettings:
                         use_eth_gas_lookup=parent.use_eth_gas_lookup,
                     )
 
-        # add gateway connectors dynamically from Gateway API
-        # Gateway connectors are now configured in Gateway, not in Hummingbot
-        # Gateway connectors will be added by GatewayHttpClient when it connects to Gateway
+        cls._register_gateway_connectors()
 
         return cls.all_connector_settings
+
+    @classmethod
+    def _register_gateway_connectors(cls):
+        """The Gateway connector: the network it runs on, which is the connector a strategy
+        names and whose wallet `connect` stores (its `solana_utils`, read as every connector's
+        utils module is), and the DEX connectors on it (GATEWAY_DEXS), which swap and LP calls
+        name."""
+        from hummingbot.connector.gateway.solana import solana_utils
+        from hummingbot.connector.gateway.solana.connectors import POOLS, ROUTERS
+
+        GATEWAY_DEXS[:] = [solana_utils.NAME, *sorted((*ROUTERS, *POOLS))]
+        cls.all_connector_settings[solana_utils.NAME] = ConnectorSetting(
+            name=solana_utils.NAME,
+            type=ConnectorType.GATEWAY_DEX,
+            centralised=solana_utils.CENTRALIZED,
+            example_pair=solana_utils.EXAMPLE_PAIR,
+            use_ethereum_wallet=False,
+            # Zero schema to match GatewayBase.trade_fee_schema(): actual swap and network
+            # fees are reported per fill via flat_fees in events.
+            trade_fee_schema=TradeFeeSchema(),
+            config_keys=solana_utils.KEYS,
+            is_sub_domain=False,
+            parent_name=None,
+            domain_parameter=None,
+            use_eth_gas_lookup=False,
+        )
 
     @classmethod
     def initialize_paper_trade_settings(cls, paper_trade_exchanges: List[str]):
@@ -377,13 +393,7 @@ class AllConnectorSettings:
 
     @classmethod
     def get_gateway_amm_connector_names(cls) -> Set[str]:
-        # Gateway connectors are now stored in GATEWAY_DEXS
         return set(GATEWAY_DEXS)
-
-    @classmethod
-    def get_gateway_ethereum_connector_names(cls) -> Set[str]:
-        # Return Ethereum-based gateway connectors
-        return set(GATEWAY_ETH_DEXS)
 
     @classmethod
     def get_example_pairs(cls) -> Dict[str, str]:
@@ -425,11 +435,13 @@ def gateway_connector_trading_pairs(connector: str) -> List[str]:
 
 
 def connectable_exchange_names() -> Set[str]:
-    """Exchanges a user can store API keys for: CEX/native connectors (not Ethereum-wallet, not the
-    gateway/DEX generic connector), minus probit_kr. Shared by the interactive `connect` command and
-    the `hbot connect` CLI so the connectable set can't drift between the two."""
+    """Connectors a user can store keys for: every connector that declares connect keys (an
+    exchange's API keys, the Gateway connector's wallet), minus Ethereum-wallet ones and probit_kr.
+    Shared by the interactive `connect` command and the `hbot connect` CLI so the connectable set
+    can't drift between the two."""
     return {cs.name for cs in AllConnectorSettings.get_connector_settings().values()
-            if not cs.use_ethereum_wallet and not cs.uses_gateway_generic_connector() and cs.name != "probit_kr"}
+            if not cs.use_ethereum_wallet and cs.name != "probit_kr"
+            and (cs.config_keys is not None or not cs.uses_gateway_generic_connector())}
 
 
 MAXIMUM_OUTPUT_PANE_LINE_COUNT = 1000
@@ -437,7 +449,5 @@ MAXIMUM_LOG_PANE_LINE_COUNT = 1000
 MAXIMUM_TRADE_FILLS_DISPLAY_OUTPUT = 100
 
 STRATEGIES: List[str] = get_strategy_list()
+#: The Gateway connectors, filled by AllConnectorSettings.create_connector_settings.
 GATEWAY_DEXS: List[str] = []
-GATEWAY_ETH_DEXS: List[str] = []
-GATEWAY_NAMESPACES: List[str] = []
-GATEWAY_CHAINS: List[str] = []

@@ -126,10 +126,61 @@ class Gateway(GatewayBase):
     # Error code from gateway for transaction confirmation timeout
     TRANSACTION_TIMEOUT_CODE = "TRANSACTION_TIMEOUT"
 
+    # How often the liquidity positions the connector follows are read again, unless one
+    # of their users asks for them more often (refresh_lp_positions_every).
+    LP_POSITIONS_POLL_INTERVAL = 5.0
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         # Store LP operation metadata for triggering proper events
         self._lp_orders_metadata: Dict[str, Dict] = {}
+        # The liquidity positions the connector follows, as last read from the chain, by
+        # position address (a fungible-LP AMM's: its pool address), and how each is read.
+        self._lp_positions: Dict[str, Union[AMMPositionInfo, CLMMPositionInfo]] = {}
+        self._lp_position_reads: Dict[str, Dict[str, str]] = {}
+        self._lp_positions_polling_task: Optional[asyncio.Task] = None
+        self._lp_positions_poll_interval: float = self.LP_POSITIONS_POLL_INTERVAL
+
+    @property
+    def lp_positions(self) -> Dict[str, Union[AMMPositionInfo, CLMMPositionInfo]]:
+        """The liquidity positions the connector follows, as last read: every position read
+        through get_position_info since it started and still open, kept current in the
+        background (as a perpetual connector keeps its account_positions). Read it instead of
+        awaiting a fresh read when a few seconds of age do not matter."""
+        return dict(self._lp_positions)
+
+    def lp_position(self, position_address: str) -> Union[AMMPositionInfo, CLMMPositionInfo, None]:
+        """The last read of a followed position. None says only that the connector is not
+        following it (never read, or found gone): whether it exists is a fresh read's to say."""
+        return self._lp_positions.get(position_address)
+
+    def refresh_lp_positions_every(self, seconds: float):
+        """Read the followed positions at least this often: the shortest interval asked for is kept."""
+        self._lp_positions_poll_interval = min(self._lp_positions_poll_interval, seconds)
+
+    async def start_network(self):
+        await super().start_network()
+        if self._trading_required:
+            self._lp_positions_polling_task = safe_ensure_future(self._lp_positions_polling_loop())
+
+    async def stop_network(self):
+        if self._lp_positions_polling_task is not None:
+            self._lp_positions_polling_task.cancel()
+            self._lp_positions_polling_task = None
+        await super().stop_network()
+
+    async def _lp_positions_polling_loop(self):
+        """Read each followed position again; one found closed is no longer followed."""
+        while True:
+            try:
+                await asyncio.sleep(self._lp_positions_poll_interval)
+                for address, read in list(self._lp_position_reads.items()):
+                    await self.get_position_info_fresh(position_address=address, **read)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # Already reported by get_position_info_fresh; the position is read again next round.
+                pass
 
     def get_price_by_type(self, trading_pair: str, price_type: PriceType) -> Decimal:
         """
@@ -213,34 +264,6 @@ class Gateway(GatewayBase):
             self.logger().debug(f"Could not quote a fallback price for {trading_pair}.", exc_info=True)
         return 0.0
 
-    @staticmethod
-    def _parse_dex_name(dex_name: str) -> tuple:
-        """
-        Parse dex_name into (dex, trading_type) tuple.
-
-        The trading type is never defaulted: Gateway rejects a guessed one with a 400,
-        and guessing "router" for e.g. "meteora" only surfaced at execution time — on
-        the LP executor's close-out swap, with funds already exposed.
-
-        Args:
-            dex_name: DEX identifier in "name/type" form
-                - "jupiter/router" -> ("jupiter", "router")
-                - "orca/clmm" -> ("orca", "clmm")
-
-        Returns:
-            Tuple of (dex, trading_type)
-
-        Raises:
-            ValueError: if dex_name does not carry a trading type
-        """
-        if "/" not in dex_name:
-            raise ValueError(
-                f"Invalid swap provider '{dex_name}' - expected 'name/type' "
-                "(e.g. 'jupiter/router', 'meteora/clmm')"
-            )
-        parts = dex_name.split("/", 1)
-        return parts[0], parts[1]
-
     # ==================== SWAP OPERATIONS ====================
 
     @async_ttl_cache(ttl=5, maxsize=10)
@@ -249,7 +272,8 @@ class Gateway(GatewayBase):
             trading_pair: str,
             is_buy: bool,
             amount: Decimal,
-            slippage_pct: Optional[Decimal] = None
+            slippage_pct: Optional[Decimal] = None,
+            swap_provider: Optional[str] = None,
     ) -> Optional[Decimal]:
         """
         Retrieves the volume weighted average price for a swap.
@@ -258,22 +282,18 @@ class Gateway(GatewayBase):
         :param is_buy: True for an intention to buy, False for an intention to sell
         :param amount: The amount required (in base token unit)
         :param slippage_pct: Maximum allowed slippage percentage
+        :param swap_provider: The connector to price on (e.g. "dflow", "orca_clmm");
+            the first configured router when none is named
         :return: The quote price.
         """
         base, quote = trading_pair.split("-")
         side: TradeType = TradeType.BUY if is_buy else TradeType.SELL
 
-        if not self._swap_provider:
-            raise ValueError("No swap provider configured for this network. Set swapProvider in Gateway network config.")
-
-        dex, trading_type = self._parse_dex_name(self._swap_provider)
-
         try:
-            resp: Dict[str, Any] = await self._get_gateway_instance().quote_swap(
+            resp: Dict[str, Any] = await self._get_gateway_instance().get_price(
                 network=self.network,
                 chain=self.chain,
-                dex=dex,
-                trading_type=trading_type,
+                swap_provider=swap_provider,
                 base_asset=base,
                 quote_asset=quote,
                 amount=amount,
@@ -281,7 +301,7 @@ class Gateway(GatewayBase):
                 slippage_pct=slippage_pct
             )
             price = resp.get("price", None)
-            return Decimal(price) if price is not None else None
+            return Decimal(str(price)) if price is not None else None
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -340,7 +360,7 @@ class Gateway(GatewayBase):
         :param trading_pair: The market to place order
         :param amount: The order amount (in base token value)
         :param price: The order price
-        :param kwargs: Additional parameters (dex_name, quote_id, slippage_pct, max_retries)
+        :param kwargs: Additional parameters (swap_provider, quote_id, slippage_pct, max_retries)
         """
         amount = self.quantize_order_amount(trading_pair, amount)
         price = self.quantize_order_price(trading_pair, price)
@@ -363,23 +383,14 @@ class Gateway(GatewayBase):
         quote_id = kwargs.get("quote_id")
         slippage_pct = kwargs.get("slippage_pct")
         max_retries = kwargs.get("max_retries", 10)
-        # An explicit dex_name (e.g. the LP executor's configured swap_provider)
-        # overrides the network's default provider — it used to be silently ignored.
-        swap_provider = kwargs.get("dex_name") or self._swap_provider
+        # The one connector to swap on (e.g. the LP executor's configured swap_provider);
+        # with none, the configured routers are quoted and the best is taken.
+        swap_provider = kwargs.get("swap_provider")
 
         try:
-            # Inside the try: a missing provider must fail the ORDER (via
-            # _handle_operation_failure) — raising before this block left the order
-            # tracked-but-stuck in OPEN forever with no failure event.
-            if not swap_provider:
-                raise ValueError(f"No swap provider configured for {self.network}.")
-
-            dex, trading_type = self._parse_dex_name(swap_provider)
-
             async def execute_gateway_swap() -> Dict[str, Any]:
                 if quote_id:
                     return await self._get_gateway_instance().execute_quote(
-                        dex=dex,
                         network=self.network,
                         quote_id=quote_id,
                         wallet_address=self.address,
@@ -387,8 +398,7 @@ class Gateway(GatewayBase):
                     )
                 else:
                     return await self._get_gateway_instance().execute_swap(
-                        dex=dex,
-                        trading_type=trading_type,
+                        swap_provider=swap_provider,
                         base_asset=base,
                         quote_asset=quote,
                         side=trade_type,
@@ -405,6 +415,8 @@ class Gateway(GatewayBase):
                 max_retries=max_retries,
             )
 
+            self._order_swap_providers[order_id] = order_result["swapProvider"]
+            self.logger().info(f"Swap {order_id} sent on {order_result['swapProvider']}")
             transaction_hash: Optional[str] = order_result.get("signature")
             if transaction_hash is not None and transaction_hash != "":
                 self.update_order_from_hash(order_id, trading_pair, transaction_hash, order_result)
@@ -1395,7 +1407,9 @@ class Gateway(GatewayBase):
                     dex=dex_name,
                     trading_type=trading_type,
                 )
-                return CLMMPositionInfo(**resp) if resp else None
+                return self._follow_lp_position(
+                    position_address, trading_pair, dex_name, trading_type, CLMMPositionInfo(**resp) if resp else None
+                )
 
             elif trading_type == "amm":
                 resp: Dict[str, Any] = await self._get_gateway_instance().amm_position_info(
@@ -1406,7 +1420,9 @@ class Gateway(GatewayBase):
                     dex=dex_name,
                     trading_type=trading_type,
                 )
-                return AMMPositionInfo(**resp) if resp else None
+                return self._follow_lp_position(
+                    position_address, trading_pair, dex_name, trading_type, AMMPositionInfo(**resp) if resp else None
+                )
 
             else:
                 raise ValueError(f"Trading type {trading_type} does not support liquidity positions")
@@ -1434,15 +1450,37 @@ class Gateway(GatewayBase):
             )
             if is_position_gone and status in (None, 404):
                 self.logger().info(
-                    f"Position info for {addr_info} on {dex_name}/{trading_type}: position does not exist ({e})"
+                    f"Position info for {addr_info} on {dex_name}_{trading_type}: position does not exist ({e})"
                 )
-                return None
+                return self._follow_lp_position(position_address, trading_pair, dex_name, trading_type, None)
             self.logger().network(
-                f"Error fetching position info for {addr_info} on {dex_name}/{trading_type}.",
+                f"Error fetching position info for {addr_info} on {dex_name}_{trading_type}.",
                 exc_info=True,
                 app_warning_msg=str(e)
             )
             raise
+
+    def _follow_lp_position(
+        self,
+        address: Optional[str],
+        trading_pair: str,
+        dex_name: str,
+        trading_type: str,
+        position: Union[AMMPositionInfo, CLMMPositionInfo, None],
+    ) -> Union[AMMPositionInfo, CLMMPositionInfo, None]:
+        """Keep ``position`` as the last read of the one at ``address``; one that is gone, or an
+        AMM share that holds nothing, is no longer followed."""
+        holds_nothing = isinstance(position, AMMPositionInfo) and position.lp_token_amount == 0
+        if address is not None:
+            if position is None or holds_nothing:
+                self._lp_positions.pop(address, None)
+                self._lp_position_reads.pop(address, None)
+            else:
+                self._lp_positions[address] = position
+                self._lp_position_reads[address] = dict(
+                    trading_pair=trading_pair, dex_name=dex_name, trading_type=trading_type
+                )
+        return position
 
     async def get_user_positions(
         self,

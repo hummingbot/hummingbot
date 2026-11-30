@@ -489,10 +489,13 @@ class OrderExecutor(ExecutorBase):
                 if self._order and self._order.order else None
             ),
             # Who actually executed it, and from which wallet. connector_name names the
-            # NETWORK (solana-mainnet-beta); the DEX comes from that network's configured
-            # swapProvider and is resolved inside the connector, so this is the only place
-            # it can be observed. Both are None off Gateway, where neither applies.
-            "swap_provider": getattr(connector, "swap_provider", None),
+            # NETWORK (solana-mainnet-beta); the DEX is whichever configured router quoted
+            # the swap best, which only the connector knows, and only once it has sent it.
+            # Both are None off Gateway, where neither applies.
+            "swap_provider": (
+                connector.swap_provider_of(self._order.order_id)
+                if self._order and hasattr(connector, "swap_provider_of") else None
+            ),
             "wallet_address": getattr(connector, "address", None),
         }
 

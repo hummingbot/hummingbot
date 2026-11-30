@@ -1,11 +1,8 @@
 import unittest
-from test.isolated_asyncio_wrapper_test_case import IsolatedAsyncioWrapperTestCase
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock
 
-from hummingbot.connector.gateway.gateway import Gateway
 from hummingbot.connector.gateway.gateway_base import GatewayBase, RetryAction, extract_error_code
 from hummingbot.core.gateway.gateway_error import GatewayError
-from hummingbot.core.gateway.gateway_http_client import GatewayHttpClient
 
 
 class GatewayErrorShapeTest(unittest.TestCase):
@@ -46,50 +43,6 @@ class GatewayErrorShapeTest(unittest.TestCase):
     def test_is_a_value_error(self):
         # Gateway failures have always been ValueErrors; existing handlers keep working.
         self.assertIsInstance(GatewayError("boom"), ValueError)
-
-
-class GatewayErrorRaisedByApiRequestTest(IsolatedAsyncioWrapperTestCase):
-    """api_request must raise the structured error, with the HTTP status attached."""
-
-    def setUp(self) -> None:
-        super().setUp()
-        self.client = GatewayHttpClient.get_instance()
-
-    def _mock_http_client(self, status: int, body: dict):
-        response = MagicMock()
-        response.status = status
-        response.json = AsyncMock(return_value=body)
-        http_client = MagicMock()
-        http_client.get = AsyncMock(return_value=response)
-        return http_client
-
-    async def test_non_200_raises_gateway_error_with_status_and_code(self):
-        http_client = self._mock_http_client(
-            400,
-            {
-                "message": "Slippage exceeded",
-                "code": "SLIPPAGE_EXCEEDED",
-                "error": "Bad Request",
-                "name": "SwapError",
-            },
-        )
-        with patch.object(self.client, "_http_client", return_value=http_client):
-            with self.assertRaises(GatewayError) as ctx:
-                await self.client.api_request("get", "trading/swap/quote", {"chainNetwork": "solana-mainnet-beta"})
-        self.assertEqual(400, ctx.exception.status)
-        self.assertEqual("SLIPPAGE_EXCEEDED", ctx.exception.code)
-        self.assertEqual("Slippage exceeded", ctx.exception.message)
-        self.assertIn("[code: SLIPPAGE_EXCEEDED]", str(ctx.exception))
-
-    async def test_404_keeps_status(self):
-        http_client = self._mock_http_client(
-            404, {"message": "Position not found or closed: pos123", "error": "Not Found"}
-        )
-        with patch.object(self.client, "_http_client", return_value=http_client):
-            with self.assertRaises(GatewayError) as ctx:
-                await self.client.api_request("get", "connectors/orca/clmm/position-info")
-        self.assertEqual(404, ctx.exception.status)
-        self.assertIsNone(ctx.exception.code)
 
 
 class ExtractErrorCodeTest(unittest.TestCase):
@@ -140,22 +93,6 @@ class ClassifyErrorUsesCodeAttributeTest(unittest.TestCase):
     def test_unknown_code_fails_immediately(self):
         err = GatewayError("Something odd", status=500, code="WHO_KNOWS")
         self.assertEqual(RetryAction.FAIL_IMMEDIATE, self._classify(err))
-
-
-class ParseDexNameContractTest(unittest.TestCase):
-    """An untyped swap provider must raise instead of silently becoming '<name>/router':
-    Gateway rejects the guess with a 400, and the LP executor only reaches this while
-    closing out a position."""
-
-    def test_typed_provider_parses(self):
-        self.assertEqual(("meteora", "clmm"), Gateway._parse_dex_name("meteora/clmm"))
-        self.assertEqual(("jupiter", "router"), Gateway._parse_dex_name("jupiter/router"))
-
-    def test_untyped_provider_raises(self):
-        with self.assertRaises(ValueError) as ctx:
-            Gateway._parse_dex_name("meteora")
-        self.assertIn("meteora", str(ctx.exception))
-        self.assertIn("name/type", str(ctx.exception))
 
 
 if __name__ == "__main__":

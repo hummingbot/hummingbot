@@ -34,8 +34,8 @@ class LPRebalancerConfig(ControllerConfigBase):
 
     Provider Architecture:
     - connector_name: The network identifier (e.g., "solana-mainnet-beta")
-    - lp_provider: LP provider in format "dex/trading_type" (e.g., "meteora/clmm")
-    - autoswap uses network's configured swapProvider (via Gateway)
+    - lp_provider: LP provider: a pool connector (e.g., "meteora_clmm")
+    - autoswap goes to the best quote of the client config's solana_swap_providers
     """
     controller_type: str = "generic"
     controller_name: str = "lp_rebalancer"
@@ -44,9 +44,9 @@ class LPRebalancerConfig(ControllerConfigBase):
     # Network connector - e.g., "solana-mainnet-beta"
     connector_name: str = "solana-mainnet-beta"
 
-    # LP provider (required) - format: "dex/trading_type"
-    # Examples: "meteora/clmm", "orca/clmm", "raydium/clmm"
-    lp_provider: str = "orca/clmm"
+    # LP provider (required) - a pool connector
+    # Examples: "meteora_clmm", "orca_clmm", "raydium_clmm"
+    lp_provider: str = "orca_clmm"
 
     # Pool configuration (required)
     trading_pair: str
@@ -93,7 +93,7 @@ class LPRebalancerConfig(ControllerConfigBase):
     autoswap: bool = Field(
         default=False,
         json_schema_extra={"is_updatable": True},
-        description="Automatically swap tokens if balance is insufficient for position. Uses network's swapProvider."
+        description="Automatically swap tokens if balance is insufficient for position. Uses the client config's solana_swap_providers."
     )
     swap_buffer_pct: Decimal = Field(
         default=Decimal("0.01"),
@@ -287,7 +287,7 @@ class LPRebalancer(ControllerBase):
         Check if autoswap is needed and return order config if so.
 
         Returns OrderExecutorConfig if swap is needed, None otherwise.
-        Uses network's configured swapProvider via Gateway connector.
+        The swap goes to the best quote of the client config's solana_swap_providers.
         """
         if not self.config.autoswap:
             return None

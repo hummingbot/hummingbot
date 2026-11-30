@@ -147,10 +147,6 @@ def _migrate_global_config_modes(client_config_map: ClientConfigAdapter, data: D
         )
 
     _migrate_global_config_field(
-        client_config_map.gateway, data, "gateway_api_port"
-    )
-
-    _migrate_global_config_field(
         client_config_map.mqtt_bridge, data, "mqtt_host"
     )
     _migrate_global_config_field(

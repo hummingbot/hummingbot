@@ -1,0 +1,25 @@
+[package]
+name = "condor_venue_raydium"
+description = "Raydium CPMM, CLMM and LaunchLab: instruction encoders and math, no I/O"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# The vendored CLMM math carries upstream doc examples that name its crate.
+[lib]
+doctest = false
+
+[dependencies]
+condor_tx_core.workspace = true
+solana-program.workspace = true
+anchor-lang.workspace = true
+spl-token-2022-interface.workspace = true
+uint = "0.10"
+
+[dev-dependencies]
+serde_json = "1"
+base64 = "0.22"
+
+[lints]
+workspace = true

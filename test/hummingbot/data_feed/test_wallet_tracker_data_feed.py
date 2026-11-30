@@ -63,7 +63,7 @@ class TestWalletTrackerDataFeed(IsolatedAsyncioWrapperTestCase, LoggerMixinForTe
         self.assertEqual(Decimal("1"), self.data_feed.wallet_balances_df.loc["wallet", "token"])
         self.assertEqual(Decimal("2"), self.data_feed.wallet_balances_df.loc["wallet", "token2"])
 
-    @patch("hummingbot.data_feed.wallet_tracker_data_feed.GatewayHttpClient.get_instance")
+    @patch("hummingbot.data_feed.wallet_tracker_data_feed.SolanaTxClient.from_client_config")
     def test_gateway_client_property(self, get_instance_mock):
         # Reset the gateway client to None
         self.data_feed._gateway_client = None

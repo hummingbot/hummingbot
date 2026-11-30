@@ -1,0 +1,28 @@
+[package]
+name = "condor_tx_core"
+description = "Condor Agents' transaction core: instruction encoders and venue math, no I/O"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+solana-program.workspace = true
+# Anchor programs' clients (declare_program!) for the venue adapters.
+anchor-lang.workspace = true
+spl-token-2022-interface.workspace = true
+spl-transfer-hook-interface.workspace = true
+thiserror.workspace = true
+spl-memo-interface.workspace = true
+solana-system-interface.workspace = true
+solana-compute-budget-interface.workspace = true
+spl-associated-token-account-interface.workspace = true
+solana-address-lookup-table-interface.workspace = true
+bincode.workspace = true
+borsh.workspace = true
+
+[dev-dependencies]
+spl-tlv-account-resolution = "0.11"
+
+[lints]
+workspace = true

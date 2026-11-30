@@ -19,6 +19,10 @@ def _fake_connector(position_info_side_effect=None):
     gateway_instance.clmm_position_info = AsyncMock(side_effect=position_info_side_effect)
     fake._get_gateway_instance = MagicMock(return_value=gateway_instance)
     fake.logger = MagicMock(return_value=MagicMock())
+    # The read keeps what it found as the connector's last view of the position.
+    fake._lp_positions = {}
+    fake._lp_position_reads = {}
+    fake._follow_lp_position = lambda *args: Gateway._follow_lp_position(fake, *args)
     return fake
 
 
@@ -46,7 +50,7 @@ class GatewayPositionInfoContractTest(unittest.IsolatedAsyncioTestCase):
         # The HTTP client stamps "(Not Found)" on EVERY 404 — a missing route
         # after a Gateway redeploy must not read as "position gone"
         fake = _fake_connector(
-            ValueError("Gateway error: Route GET:/connectors/orca/clmm/position-info not found (Not Found)")
+            ValueError("Gateway error: Route GET:/connectors/orca_clmm/position-info not found (Not Found)")
         )
         with self.assertRaises(ValueError):
             await Gateway.get_position_info_fresh(

@@ -13,10 +13,8 @@ from hummingbot.client.config.config_helpers import (
 )
 from hummingbot.client.settings import AllConnectorSettings
 from hummingbot.connector.connector_base import ConnectorBase
-from hummingbot.connector.gateway.common_types import Chain
-from hummingbot.core.data_type.common import GroupedSetDict, LazyDict, PriceType, TradeType
+from hummingbot.core.data_type.common import GroupedSetDict, LazyDict, PriceType
 from hummingbot.core.data_type.order_book_query_result import OrderBookQueryResult
-from hummingbot.core.gateway.gateway_http_client import GatewayHttpClient
 from hummingbot.core.rate_oracle.rate_oracle import RateOracle
 from hummingbot.core.utils.async_utils import safe_ensure_future
 from hummingbot.data_feed.candles_feed.candles_factory import CandlesFactory
@@ -111,28 +109,20 @@ class MarketDataProvider:
                 non_gateway_connectors = {}
 
                 for connector, connector_pairs in self._rates_required.items():
-                    # Gateway connectors use network format: "chain-network" (e.g., "solana-mainnet-beta")
-                    # Only query Gateway for connectors that start with known chain names
-                    known_chains = tuple(c.chain for c in Chain)
-                    is_gateway_network = connector.startswith(known_chains)
+                    # A Gateway connector is the network it runs on (e.g., "solana-mainnet-beta")
+                    conn_setting = self.conn_settings.get(connector)
+                    is_gateway_network = conn_setting is not None and conn_setting.uses_gateway_generic_connector()
 
-                    swap_provider = None
                     if is_gateway_network:
-                        gateway_client = GatewayHttpClient.get_instance()
-                        swap_provider = await gateway_client.get_default_swap_provider(connector)
-
-                    if swap_provider:
-                        # Gateway connector - get_price will auto-fetch dex/trading_type from network config
+                        # Gateway connector: the price of selling one unit through its swap provider,
+                        # asked of the connector itself (a non-trading one when it is not being traded on)
+                        gateway_connector = self.get_connector_with_fallback(connector)
                         for connector_pair in connector_pairs:
                             try:
-                                base, quote = connector_pair.trading_pair.split("-")
-
-                                task = gateway_client.get_price(
-                                    network=connector,
-                                    base_asset=base,
-                                    quote_asset=quote,
+                                task = gateway_connector.get_quote_price(
+                                    trading_pair=connector_pair.trading_pair,
+                                    is_buy=False,
                                     amount=Decimal("1"),
-                                    side=TradeType.SELL
                                 )
                                 gateway_tasks.append(task)
                                 gateway_task_metadata.append((connector_pair, connector_pair.trading_pair))
@@ -151,8 +141,8 @@ class MarketDataProvider:
                         for (connector_pair, trading_pair), rate in zip(gateway_task_metadata, results):
                             if isinstance(rate, Exception):
                                 self.logger().error(f"Error fetching price for {trading_pair}: {rate}")
-                            elif rate and "price" in rate:
-                                rate_oracle.set_price(trading_pair, Decimal(rate["price"]))
+                            elif rate is not None:
+                                rate_oracle.set_price(trading_pair, rate)
                     except Exception as e:
                         self.logger().error(f"Error fetching gateway prices: {e}", exc_info=True)
 

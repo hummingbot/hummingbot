@@ -1,0 +1,485 @@
+{
+ "source": "@raydium-io/raydium-sdk-v2 0.2.73-alpha CurveCalculator, run by scripts/golden_cpmm.mjs",
+ "vectors": [
+  {
+   "fixture": "cpmm_swap_exact_in.json",
+   "pool": "Q2sPHPdUWFMg7M7wwrQKLrn619cAucfRsmhVJffodSp",
+   "base_in": true,
+   "amount": "3000",
+   "exact_in": {
+    "output": "1486",
+    "trade_fee": "8",
+    "creator_fee": "0"
+   },
+   "exact_out": {
+    "input": "6055",
+    "trade_fee": "16",
+    "creator_fee": "0"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_exact_in.json",
+   "pool": "Q2sPHPdUWFMg7M7wwrQKLrn619cAucfRsmhVJffodSp",
+   "base_in": true,
+   "amount": "300000",
+   "exact_in": {
+    "output": "148661",
+    "trade_fee": "750",
+    "creator_fee": "0"
+   },
+   "exact_out": {
+    "input": "605405",
+    "trade_fee": "1514",
+    "creator_fee": "0"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_exact_in.json",
+   "pool": "Q2sPHPdUWFMg7M7wwrQKLrn619cAucfRsmhVJffodSp",
+   "base_in": true,
+   "amount": "30000000",
+   "exact_in": {
+    "output": "14866090",
+    "trade_fee": "75000",
+    "creator_fee": "0"
+   },
+   "exact_out": {
+    "input": "60540546",
+    "trade_fee": "151352",
+    "creator_fee": "0"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_exact_in.json",
+   "pool": "Q2sPHPdUWFMg7M7wwrQKLrn619cAucfRsmhVJffodSp",
+   "base_in": true,
+   "amount": "3000000000",
+   "exact_in": {
+    "output": "1486412140",
+    "trade_fee": "7500000",
+    "creator_fee": "0"
+   },
+   "exact_out": {
+    "input": "6055673441",
+    "trade_fee": "15139184",
+    "creator_fee": "0"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_exact_in.json",
+   "pool": "Q2sPHPdUWFMg7M7wwrQKLrn619cAucfRsmhVJffodSp",
+   "base_in": true,
+   "amount": "300000000000",
+   "exact_in": {
+    "output": "146698067014",
+    "trade_fee": "750000000",
+    "creator_fee": "0"
+   },
+   "exact_out": {
+    "input": "622205863140",
+    "trade_fee": "1555514658",
+    "creator_fee": "0"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_exact_in.json",
+   "pool": "Q2sPHPdUWFMg7M7wwrQKLrn619cAucfRsmhVJffodSp",
+   "base_in": false,
+   "amount": "3000",
+   "exact_in": {
+    "output": "6022",
+    "trade_fee": "8",
+    "creator_fee": "0"
+   },
+   "exact_out": {
+    "input": "1495",
+    "trade_fee": "4",
+    "creator_fee": "0"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_exact_in.json",
+   "pool": "Q2sPHPdUWFMg7M7wwrQKLrn619cAucfRsmhVJffodSp",
+   "base_in": false,
+   "amount": "300000",
+   "exact_in": {
+    "output": "602380",
+    "trade_fee": "750",
+    "creator_fee": "0"
+   },
+   "exact_out": {
+    "input": "149408",
+    "trade_fee": "374",
+    "creator_fee": "0"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_exact_in.json",
+   "pool": "Q2sPHPdUWFMg7M7wwrQKLrn619cAucfRsmhVJffodSp",
+   "base_in": false,
+   "amount": "30000000",
+   "exact_in": {
+    "output": "60237895",
+    "trade_fee": "75000",
+    "creator_fee": "0"
+   },
+   "exact_out": {
+    "input": "14940741",
+    "trade_fee": "37352",
+    "creator_fee": "0"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_exact_in.json",
+   "pool": "Q2sPHPdUWFMg7M7wwrQKLrn619cAucfRsmhVJffodSp",
+   "base_in": false,
+   "amount": "3000000000",
+   "exact_in": {
+    "output": "6022183648",
+    "trade_fee": "7500000",
+    "creator_fee": "0"
+   },
+   "exact_out": {
+    "input": "1494272525",
+    "trade_fee": "3735682",
+    "creator_fee": "0"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_exact_in.json",
+   "pool": "Q2sPHPdUWFMg7M7wwrQKLrn619cAucfRsmhVJffodSp",
+   "base_in": false,
+   "amount": "300000000000",
+   "exact_in": {
+    "output": "586580170999",
+    "trade_fee": "750000000",
+    "creator_fee": "0"
+   },
+   "exact_out": {
+    "input": "151438760446",
+    "trade_fee": "378596902",
+    "creator_fee": "0"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_exact_out.json",
+   "pool": "Q2sPHPdUWFMg7M7wwrQKLrn619cAucfRsmhVJffodSp",
+   "base_in": true,
+   "amount": "3000",
+   "exact_in": {
+    "output": "1486",
+    "trade_fee": "8",
+    "creator_fee": "0"
+   },
+   "exact_out": {
+    "input": "6055",
+    "trade_fee": "16",
+    "creator_fee": "0"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_exact_out.json",
+   "pool": "Q2sPHPdUWFMg7M7wwrQKLrn619cAucfRsmhVJffodSp",
+   "base_in": true,
+   "amount": "300000",
+   "exact_in": {
+    "output": "148661",
+    "trade_fee": "750",
+    "creator_fee": "0"
+   },
+   "exact_out": {
+    "input": "605405",
+    "trade_fee": "1514",
+    "creator_fee": "0"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_exact_out.json",
+   "pool": "Q2sPHPdUWFMg7M7wwrQKLrn619cAucfRsmhVJffodSp",
+   "base_in": true,
+   "amount": "30000000",
+   "exact_in": {
+    "output": "14866090",
+    "trade_fee": "75000",
+    "creator_fee": "0"
+   },
+   "exact_out": {
+    "input": "60540546",
+    "trade_fee": "151352",
+    "creator_fee": "0"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_exact_out.json",
+   "pool": "Q2sPHPdUWFMg7M7wwrQKLrn619cAucfRsmhVJffodSp",
+   "base_in": true,
+   "amount": "3000000000",
+   "exact_in": {
+    "output": "1486412140",
+    "trade_fee": "7500000",
+    "creator_fee": "0"
+   },
+   "exact_out": {
+    "input": "6055673441",
+    "trade_fee": "15139184",
+    "creator_fee": "0"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_exact_out.json",
+   "pool": "Q2sPHPdUWFMg7M7wwrQKLrn619cAucfRsmhVJffodSp",
+   "base_in": true,
+   "amount": "300000000000",
+   "exact_in": {
+    "output": "146698067014",
+    "trade_fee": "750000000",
+    "creator_fee": "0"
+   },
+   "exact_out": {
+    "input": "622205863140",
+    "trade_fee": "1555514658",
+    "creator_fee": "0"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_exact_out.json",
+   "pool": "Q2sPHPdUWFMg7M7wwrQKLrn619cAucfRsmhVJffodSp",
+   "base_in": false,
+   "amount": "3000",
+   "exact_in": {
+    "output": "6022",
+    "trade_fee": "8",
+    "creator_fee": "0"
+   },
+   "exact_out": {
+    "input": "1495",
+    "trade_fee": "4",
+    "creator_fee": "0"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_exact_out.json",
+   "pool": "Q2sPHPdUWFMg7M7wwrQKLrn619cAucfRsmhVJffodSp",
+   "base_in": false,
+   "amount": "300000",
+   "exact_in": {
+    "output": "602380",
+    "trade_fee": "750",
+    "creator_fee": "0"
+   },
+   "exact_out": {
+    "input": "149408",
+    "trade_fee": "374",
+    "creator_fee": "0"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_exact_out.json",
+   "pool": "Q2sPHPdUWFMg7M7wwrQKLrn619cAucfRsmhVJffodSp",
+   "base_in": false,
+   "amount": "30000000",
+   "exact_in": {
+    "output": "60237895",
+    "trade_fee": "75000",
+    "creator_fee": "0"
+   },
+   "exact_out": {
+    "input": "14940741",
+    "trade_fee": "37352",
+    "creator_fee": "0"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_exact_out.json",
+   "pool": "Q2sPHPdUWFMg7M7wwrQKLrn619cAucfRsmhVJffodSp",
+   "base_in": false,
+   "amount": "3000000000",
+   "exact_in": {
+    "output": "6022183648",
+    "trade_fee": "7500000",
+    "creator_fee": "0"
+   },
+   "exact_out": {
+    "input": "1494272525",
+    "trade_fee": "3735682",
+    "creator_fee": "0"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_exact_out.json",
+   "pool": "Q2sPHPdUWFMg7M7wwrQKLrn619cAucfRsmhVJffodSp",
+   "base_in": false,
+   "amount": "300000000000",
+   "exact_in": {
+    "output": "586580170999",
+    "trade_fee": "750000000",
+    "creator_fee": "0"
+   },
+   "exact_out": {
+    "input": "151438760446",
+    "trade_fee": "378596902",
+    "creator_fee": "0"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_token2022_fee.json",
+   "pool": "7Pu2ytSzMwg5qhMxXV4qb4ie7gCGhy3kYjbgwFdfmMPB",
+   "base_in": true,
+   "amount": "3000",
+   "exact_in": {
+    "output": "966040",
+    "trade_fee": "8",
+    "creator_fee": "2"
+   },
+   "exact_out": {
+    "input": "11",
+    "trade_fee": "1",
+    "creator_fee": "0"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_token2022_fee.json",
+   "pool": "7Pu2ytSzMwg5qhMxXV4qb4ie7gCGhy3kYjbgwFdfmMPB",
+   "base_in": true,
+   "amount": "300000",
+   "exact_in": {
+    "output": "96636291",
+    "trade_fee": "750",
+    "creator_fee": "150"
+   },
+   "exact_out": {
+    "input": "932",
+    "trade_fee": "3",
+    "creator_fee": "0"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_token2022_fee.json",
+   "pool": "7Pu2ytSzMwg5qhMxXV4qb4ie7gCGhy3kYjbgwFdfmMPB",
+   "base_in": true,
+   "amount": "30000000",
+   "exact_in": {
+    "output": "9663402962",
+    "trade_fee": "75000",
+    "creator_fee": "15000"
+   },
+   "exact_out": {
+    "input": "93134",
+    "trade_fee": "234",
+    "creator_fee": "46"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_token2022_fee.json",
+   "pool": "7Pu2ytSzMwg5qhMxXV4qb4ie7gCGhy3kYjbgwFdfmMPB",
+   "base_in": true,
+   "amount": "3000000000",
+   "exact_in": {
+    "output": "964083857427",
+    "trade_fee": "7500000",
+    "creator_fee": "1500000"
+   },
+   "exact_out": {
+    "input": "9313339",
+    "trade_fee": "23285",
+    "creator_fee": "4656"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_token2022_fee.json",
+   "pool": "7Pu2ytSzMwg5qhMxXV4qb4ie7gCGhy3kYjbgwFdfmMPB",
+   "base_in": true,
+   "amount": "300000000000",
+   "exact_in": {
+    "output": "78158175219214",
+    "trade_fee": "750000000",
+    "creator_fee": "150000000"
+   },
+   "exact_out": {
+    "input": "932010958",
+    "trade_fee": "2330028",
+    "creator_fee": "466005"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_token2022_fee.json",
+   "pool": "7Pu2ytSzMwg5qhMxXV4qb4ie7gCGhy3kYjbgwFdfmMPB",
+   "base_in": false,
+   "amount": "3000",
+   "exact_in": {
+    "output": "8",
+    "trade_fee": "8",
+    "creator_fee": "1"
+   },
+   "exact_out": {
+    "input": "972349",
+    "trade_fee": "2431",
+    "creator_fee": "2"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_token2022_fee.json",
+   "pool": "7Pu2ytSzMwg5qhMxXV4qb4ie7gCGhy3kYjbgwFdfmMPB",
+   "base_in": false,
+   "amount": "300000",
+   "exact_in": {
+    "output": "925",
+    "trade_fee": "750",
+    "creator_fee": "1"
+   },
+   "exact_out": {
+    "input": "97218954",
+    "trade_fee": "243048",
+    "creator_fee": "151"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_token2022_fee.json",
+   "pool": "7Pu2ytSzMwg5qhMxXV4qb4ie7gCGhy3kYjbgwFdfmMPB",
+   "base_in": false,
+   "amount": "30000000",
+   "exact_in": {
+    "output": "92574",
+    "trade_fee": "75000",
+    "creator_fee": "47"
+   },
+   "exact_out": {
+    "input": "9722093808",
+    "trade_fee": "24305235",
+    "creator_fee": "15008"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_token2022_fee.json",
+   "pool": "7Pu2ytSzMwg5qhMxXV4qb4ie7gCGhy3kYjbgwFdfmMPB",
+   "base_in": false,
+   "amount": "3000000000",
+   "exact_in": {
+    "output": "9257416",
+    "trade_fee": "7500000",
+    "creator_fee": "4632"
+   },
+   "exact_out": {
+    "input": "974498294442",
+    "trade_fee": "2436245737",
+    "creator_fee": "1500751"
+   }
+  },
+  {
+   "fixture": "cpmm_swap_token2022_fee.json",
+   "pool": "7Pu2ytSzMwg5qhMxXV4qb4ie7gCGhy3kYjbgwFdfmMPB",
+   "base_in": false,
+   "amount": "300000000000",
+   "exact_in": {
+    "output": "925071234",
+    "trade_fee": "750000000",
+    "creator_fee": "462768"
+   },
+   "exact_out": {
+    "input": "127458020200945",
+    "trade_fee": "318645050503",
+    "creator_fee": "150075038"
+   }
+  }
+ ]
+}

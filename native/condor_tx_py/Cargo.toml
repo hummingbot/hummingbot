@@ -1,0 +1,28 @@
+[package]
+name = "condor_tx_py"
+description = "Python binding of condor_tx_core"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+name = "condor_tx_py"
+crate-type = ["cdylib"]
+# Tested from Python (tests/tx): a test binary cannot link without an interpreter.
+test = false
+doctest = false
+
+[dependencies]
+condor_tx_core.workspace = true
+condor_venue_raydium = { path = "../venues/raydium" }
+condor_venue_pump.workspace = true
+meteora_amm.workspace = true
+condor_venue_orca.workspace = true
+condor_venue_ore.workspace = true
+pyo3.workspace = true
+meteora_dlmm.workspace = true
+anchor-lang.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,56 @@
+# The transaction module's Rust half: pure functions that encode programs'
+# instructions and do their math. `condor_tx_core` holds no I/O; `condor_tx_py`
+# is its PyO3 binding, built by maturin when `uv sync` installs it.
+#
+# One Solana line for every crate, pinned here and nowhere else: solana 3,
+# anchor-lang 1.2, spl-token-2022 11. spl-token-2022 11 deprecates its own
+# modules for spl-token-2022-interface 3, its dependency, so that is the crate
+# pinned and used. `cargo tree -d` must show no second solana-program or
+# anchor-lang.
+[workspace]
+members = ["condor_tx_core", "condor_tx_py", "venues/raydium", "venues/pump", "venues/meteora_dlmm", "venues/meteora_amm", "venues/orca", "venues/ore"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+publish = false
+license = "LicenseRef-Proprietary"
+
+[workspace.dependencies]
+condor_tx_core = { path = "condor_tx_core" }
+condor_venue_pump = { path = "venues/pump" }
+meteora_amm = { path = "venues/meteora_amm" }
+solana-program = "3"
+anchor-lang = "1.2"
+spl-token-2022-interface = "3"
+pyo3 = { version = "0.29", features = ["abi3-py312", "extension-module"] }
+thiserror = "2"
+spl-memo-interface = "2.1"
+solana-system-interface = { version = "3", features = ["bincode"] }
+solana-compute-budget-interface = { version = "3", features = ["borsh"] }
+spl-associated-token-account-interface = "2"
+bincode = "1.3"
+borsh = "1"
+solana-address-lookup-table-interface = { version = "3", features = ["bincode"] }
+# Meteora DLMM (venues/meteora_dlmm).
+meteora_dlmm = { path = "venues/meteora_dlmm" }
+bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
+num-bigint = "0.4"
+num-traits = "0.2"
+solana-pubkey = "3"
+spl-transfer-hook-interface = "2"
+# Orca Whirlpools (venues/orca), on the Orca Rust SDK, used with Orca's permission (NOTICE).
+condor_venue_orca = { path = "venues/orca" }
+# ORE mining (venues/ore), ported from ore-api 3.8.25 (Apache-2.0, NOTICE).
+condor_venue_ore = { path = "venues/ore" }
+orca_whirlpools_client = "=8.0.0"
+orca_whirlpools_core = { version = "=2.1.1", features = ["floats"] }
+
+# Input is never trusted: no unwrap, expect or unchecked index outside tests
+# (clippy.toml allows them in tests).
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+panic = "deny"

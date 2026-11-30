@@ -100,40 +100,6 @@ def load_parser(hummingbot: "HummingbotApplication", command_tabs) -> ThrowingAr
                                   dest="precision", help="Level of precision for values displayed")
     lphistory_parser.set_defaults(func=hummingbot.lphistory)
 
-    gateway_parser = subparsers.add_parser("gateway", help="Test Gateway node and chain/network status")
-    gateway_parser.set_defaults(func=hummingbot.gateway)
-    gateway_subparsers = gateway_parser.add_subparsers()
-
-    gateway_allowance_parser = gateway_subparsers.add_parser("allowance", help="Check token allowances for ethereum connectors")
-    gateway_allowance_parser.add_argument("connector", nargs="?", default=None, help="Ethereum connector name/type (e.g., uniswap/amm)")
-    gateway_allowance_parser.set_defaults(func=hummingbot.gateway_allowance)
-
-    gateway_approve_parser = gateway_subparsers.add_parser("approve", help="Approve token for use with ethereum connectors")
-    gateway_approve_parser.add_argument("connector", nargs="?", default=None, help="Connector name/type (e.g., jupiter/router)")
-    gateway_approve_parser.add_argument("token", nargs="?", default=None, help="Token symbol to approve (e.g., WETH)")
-    gateway_approve_parser.set_defaults(func=hummingbot.gateway_approve)
-
-    gateway_balance_parser = gateway_subparsers.add_parser("balance", help="Check token balances")
-    gateway_balance_parser.add_argument("chain", nargs="?", default=None, help="Chain name (e.g., ethereum, solana)")
-    gateway_balance_parser.add_argument("tokens", nargs="?", default=None, help="Comma-separated list of tokens to check (optional)")
-    gateway_balance_parser.set_defaults(func=hummingbot.gateway_balance)
-
-    gateway_config_parser = gateway_subparsers.add_parser("config", help="Show or update configuration")
-    gateway_config_parser.add_argument("namespace", nargs="?", default=None, help="Namespace (e.g., ethereum-mainnet, uniswap)")
-    gateway_config_parser.add_argument("action", nargs="?", default=None, help="Action to perform (update)")
-    gateway_config_parser.add_argument("args", nargs="*", help="Additional arguments: <path> <value> for direct update")
-    gateway_config_parser.set_defaults(func=hummingbot.gateway_config)
-
-    gateway_connect_parser = gateway_subparsers.add_parser("connect", help="Add a wallet for a chain")
-    gateway_connect_parser.add_argument("chain", nargs="?", default=None, help="Blockchain chain (e.g., ethereum, solana)")
-    gateway_connect_parser.set_defaults(func=hummingbot.gateway_connect)
-
-    gateway_cert_parser = gateway_subparsers.add_parser("generate-certs", help="Create SSL certificate")
-    gateway_cert_parser.set_defaults(func=hummingbot.generate_certs)
-
-    gateway_list_parser = gateway_subparsers.add_parser("list", help="List available connectors")
-    gateway_list_parser.set_defaults(func=hummingbot.gateway_list)
-
     exit_parser = subparsers.add_parser("exit", help="Exit and cancel all outstanding orders")
     exit_parser.add_argument("-f", "--force", action="store_true", help="Force exit without canceling outstanding orders",
                              default=False)

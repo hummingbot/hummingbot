@@ -1,0 +1,8 @@
+# A Python extension leaves the interpreter's symbols to be found when Python
+# loads it; macOS's linker has to be told so for a plain `cargo build`
+# (maturin passes the same flags itself).
+[target.aarch64-apple-darwin]
+rustflags = ["-C", "link-arg=-undefined", "-C", "link-arg=dynamic_lookup"]
+
+[target.x86_64-apple-darwin]
+rustflags = ["-C", "link-arg=-undefined", "-C", "link-arg=dynamic_lookup"]

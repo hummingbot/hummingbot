@@ -1,0 +1,24 @@
+[package]
+name = "meteora_dlmm"
+description = "Meteora DLMM for Condor Agents: its client from the on-chain IDL, the SDK's math and builds ported to Rust, no I/O"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+condor_tx_core.workspace = true
+anchor-lang.workspace = true
+bytemuck.workspace = true
+num-bigint.workspace = true
+num-traits.workspace = true
+solana-pubkey.workspace = true
+spl-token-2022-interface.workspace = true
+spl-transfer-hook-interface.workspace = true
+
+[dev-dependencies]
+serde_json = "1"
+spl-tlv-account-resolution = "0.11"
+
+[lints]
+workspace = true

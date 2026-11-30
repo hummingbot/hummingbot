@@ -22,7 +22,7 @@ def a_config(**overrides) -> LPExecutorConfig:
         id="test-slippage",
         timestamp=1234567890,
         connector_name="solana-mainnet-beta",
-        lp_provider="orca/clmm",
+        lp_provider="orca_clmm",
         trading_pair="SOL-USDC",
         pool_address="pool123",
         lower_price=Decimal("95"),

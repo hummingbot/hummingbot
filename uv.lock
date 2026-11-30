@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 2
 requires-python = ">=3.12, <3.14"
 resolution-markers = [
     "python_full_version >= '3.13' and sys_platform == 'linux'",
@@ -33,13 +33,13 @@ name = "aiohttp"
 version = "3.13.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "aiohappyeyeballs", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "aiosignal", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "attrs", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "frozenlist", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "multidict", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "propcache", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "yarl", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
+    { name = "aiohappyeyeballs", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "aiosignal", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "attrs", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "frozenlist", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "multidict", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "propcache", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "yarl", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/77/9a/152096d4808df8e4268befa55fba462f440f14beab85e8ad9bf990516918/aiohttp-3.13.5.tar.gz", hash = "sha256:9d98cc980ecc96be6eb4c1994ce35d28d8b1f5e5208a23b421187d1209dbb7d1", size = 7858271, upload-time = "2026-03-31T22:01:03.343Z" }
 wheels = [
@@ -130,8 +130,8 @@ name = "aiosignal"
 version = "1.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "frozenlist", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "typing-extensions", marker = "(python_full_version < '3.13' and sys_platform == 'darwin') or (python_full_version < '3.13' and sys_platform == 'linux') or (sys_platform != 'darwin' and sys_platform != 'linux' and extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective') or (sys_platform == 'darwin' and extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective') or (sys_platform == 'linux' and extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
+    { name = "frozenlist", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "typing-extensions", marker = "(python_full_version < '3.13' and sys_platform == 'darwin') or (python_full_version < '3.13' and sys_platform == 'linux')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/61/62/06741b579156360248d1ec624842ad0edf697050bbaf7c3e46394e106ad1/aiosignal-1.4.0.tar.gz", hash = "sha256:f47eecd9468083c2029cc99945502cb7708b082c232f9aca65da147157b251c7", size = 25007, upload-time = "2025-07-03T22:54:43.528Z" }
 wheels = [
@@ -173,8 +173,8 @@ name = "anyio"
 version = "4.16.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "idna", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "typing-extensions", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
+    { name = "idna", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "typing-extensions", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/a1/98/7e457a3b014976887a050561955c0b76e1e7e2d6e27b78ecef2ef80518f2/anyio-4.16.0.tar.gz", hash = "sha256:59bb03251907983d1603d27c3087ddb1e93299ea2163adcdba37899a4fb12ffb", size = 310971, upload-time = "2026-11-01T11:20:07.282Z" }
 wheels = [
@@ -700,6 +700,11 @@ wheels = [
 ]
 
 [[package]]
+name = "condor-tx-py"
+version = "0.1.0"
+source = { directory = "native/condor_tx_py" }
+
+[[package]]
 name = "coverage"
 version = "7.17.2"
 source = { registry = "https://pypi.org/simple" }
@@ -841,7 +846,7 @@ name = "cytoolz"
 version = "1.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "toolz", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
+    { name = "toolz", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/43/ce/d8bd9b5f85b11c7231f7cec791e1248949c8073e9cded5076759d973d35b/cytoolz-1.2.0.tar.gz", hash = "sha256:fdd8ded8a93e1be009577fccddaacf78aa21cbe7dc6ec53c229def0198a1ffa5", size = 765694, upload-time = "2026-10-08T19:07:00.814Z" }
 wheels = [
@@ -954,7 +959,7 @@ name = "ecdsa"
 version = "0.19.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "six", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
+    { name = "six", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/c0/1f/924e3caae75f471eae4b26bd13b698f6af2c44279f67af317439c2f4c46a/ecdsa-0.19.1.tar.gz", hash = "sha256:478cba7b62555866fcb3bb3fe985e06decbdb68ef55713c4e5ab98c57d508e61", size = 201793, upload-time = "2025-03-13T11:52:43.25Z" }
 wheels = [
@@ -1018,9 +1023,9 @@ name = "eth-abi"
 version = "6.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "eth-typing", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "eth-utils", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "parsimonious", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
+    { name = "eth-typing", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "eth-utils", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "parsimonious", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/b6/90/8bbcb07308436211a1e9a09a2fbaa259d2a169d3b081ca22525e22d16444/eth_abi-6.0.0.tar.gz", hash = "sha256:e83a0ed91f2dadeeb50236d673736fe2edc6fcc0a1c1e13d461192d4b23d5bcc", size = 70553, upload-time = "2026-08-22T22:37:32.401Z" }
 wheels = [
@@ -1032,16 +1037,16 @@ name = "eth-account"
 version = "0.13.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "bitarray", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "ckzg", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "eth-abi", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "eth-keyfile", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "eth-keys", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "eth-rlp", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "eth-utils", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "hexbytes", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "pydantic", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "rlp", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
+    { name = "bitarray", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "ckzg", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "eth-abi", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "eth-keyfile", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "eth-keys", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "eth-rlp", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "eth-utils", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "hexbytes", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "pydantic", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "rlp", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/74/cf/20f76a29be97339c969fd765f1237154286a565a1d61be98e76bb7af946a/eth_account-0.13.7.tar.gz", hash = "sha256:5853ecbcbb22e65411176f121f5f24b8afeeaf13492359d254b16d8b18c77a46", size = 935998, upload-time = "2025-04-21T21:11:21.204Z" }
 wheels = [
@@ -1059,7 +1064,7 @@ wheels = [
 
 [package.optional-dependencies]
 pycryptodome = [
-    { name = "pycryptodome", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
+    { name = "pycryptodome", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
 
 [[package]]
@@ -1067,9 +1072,9 @@ name = "eth-keyfile"
 version = "0.8.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "eth-keys", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "eth-utils", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "pycryptodome", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
+    { name = "eth-keys", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "eth-utils", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "pycryptodome", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/35/66/dd823b1537befefbbff602e2ada88f1477c5b40ec3731e3d9bc676c5f716/eth_keyfile-0.8.1.tar.gz", hash = "sha256:9708bc31f386b52cca0969238ff35b1ac72bd7a7186f2a84b86110d3c973bec1", size = 12267, upload-time = "2024-04-23T20:28:53.862Z" }
 wheels = [
@@ -1081,8 +1086,8 @@ name = "eth-keys"
 version = "0.8.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "eth-typing", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "eth-utils", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
+    { name = "eth-typing", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "eth-utils", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/39/58/f54660cffe3f39aad2d80d13b072973ee9134b6cdfd8b4d086419eda997b/eth_keys-0.8.0.tar.gz", hash = "sha256:11549b251876fccd7caedd6905e494ea2309aec352ec2579b00ef9978017a964", size = 31311, upload-time = "2026-08-21T17:01:21.923Z" }
 wheels = [
@@ -1111,9 +1116,9 @@ name = "eth-rlp"
 version = "3.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "eth-utils", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "hexbytes", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "rlp", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
+    { name = "eth-utils", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "hexbytes", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "rlp", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/5f/e1/9719acaa45e6f158ebfc260a97edc71591264c1d09701cf8a30a687a36b0/eth_rlp-3.0.0.tar.gz", hash = "sha256:9663e54a4a1c1c847d2d328c1d07e4174ec1c082953fbb42b60e61c501c4931c", size = 17981, upload-time = "2026-08-22T22:01:51.528Z" }
 wheels = [
@@ -1125,7 +1130,7 @@ name = "eth-typing"
 version = "5.2.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "typing-extensions", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
+    { name = "typing-extensions", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/60/54/62aa24b9cc708f06316167ee71c362779c8ed21fc8234a5cd94a8f53b623/eth_typing-5.2.1.tar.gz", hash = "sha256:7557300dbf02a93c70fa44af352b5c4a58f94e997a0fd6797fb7d1c29d9538ee", size = 21806, upload-time = "2025-04-14T20:39:28.217Z" }
 wheels = [
@@ -1137,11 +1142,11 @@ name = "eth-utils"
 version = "5.3.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "cytoolz", marker = "(implementation_name == 'cpython' and sys_platform == 'darwin') or (implementation_name == 'cpython' and sys_platform == 'linux') or (sys_platform != 'darwin' and sys_platform != 'linux' and extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective') or (sys_platform == 'darwin' and extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective') or (sys_platform == 'linux' and extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "eth-hash", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "eth-typing", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "pydantic", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "toolz", marker = "(implementation_name == 'pypy' and sys_platform == 'darwin') or (implementation_name == 'pypy' and sys_platform == 'linux') or (sys_platform != 'darwin' and sys_platform != 'linux' and extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective') or (sys_platform == 'darwin' and extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective') or (sys_platform == 'linux' and extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
+    { name = "cytoolz", marker = "(implementation_name == 'cpython' and sys_platform == 'darwin') or (implementation_name == 'cpython' and sys_platform == 'linux')" },
+    { name = "eth-hash", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "eth-typing", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "pydantic", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "toolz", marker = "(implementation_name == 'pypy' and sys_platform == 'darwin') or (implementation_name == 'pypy' and sys_platform == 'linux')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/e6/e1/ee3a8728227c3558853e63ff35bd4c449abdf5022a19601369400deacd39/eth_utils-5.3.1.tar.gz", hash = "sha256:c94e2d2abd024a9a42023b4ddc1c645814ff3d6a737b33d5cfd890ebf159c2d1", size = 123506, upload-time = "2025-08-27T16:37:17.378Z" }
 wheels = [
@@ -1470,6 +1475,7 @@ dependencies = [
     { name = "bip-utils", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
     { name = "brotli", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
     { name = "cachetools", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
+    { name = "condor-tx-py", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
     { name = "cryptography", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
     { name = "decibel-python-sdk", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
     { name = "eth-account", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
@@ -1551,6 +1557,7 @@ requires-dist = [
     { name = "bip-utils" },
     { name = "brotli", specifier = ">=1.2.0" },
     { name = "cachetools", specifier = ">=5.3.1" },
+    { name = "condor-tx-py", directory = "native/condor_tx_py" },
     { name = "cryptography", specifier = ">=41.0.2" },
     { name = "decibel-python-sdk", specifier = "==0.2.1" },
     { name = "eth-account", specifier = ">=0.13.0" },
@@ -1578,7 +1585,7 @@ requires-dist = [
     { name = "scalecodec" },
     { name = "scipy", specifier = ">=1.11.1" },
     { name = "six", specifier = ">=1.16.0" },
-    { name = "solders", specifier = ">=0.19.0" },
+    { name = "solders", specifier = ">=0.29.0" },
     { name = "sqlalchemy", specifier = ">=1.4.49" },
     { name = "ta-lib", specifier = ">=0.6.4" },
     { name = "tabulate", specifier = "==0.9.0" },
@@ -2084,7 +2091,7 @@ name = "parsimonious"
 version = "0.10.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "regex", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
+    { name = "regex", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/7b/91/abdc50c4ef06fdf8d047f60ee777ca9b2a7885e1a9cea81343fbecda52d7/parsimonious-0.10.0.tar.gz", hash = "sha256:8281600da180ec8ae35427a4ab4f7b82bfec1e3d1e52f80cb60ea82b9512501c", size = 52172, upload-time = "2022-09-03T17:01:17.004Z" }
 wheels = [
@@ -2374,10 +2381,10 @@ name = "pydantic"
 version = "2.14.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "annotated-types", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "pydantic-core", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "typing-extensions", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "typing-inspection", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
+    { name = "annotated-types", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "pydantic-core", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "typing-extensions", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "typing-inspection", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/b4/fc/1203d011145c98ddce3cd2f505bb54375ef8d43223053df6bfcf3c746f46/pydantic-2.14.3.tar.gz", hash = "sha256:1054f237f4d4733e5a30e1e2333bd33a2004ab9ab1510bd053a9a31bb48e232d", size = 925636, upload-time = "2026-11-05T09:17:04.686Z" }
 wheels = [
@@ -2389,7 +2396,7 @@ name = "pydantic-core"
 version = "2.50.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "typing-extensions", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
+    { name = "typing-extensions", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/9c/0f/34f9ce4ba701dd0b815033ef94d99b56f66200e578ee6052aa3ac26f064e/pydantic_core-2.50.4.tar.gz", hash = "sha256:aead3b74b68396bf0feab5d57e050b730ded7df55853c1e048a87e00aaf033c6", size = 522249, upload-time = "2026-11-05T09:15:26.774Z" }
 wheels = [
@@ -2668,10 +2675,10 @@ name = "requests"
 version = "2.34.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "certifi", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "charset-normalizer", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "idna", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "urllib3", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
+    { name = "certifi", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "charset-normalizer", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "idna", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "urllib3", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/ac/c3/e2a2b89f2d3e2179abd6d00ebd70bff6273f37fb3e0cc209f48b39d00cbf/requests-2.34.2.tar.gz", hash = "sha256:f288924cae4e29463698d6d60bc6a4da69c89185ad1e0bcc4104f584e960b9ed", size = 142856, upload-time = "2026-05-14T19:25:27.735Z" }
 wheels = [
@@ -2696,7 +2703,7 @@ name = "rlp"
 version = "5.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "eth-utils", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
+    { name = "eth-utils", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/1e/45/68859ee36a69ddd8fa819d52fab75214de56f05500907e8bf09b5fd7bd75/rlp-5.0.0.tar.gz", hash = "sha256:ae8ac791160c160e270f9c7df76e68f4d42bb86a13726d807b9357c312d0bac4", size = 46769, upload-time = "2026-08-21T21:48:51.694Z" }
 wheels = [
@@ -2971,7 +2978,7 @@ name = "types-requests"
 version = "2.31.0.6"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "types-urllib3", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
+    { name = "types-urllib3", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/f9/b8/c1e8d39996b4929b918aba10dba5de07a8b3f4c8487bb61bb79882544e69/types-requests-2.31.0.6.tar.gz", hash = "sha256:cd74ce3b53c461f1228a9b783929ac73a666658f223e28ed29753771477b3bd0", size = 15535, upload-time = "2023-09-27T06:19:38.443Z" }
 wheels = [
@@ -3010,7 +3017,7 @@ name = "typing-inspection"
 version = "0.4.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "typing-extensions", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
+    { name = "typing-extensions", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/ff/50/0195198eb1d75bab716bb0a813abea4cc394bfa17a92a189f021a34859af/typing_inspection-0.4.5.tar.gz", hash = "sha256:7f16c411e7930dc79596d42ab44672a3fe5f60eb34b781a1647e7872363120c7", size = 81194, upload-time = "2026-11-04T14:13:23.774Z" }
 wheels = [
@@ -3139,19 +3146,19 @@ name = "web3"
 version = "7.16.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "aiohttp", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "eth-abi", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "eth-account", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
+    { name = "aiohttp", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "eth-abi", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "eth-account", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
     { name = "eth-hash", extra = ["pycryptodome"], marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "eth-typing", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "eth-utils", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "hexbytes", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "pydantic", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "pyunormalize", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "requests", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "types-requests", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "typing-extensions", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "websockets", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
+    { name = "eth-typing", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "eth-utils", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "hexbytes", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "pydantic", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "pyunormalize", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "requests", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "types-requests", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "typing-extensions", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "websockets", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/f1/d9/bdfa9e715804020c3f3676346065c18adbc207c9343a3458246d7430f45c/web3-7.16.0.tar.gz", hash = "sha256:b4a75a3fa94fef4d23d502eb3c2244146ef9a1ee0082cf1cb0a91586ba0510c3", size = 2211469, upload-time = "2026-05-01T21:22:20.666Z" }
 wheels = [
@@ -3253,9 +3260,9 @@ name = "yarl"
 version = "1.25.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "idna", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "multidict", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
-    { name = "propcache", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-10-hummingbot-dydx' and extra == 'extra-10-hummingbot-injective')" },
+    { name = "idna", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "multidict", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "propcache", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/75/16/e8be8e2fb175bbf41a0680381a319f1199fae256588241a2ac8677eafb49/yarl-1.25.1.tar.gz", hash = "sha256:03dd38de09bc213e9a8b29761eec33ee1d5318dac0e49d8af36e4d27830e23a7", size = 246245, upload-time = "2026-09-15T19:35:02.264Z" }
 wheels = [

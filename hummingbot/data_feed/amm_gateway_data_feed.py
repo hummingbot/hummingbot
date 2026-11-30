@@ -6,9 +6,9 @@ from typing import Dict, Optional, Set
 from pydantic import BaseModel
 
 from hummingbot.connector.gateway.common_types import Chain
+from hummingbot.connector.gateway.solana.solana_client import SolanaTxClient
 from hummingbot.connector.utils import split_hb_trading_pair
 from hummingbot.core.data_type.common import TradeType
-from hummingbot.core.gateway.gateway_http_client import GatewayHttpClient
 from hummingbot.core.network_base import NetworkBase
 from hummingbot.core.network_iterator import NetworkStatus
 from hummingbot.core.utils.async_utils import safe_ensure_future
@@ -28,17 +28,17 @@ class TokenBuySellPrice(BaseModel):
 
 class AmmGatewayDataFeed(NetworkBase):
     dex_logger: Optional[HummingbotLogger] = None
-    _gateway_client: Optional[GatewayHttpClient] = None
+    _gateway_client: Optional[SolanaTxClient] = None
 
     @classmethod
-    def get_gateway_client(cls) -> GatewayHttpClient:
-        """Class method for lazy initialization of gateway client to avoid duplicate initialization during import"""
+    def get_gateway_client(cls) -> SolanaTxClient:
+        """The feeds' own client, made on first use: it holds no wallet, so it reads and prices only."""
         if cls._gateway_client is None:
-            cls._gateway_client = GatewayHttpClient.get_instance()
+            cls._gateway_client = SolanaTxClient.from_client_config()
         return cls._gateway_client
 
     @property
-    def gateway_client(self) -> GatewayHttpClient:
+    def gateway_client(self) -> SolanaTxClient:
         """Instance property to access the gateway client"""
         return self.get_gateway_client()
 
@@ -48,6 +48,7 @@ class AmmGatewayDataFeed(NetworkBase):
         trading_pairs: Set[str],
         order_amount_in_base: Decimal,
         update_interval: float = 1.0,
+        swap_provider: Optional[str] = None,
     ) -> None:
         super().__init__()
         self._ev_loop = asyncio.get_event_loop()
@@ -59,10 +60,9 @@ class AmmGatewayDataFeed(NetworkBase):
         self.trading_pairs = trading_pairs
         self.order_amount_in_base = order_amount_in_base
 
-        # Gateway prices a swap against a network, and that network's config names the
-        # swapProvider that quotes it. So the feed is configured with a network, not with
-        # a dex: picking the dex is Gateway's job, and doing it here would let the feed
-        # quote one venue while the connectors trade another.
+        # With no swap_provider, the feed prices where everything else does: on the first
+        # router of the client config's solana_swap_providers. Naming one (a router or a
+        # pool connector, e.g. "orca_clmm") follows that venue's price alone.
         known_chains = tuple(c.chain for c in Chain)
         if not network.startswith(tuple(f"{chain}-" for chain in known_chains)):
             raise ValueError(
@@ -71,11 +71,9 @@ class AmmGatewayDataFeed(NetworkBase):
                 f"(chains: {', '.join(known_chains)})"
             )
         self._chain = network.split("-", 1)[0]
-        # Read from the network's config on the first price fetch. The lock is what makes
-        # that first read single: every pair's buy and sell leg starts concurrently, so
-        # without it they all miss the empty cache and read the config at once.
-        self._swap_provider: Optional[str] = None
-        self._swap_provider_lock = asyncio.Lock()
+        self._swap_provider = swap_provider
+        # The connector that priced the last request, as it reported it.
+        self._priced_by: str = swap_provider or ""
 
     @classmethod
     def logger(cls) -> HummingbotLogger:
@@ -93,8 +91,8 @@ class AmmGatewayDataFeed(NetworkBase):
 
     @property
     def swap_provider(self) -> str:
-        # The dex/trading_type quoting this network, once Gateway has been asked for it.
-        return self._swap_provider or ""
+        # The connector pricing this feed, once a price has been fetched.
+        return self._priced_by
 
     @property
     def price_dict(self) -> Dict[str, TokenBuySellPrice]:
@@ -160,37 +158,13 @@ class AmmGatewayDataFeed(NetworkBase):
         except Exception as e:
             self.logger().warning(f"Failed to get price for {trading_pair}: {e}")
 
-    async def _resolve_swap_provider(self) -> str:
-        """
-        The dex/trading_type the network config names as its swapProvider.
-
-        Resolved once and kept: quote_swap resolves it the same way when it is not told
-        one, but it does so per call, which would re-read the network config on every
-        quote this feed takes.
-        """
-        async with self._swap_provider_lock:
-            if self._swap_provider is None:
-                swap_provider = await self.gateway_client.get_default_swap_provider(self.network)
-                if not swap_provider:
-                    raise ValueError(f"No swap provider configured for network {self.network}")
-                if "/" not in swap_provider:
-                    raise ValueError(
-                        f"Invalid swap provider '{swap_provider}' for network {self.network} "
-                        f"- expected 'dex/trading_type'"
-                    )
-                self._swap_provider = swap_provider
-        return self._swap_provider
-
     async def _request_token_price(self, trading_pair: str, trade_type: TradeType) -> Optional[Decimal]:
         base, quote = split_hb_trading_pair(trading_pair)
 
         try:
-            dex, trading_type = (await self._resolve_swap_provider()).split("/", 1)
-
-            response = await self.gateway_client.quote_swap(
+            response = await self.gateway_client.get_price(
                 network=self.network,
-                dex=dex,
-                trading_type=trading_type,
+                swap_provider=self._swap_provider,
                 base_asset=base,
                 quote_asset=quote,
                 amount=self.order_amount_in_base,
@@ -198,10 +172,11 @@ class AmmGatewayDataFeed(NetworkBase):
             )
 
             if response and "price" in response:
+                self._priced_by = response["swapProvider"]
                 return Decimal(str(response["price"]))
             return None
         except Exception as e:
-            self.logger().warning(f"Failed to get price using quote_swap: {e}")
+            self.logger().warning(f"Failed to get price: {e}")
             return None
 
     @staticmethod

@@ -5,7 +5,7 @@ import re
 import sys
 from os import listdir
 from os.path import exists, isfile, join
-from typing import List, Optional
+from typing import List
 
 from prompt_toolkit.completion import CompleteEvent, Completer, WordCompleter
 from prompt_toolkit.document import Document
@@ -14,10 +14,7 @@ from hummingbot.client import settings
 from hummingbot.client.command.connect_command import OPTIONS as CONNECT_OPTIONS
 from hummingbot.client.config.config_data_types import BaseClientModel
 from hummingbot.client.settings import (
-    GATEWAY_CHAINS,
     GATEWAY_DEXS,
-    GATEWAY_ETH_DEXS,
-    GATEWAY_NAMESPACES,
     SCRIPT_STRATEGIES_PATH,
     SCRIPT_STRATEGY_CONF_DIR_PATH,
     STRATEGIES,
@@ -53,21 +50,6 @@ class HummingbotCompleter(Completer):
         self._export_completer = WordCompleter(["keys", "trades"], ignore_case=True)
         self._balance_completer = WordCompleter(["limit", "paper"], ignore_case=True)
         self._history_completer = WordCompleter(["--days", "--verbose", "--precision"], ignore_case=True)
-        self._gateway_completer = WordCompleter(["allowance", "approve", "balance", "config", "connect", "generate-certs", "list"], ignore_case=True)
-        self._gateway_chain_completer = WordCompleter(GATEWAY_CHAINS, ignore_case=True)
-        self._gateway_namespace_completer = WordCompleter(GATEWAY_NAMESPACES, ignore_case=True)
-        self._gateway_eth_connector_completer = WordCompleter(GATEWAY_ETH_DEXS, ignore_case=True)
-        self._gateway_config_action_completer = WordCompleter(["update"], ignore_case=True)
-        # Positional argument completers per gateway subcommand: the list index is the
-        # argument position, so arguments past the end (a token symbol, a config value)
-        # and subcommands absent from the map get no suggestions.
-        self._gateway_arg_completers = {
-            "allowance": [self._gateway_eth_connector_completer],
-            "approve": [self._gateway_eth_connector_completer],
-            "balance": [self._gateway_chain_completer],
-            "config": [self._gateway_namespace_completer, self._gateway_config_action_completer],
-            "connect": [self._gateway_chain_completer],
-        }
         self._strategy_completer = WordCompleter(STRATEGIES, ignore_case=True)
         self._scripts_config_completer = WordCompleter(file_name_list(str(SCRIPT_STRATEGY_CONF_DIR_PATH), "yml"))
         self._strategy_v2_create_config_completer = self.get_strategies_v2_with_config()
@@ -220,22 +202,6 @@ class HummingbotCompleter(Completer):
         text_before_cursor: str = document.text_before_cursor
         return text_before_cursor.startswith("history ")
 
-    def _gateway_completer_for(self, document: Document) -> Optional[Completer]:
-        """
-        Completer for the `gateway` command at the cursor, or None when there is nothing
-        to suggest - an unknown subcommand, or an argument that takes a free-form value
-        such as a token symbol or a config value.
-        """
-        args = document.text_before_cursor[len("gateway "):]
-        if " " not in args:
-            # the subcommand itself is still being typed
-            return self._gateway_completer
-        subcommand, _, arguments = args.partition(" ")
-        completers = self._gateway_arg_completers.get(subcommand, [])
-        # a trailing space means the cursor has moved on to the next argument
-        index = len(arguments.split()) - (0 if not arguments or arguments.endswith(" ") else 1)
-        return completers[index] if index < len(completers) else None
-
     def _complete_v2_config_files(self, document: Document) -> bool:
         text_before_cursor: str = document.text_before_cursor
         return text_before_cursor.startswith("start --v2 ")
@@ -353,12 +319,6 @@ class HummingbotCompleter(Completer):
         elif self._complete_history_arguments(document):
             for c in self._history_completer.get_completions(document, complete_event):
                 yield c
-
-        elif document.text_before_cursor.startswith("gateway "):
-            gateway_completer = self._gateway_completer_for(document)
-            if gateway_completer is not None:
-                for c in gateway_completer.get_completions(document, complete_event):
-                    yield c
 
         elif self._complete_derivatives(document):
             if self._complete_exchanges(document):

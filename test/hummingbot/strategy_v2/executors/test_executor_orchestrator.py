@@ -865,7 +865,7 @@ class TestExecutorOrchestrator(unittest.TestCase):
     def _build_lp_volume_executor(self):
         config = LPExecutorConfig(
             id="lp_volume", timestamp=1234, connector_name="binance", trading_pair="ETH-USDT",
-            lp_provider="orca/clmm", pool_address="test_pool", side=TradeType.RANGE,
+            lp_provider="orca_clmm", pool_address="test_pool", side=TradeType.RANGE,
             lower_price=Decimal("90"), upper_price=Decimal("110"),
             base_amount=Decimal("0.01"), quote_amount=Decimal("1"), keep_position=True,
         )

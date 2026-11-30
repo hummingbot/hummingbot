@@ -41,7 +41,7 @@ class TestLPExecutorConfig(TestCase):
             id="test-1",
             timestamp=1234567890,
             connector_name="solana-mainnet-beta",
-            lp_provider="meteora/clmm",
+            lp_provider="meteora_clmm",
             trading_pair="SOL-USDC",
             pool_address="pool123",
             lower_price=Decimal("100"),
@@ -51,7 +51,7 @@ class TestLPExecutorConfig(TestCase):
         )
         self.assertEqual(config.type, "lp_executor")
         self.assertEqual(config.connector_name, "solana-mainnet-beta")
-        self.assertEqual(config.lp_provider, "meteora/clmm")
+        self.assertEqual(config.lp_provider, "meteora_clmm")
         self.assertEqual(config.trading_pair, "SOL-USDC")
         self.assertEqual(config.pool_address, "pool123")
         self.assertEqual(config.lower_price, Decimal("100"))
@@ -72,7 +72,7 @@ class TestLPExecutorConfig(TestCase):
             id="test-2",
             timestamp=1234567890,
             connector_name="solana-mainnet-beta",
-            lp_provider="meteora/clmm",
+            lp_provider="meteora_clmm",
             trading_pair="SOL-USDC",
             pool_address="pool456",
             lower_price=Decimal("90"),
@@ -98,7 +98,7 @@ class TestLPExecutorConfig(TestCase):
             id="test-provider",
             timestamp=1234567890,
             connector_name="solana-mainnet-beta",
-            lp_provider="meteora/clmm",
+            lp_provider="meteora_clmm",
             trading_pair="SOL-USDC",
             pool_address="pool123",
             lower_price=Decimal("100"),
@@ -109,17 +109,19 @@ class TestLPExecutorConfig(TestCase):
         kwargs.update(overrides)
         return kwargs
 
-    def test_untyped_lp_provider_rejected(self):
-        """A provider without its trading type must fail at config load, not at execution."""
-        with self.assertRaises(ValidationError) as ctx:
-            LPExecutorConfig(**self._minimal_kwargs(lp_provider="meteora"))
-        self.assertIn("name/type", str(ctx.exception))
+    def test_unknown_lp_provider_rejected(self):
+        """A provider that is not a Gateway connector must fail at config load, not at execution."""
+        for unknown in ("meteora", "meteora/clmm"):
+            with self.assertRaises(ValidationError) as ctx:
+                LPExecutorConfig(**self._minimal_kwargs(lp_provider=unknown))
+            self.assertIn("meteora_clmm", str(ctx.exception))
 
-    def test_untyped_swap_provider_rejected(self):
-        """swap_provider is only used while closing out - an untyped one must not reach that point."""
-        with self.assertRaises(ValidationError) as ctx:
-            LPExecutorConfig(**self._minimal_kwargs(swap_provider="meteora"))
-        self.assertIn("name/type", str(ctx.exception))
+    def test_unknown_swap_provider_rejected(self):
+        """swap_provider is only used while closing out - an unknown one must not reach that point."""
+        for unknown in ("meteora", "jupiter/router"):
+            with self.assertRaises(ValidationError) as ctx:
+                LPExecutorConfig(**self._minimal_kwargs(swap_provider=unknown))
+            self.assertIn("jupiter", str(ctx.exception))
 
     def test_swap_provider_optional(self):
         """None means 'use the network default' and stays valid."""
@@ -127,8 +129,8 @@ class TestLPExecutorConfig(TestCase):
         self.assertIsNone(config.swap_provider)
 
     def test_typed_swap_provider_accepted(self):
-        config = LPExecutorConfig(**self._minimal_kwargs(swap_provider="jupiter/router"))
-        self.assertEqual(config.swap_provider, "jupiter/router")
+        config = LPExecutorConfig(**self._minimal_kwargs(swap_provider="jupiter"))
+        self.assertEqual(config.swap_provider, "jupiter")
 
     def test_position_refresh_interval_can_be_configured(self):
         config = LPExecutorConfig(**self._minimal_kwargs(position_refresh_interval=15))
@@ -152,7 +154,7 @@ class TestLPExecutorConfig(TestCase):
                 id=f"test-side-{side_int}",
                 timestamp=1234567890,
                 connector_name="solana-mainnet-beta",
-                lp_provider="meteora/clmm",
+                lp_provider="meteora_clmm",
                 trading_pair="SOL-USDC",
                 pool_address="pool",
                 lower_price=Decimal("100"),

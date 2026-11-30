@@ -7,7 +7,7 @@ close-out swap rather than at startup.
 """
 from decimal import Decimal
 from test.isolated_asyncio_wrapper_test_case import IsolatedAsyncioWrapperTestCase
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 from hummingbot.core.data_type.common import TradeType
 from hummingbot.strategy_v2.executors.lp_executor.data_types import LPExecutorConfig
@@ -19,7 +19,7 @@ def a_config(**overrides) -> LPExecutorConfig:
         id="test-recovery",
         timestamp=1234567890,
         connector_name="solana-mainnet-beta",
-        lp_provider="meteora/clmm",
+        lp_provider="meteora_clmm",
         trading_pair="SOL-USDC",
         pool_address="pool123",
         lower_price=Decimal("95"),
@@ -30,54 +30,6 @@ def a_config(**overrides) -> LPExecutorConfig:
     )
     fields.update(overrides)
     return LPExecutorConfig(**fields)
-
-
-class TestSwapProviderResolution(IsolatedAsyncioWrapperTestCase):
-    def setUp(self):
-        super().setUp()
-        self.strategy = MagicMock()
-        self.strategy.current_timestamp = 1234567890
-
-    def an_executor(self, **overrides) -> LPExecutor:
-        return LPExecutor(self.strategy, a_config(**overrides), update_interval=1.0)
-
-    async def test_a_provider_already_set_needs_no_lookup(self):
-        executor = self.an_executor(swap_provider="jupiter/router")
-
-        self.assertTrue(await executor._resolve_swap_provider())
-
-    async def test_the_network_default_is_adopted(self):
-        executor = self.an_executor()
-        gateway = MagicMock()
-        gateway.get_default_swap_provider = AsyncMock(return_value="jupiter/router")
-
-        with patch("hummingbot.strategy_v2.executors.lp_executor.lp_executor.GatewayHttpClient") as client:
-            client.get_instance.return_value = gateway
-            self.assertTrue(await executor._resolve_swap_provider())
-
-        self.assertEqual(executor.config.swap_provider, "jupiter/router")
-
-    async def test_an_untyped_network_default_is_refused_at_startup(self):
-        """Gateway's own config is not covered by LPExecutorConfig's validator, so a bare
-        'jupiter' would sail through and become a 400 mid close-out swap instead."""
-        executor = self.an_executor()
-        gateway = MagicMock()
-        gateway.get_default_swap_provider = AsyncMock(return_value="jupiter")
-
-        with patch("hummingbot.strategy_v2.executors.lp_executor.lp_executor.GatewayHttpClient") as client:
-            client.get_instance.return_value = gateway
-            self.assertFalse(await executor._resolve_swap_provider())
-
-        self.assertIsNone(executor.config.swap_provider)
-
-    async def test_no_default_at_all_is_refused(self):
-        executor = self.an_executor()
-        gateway = MagicMock()
-        gateway.get_default_swap_provider = AsyncMock(return_value=None)
-
-        with patch("hummingbot.strategy_v2.executors.lp_executor.lp_executor.GatewayHttpClient") as client:
-            client.get_instance.return_value = gateway
-            self.assertFalse(await executor._resolve_swap_provider())
 
 
 class TestPositionAddressRecovery(IsolatedAsyncioWrapperTestCase):

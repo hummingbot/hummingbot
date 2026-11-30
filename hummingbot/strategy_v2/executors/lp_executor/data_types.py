@@ -47,25 +47,25 @@ class LPExecutorConfig(ExecutorConfigBase):
     Provider Architecture:
     - connector_name: The network identifier (e.g., "solana-mainnet-beta")
       This is the "connector" that hummingbot connects to.
-    - lp_provider: LP provider in format "dex/trading_type" (e.g., "meteora/clmm")
+    - lp_provider: LP provider: a pool connector (e.g., "meteora_clmm")
       Used for pool info, add liquidity, remove liquidity operations.
-    - swap_provider: Optional swap provider for close-out swaps when keep_position=False.
-      If not provided, uses the network's default swap provider.
+    - swap_provider: Optional single connector for close-out swaps when keep_position=False.
+      If not provided, the swap goes to the best quote of the client config's solana_swap_providers.
     """
     type: Literal["lp_executor"] = "lp_executor"
 
     # Network connector - e.g., "solana-mainnet-beta"
     connector_name: str
 
-    # LP provider (required) - format: "dex/trading_type"
-    # Examples: "meteora/clmm", "orca/clmm", "raydium/clmm"
+    # LP provider (required) - a pool connector
+    # Examples: "meteora_clmm", "orca_clmm", "raydium_clmm"
     # Used for pool operations: get_pool_info, add_liquidity, remove_liquidity
     lp_provider: str
 
-    # Swap provider (optional) - format: "dex/trading_type"
-    # Examples: "jupiter/router", "orca/router"
-    # Used for close-out swaps when keep_position=False to return to original quote asset.
-    # If None, uses the network's default swap provider.
+    # Swap provider (optional) - a router or pool connector
+    # Examples: "jupiter", "orca_clmm"
+    # The one connector close-out swaps go through when keep_position=False.
+    # If None, they go to the best quote of the client config's solana_swap_providers.
     swap_provider: Optional[str] = None
 
     # Pool identification (required)
@@ -186,6 +186,9 @@ class LPExecutorState(BaseModel):
     # Rent and fee tracking
     position_rent: Decimal = Decimal("0")  # SOL rent paid to create position (ADD only)
     position_rent_refunded: Decimal = Decimal("0")  # SOL rent refunded on close (REMOVE only)
+    # SOL rent the close did not give back, known once a close has reported its refund.
+    # Raydium keeps what its open paid into the position NFT's mint and metadata.
+    position_rent_unrefunded: Decimal = Decimal("0")
     tx_fee: Decimal = Decimal("0")  # Transaction fee paid (both ADD and REMOVE)
 
     # Transaction hashes for tracking

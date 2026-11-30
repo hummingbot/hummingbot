@@ -1,0 +1,16 @@
+{
+ "pool": "4iWxp1VnSAFCShVGZcHqW58wnW2PjvMNXJSoyZoPJUsm",
+ "slot": 469378469,
+ "buy": {
+  "amount_in": 50000000,
+  "point": 469378471,
+  "amount_out": 335289941882822
+ },
+ "sell": {
+  "amount_in": 381304496235834,
+  "point": 469378471,
+  "amount_out": 54480350
+ },
+ "collect_fee_mode": 0,
+ "base_fee_mode": 1
+}

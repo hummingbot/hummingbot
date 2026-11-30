@@ -102,23 +102,21 @@ def require_trading_pair(field: str, trading_pair: Optional[str]) -> None:
 
 def require_provider(field: str, provider: Optional[str], required: bool = True) -> None:
     """
-    Validate that a Gateway provider follows the ``name/type`` format.
-
-    Gateway keys its unified routes by ``connector/type`` (e.g. ``jupiter/router``,
-    ``meteora/clmm``) and answers a bare name with a 400. Guessing the type instead
-    only moved the failure to execution time — for a close-out swap, that is with
-    funds already exposed — so the config has to carry it.
+    Validate that a provider is one of the Gateway connectors (e.g. ``jupiter``,
+    ``meteora_clmm``): an unknown one would only fail at execution time, which for a
+    close-out swap is with funds already exposed.
 
     ``None`` is skipped when ``required`` is False (an optional provider that falls
-    back to the network default).
+    back to the configured routers).
     """
     if provider is None and not required:
         return
     require_non_empty(field, provider)
-    name, _, trading_type = provider.partition("/")
-    if not name.strip() or not trading_type.strip():
-        raise ValueError(
-            f"{field} ({provider}) must follow the name/type format, e.g. jupiter/router or meteora/clmm")
+    from hummingbot.connector.gateway.solana.connectors import POOLS, ROUTERS
+
+    connectors = sorted((*ROUTERS, *POOLS))
+    if provider not in connectors:
+        raise ValueError(f"{field} ({provider}) must be one of the connectors {', '.join(connectors)}")
 
 
 def require_stop_price(side: TradeType, field: str, value: Optional[Decimal],

@@ -48,7 +48,7 @@ The controller uses a clear separation between network and LP provider:
 │                    Configuration Layer                           │
 ├─────────────────────────────────────────────────────────────────┤
 │  connector_name: "solana-mainnet-beta"   ← Network identifier   │
-│  lp_provider: "meteora/clmm"             ← DEX/trading_type     │
+│  lp_provider: "meteora_clmm"             ← DEX/trading_type     │
 │  trading_pair: "SOL-USDC"                ← Token pair           │
 │  pool_address: "HTvjz..."                ← Pool on DEX          │
 └─────────────────────────────────────────────────────────────────┘
@@ -57,19 +57,19 @@ The controller uses a clear separation between network and LP provider:
                     ▼                       ▼
         ┌─────────────────────┐  ┌─────────────────────┐
         │   LP Operations     │  │   Swap Operations   │
-        │   (lp_provider)     │  │   (swapProvider)    │
+        │   (lp_provider)     │  │  (swap providers)   │
         │                     │  │                     │
-        │   meteora/clmm      │  │   jupiter/router    │
-        │   orca/clmm         │  │   (from Gateway     │
-        │   raydium/clmm      │  │    network config)  │
+        │   meteora_clmm      │  │   jupiter    │
+        │   orca_clmm         │  │   (from Gateway     │
+        │   raydium_clmm      │  │    network config)  │
         └─────────────────────┘  └─────────────────────┘
 ```
 
 | Parameter | Format | Example | Description |
 |-----------|--------|---------|-------------|
 | `connector_name` | network | `solana-mainnet-beta` | Network identifier for Gateway |
-| `lp_provider` | dex/type | `meteora/clmm` | LP provider in format "dex/trading_type" |
-| `swap_provider` | (auto) | `jupiter/router` | Auto-detected from Gateway network config |
+| `lp_provider` | connector | `meteora_clmm` | LP provider: a pool connector |
+| `swap_provider` | (auto) | `jupiter` | Auto-detected from Gateway network config |
 
 ### Controller-Executor Pattern
 
@@ -110,7 +110,7 @@ The controller uses a clear separation between network and LP provider:
         │ - Solana network    │
         │ - LP via lp_provider│
         │ - Swap via network  │
-        │   swapProvider      │
+        │   swap providers    │
         └─────────────────────┘
 ```
 
@@ -120,7 +120,7 @@ The controller uses a clear separation between network and LP provider:
 |-----------|---------------|
 | **Controller** (`LPRebalancer`) | Strategy logic - sets limit prices, calculates bounds, handles autoswap |
 | **Executor** (`LPExecutor`) | Position lifecycle - opens, monitors, auto-closes on limit breach |
-| **Gateway Connector** | Network interaction - LP ops via lp_provider, swaps via network swapProvider |
+| **Gateway Connector** | Network interaction - LP ops via lp_provider, swaps via the client config's `solana_swap_providers` |
 
 ---
 
@@ -136,7 +136,7 @@ controller_type: generic               # Controller category
 
 # Network and Provider (NEW ARCHITECTURE)
 connector_name: solana-mainnet-beta    # Network identifier
-lp_provider: meteora/clmm              # LP provider: "dex/trading_type"
+lp_provider: meteora_clmm              # LP provider: a pool connector
 trading_pair: SOL-USDC                 # Trading pair
 pool_address: 'HTvjz...'               # Pool address on DEX
 
@@ -169,7 +169,7 @@ strategy_type: 0                       # Connector-specific (Meteora strategy ty
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `connector_name` | string | solana-mainnet-beta | Network identifier (e.g., "solana-mainnet-beta") |
-| `lp_provider` | string | orca/clmm | LP provider in format "dex/trading_type" |
+| `lp_provider` | string | orca_clmm | LP provider: a pool connector |
 | `trading_pair` | string | "" | Trading pair (e.g., "SOL-USDC") |
 | `pool_address` | string | "" | Pool address on the DEX |
 | `total_amount_quote` | decimal | 50 | Total position value in quote currency |
@@ -337,7 +337,7 @@ autoswap: true                   # Enable automatic token swapping
 swap_buffer_pct: '0.01'          # Swap 0.01% extra for slippage buffer
 ```
 
-The swap provider is automatically determined from the Gateway network configuration (e.g., `swapProvider: jupiter/router` for solana-mainnet-beta).
+Swaps go to the routers listed in the client config's `solana_swap_providers` (default `jupiter`): each is quoted and the best quote is executed.
 
 ### When Autoswap Triggers
 
@@ -453,7 +453,7 @@ The controller creates executor configs with limit prices:
 ```python
 LPExecutorConfig(
     connector_name="solana-mainnet-beta",   # Network identifier
-    lp_provider="meteora/clmm",             # LP provider
+    lp_provider="meteora_clmm",             # LP provider
     trading_pair="SOL-USDC",
     pool_address="HTvjz...",
     lower_price=Decimal("95.0"),

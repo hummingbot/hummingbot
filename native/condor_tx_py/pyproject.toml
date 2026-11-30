@@ -1,0 +1,36 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "condor-tx-py"
+version = "0.1.0"
+description = "Condor Agents' transaction core (Rust) for Python"
+license = "LicenseRef-Proprietary"
+classifiers = ["Private :: Do Not Upload"]
+requires-python = ">=3.12"
+
+[tool.maturin]
+module-name = "condor_tx_py"
+features = ["pyo3/extension-module"]
+
+[tool.uv]
+# Rebuild when any Rust source of the binding or the core changes.
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "src/**/*.rs" },
+    { file = "../Cargo.toml" },
+    { file = "../Cargo.lock" },
+    { file = "../condor_tx_core/Cargo.toml" },
+    { file = "../condor_tx_core/src/**/*.rs" },
+    { file = "../venues/raydium/Cargo.toml" },
+    { file = "../venues/raydium/src/**/*.rs" },
+    { file = "../venues/raydium/idls/*.json" },
+    { file = "../venues/pump/Cargo.toml" },
+    { file = "../venues/pump/src/**/*.rs" },
+    { file = "../venues/pump/idls/*.json" },
+    { file = "../venues/**/*.rs" },
+    { file = "../venues/**/Cargo.toml" },
+    { file = "../venues/**/idls/*.json" },
+]

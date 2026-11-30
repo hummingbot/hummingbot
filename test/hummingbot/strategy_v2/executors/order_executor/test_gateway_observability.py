@@ -47,9 +47,10 @@ class TestCustomInfo(IsolatedAsyncioWrapperTestCase):
         self.strategy.current_timestamp = 1234567890
 
     def an_executor(self, config=None, exchange_order_id=SIGNATURE,
-                    swap_provider="jupiter/router", wallet="82Sgg", with_order=True):
+                    swap_provider="jupiter", wallet="82Sgg", with_order=True):
         executor = OrderExecutor(self.strategy, config or a_config(), update_interval=1.0)
-        connector = MagicMock(swap_provider=swap_provider, address=wallet)
+        connector = MagicMock(address=wallet)
+        connector.swap_provider_of = MagicMock(return_value=swap_provider)
         executor.connectors = {"solana-mainnet-beta": connector}
         if with_order:
             order = MagicMock()
@@ -97,11 +98,15 @@ class TestCustomInfo(IsolatedAsyncioWrapperTestCase):
         self.assertEqual(info["max_slippage_pct"], Decimal("5"))
 
     def test_it_names_the_dex_that_executed_the_swap(self):
-        """connector_name is the NETWORK. The DEX comes from that network's configured
-        swapProvider, resolved inside the connector, so nothing else can observe it."""
-        info = self.an_executor().get_custom_info()
+        """connector_name is the NETWORK. The DEX is whichever configured router quoted
+        the swap best, which only the connector knows, by the order it sent."""
+        executor = self.an_executor()
+        info = executor.get_custom_info()
 
-        self.assertEqual(info["swap_provider"], "jupiter/router")
+        self.assertEqual(info["swap_provider"], "jupiter")
+        executor.connectors["solana-mainnet-beta"].swap_provider_of.assert_called_with(
+            "buy-SOL-USDC-1787271213996599"
+        )
         self.assertNotEqual(info["swap_provider"], info["side"])
 
     def test_it_names_the_wallet_that_paid(self):

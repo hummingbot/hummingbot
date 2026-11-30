@@ -27,11 +27,6 @@ class ConnectCommand:
 
     async def connect_exchange(self,  # type: HummingbotApplication
                                connector_name):
-        # instruct users to use gateway connect if connector is a gateway connector
-        if AllConnectorSettings.get_connector_settings()[connector_name].uses_gateway_generic_connector():
-            self.notify("This is a gateway connector. Use `gateway connect` command instead.")
-            return
-
         self.app.clear_input()
         self.placeholder_mode = True
         self.app.hide_input = True

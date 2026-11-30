@@ -1,3 +1,4 @@
+import json
 from decimal import Decimal
 
 from sqlalchemy import JSON, BigInteger, Boolean, Column, Float, Index, Integer, Text
@@ -6,6 +7,22 @@ from hummingbot.model import HummingbotBase
 from hummingbot.strategy_v2.models.base import RunnableStatus
 from hummingbot.strategy_v2.models.executors import CloseType
 from hummingbot.strategy_v2.models.executors_info import ExecutorInfo
+
+#: The fields of a stored executor config that name a Gateway connector.
+PROVIDER_FIELDS = ("lp_provider", "swap_provider")
+
+
+def _with_connector_names(config):
+    """A stored executor config with its Gateway providers named as connectors are now:
+    a record written when Gateway named them ``orca/clmm`` and ``jupiter/router`` reads
+    ``orca_clmm`` and ``jupiter``."""
+    stored = json.loads(config) if isinstance(config, str) else dict(config)
+    for field in PROVIDER_FIELDS:
+        provider = stored.get(field)
+        if provider and "/" in provider:
+            dex, trading_type = provider.split("/", 1)
+            stored[field] = dex if trading_type == "router" else f"{dex}_{trading_type}"
+    return stored
 
 
 class Executors(HummingbotBase):
@@ -51,7 +68,7 @@ class Executors(HummingbotBase):
             close_type=close_type,
             close_timestamp=self.close_timestamp,
             status=status,
-            config=self.config,
+            config=_with_connector_names(self.config),
             net_pnl_pct=Decimal(self.net_pnl_pct),
             net_pnl_quote=Decimal(self.net_pnl_quote),
             cum_fees_quote=Decimal(self.cum_fees_quote),

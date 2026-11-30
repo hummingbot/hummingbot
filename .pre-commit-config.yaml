@@ -6,6 +6,7 @@ repos:
     - id: end-of-file-fixer
     - id: check-yaml
     - id: check-added-large-files
+      exclude: ^native/
     - id: flake8
       types: ['file']
       files: \.(py|pyx|pxd)$
@@ -22,6 +23,7 @@ repos:
     hooks:
     -   id: eslint
         files: \.[jt]sx?$  # *.js, *.jsx, *.ts and *.tsx
+        exclude: ^native/
         types: [file]
 -   repo: https://github.com/CoinAlpha/git-hooks
     rev: 78f0683233a09c68a072fd52740d32c0376d4f0f

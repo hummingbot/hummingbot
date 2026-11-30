@@ -7,17 +7,11 @@ from hummingbot.connector.utils import split_hb_trading_pair
 from hummingbot.core.data_type.common import TradeType
 from hummingbot.core.data_type.trade_fee import TokenAmount, TradeFeeBase
 from hummingbot.core.event.events import RangePositionLiquidityAddedEvent, RangePositionLiquidityRemovedEvent
-from hummingbot.core.gateway.gateway_http_client import GatewayHttpClient
 from hummingbot.core.rate_oracle.rate_oracle import RateOracle
 from hummingbot.logger import HummingbotLogger
 from hummingbot.strategy.strategy_v2_base import StrategyV2Base
 from hummingbot.strategy_v2.executors.executor_base import ExecutorBase
-from hummingbot.strategy_v2.executors.gateway_utils import (
-    is_slippage_failure,
-    next_slippage_pct,
-    parse_provider,
-    validate_and_normalize_connector,
-)
+from hummingbot.strategy_v2.executors.gateway_utils import is_slippage_failure, next_slippage_pct, parse_provider
 from hummingbot.strategy_v2.executors.lp_executor.data_types import LPExecutorConfig, LPExecutorState, LPExecutorStates
 from hummingbot.strategy_v2.models.base import RunnableStatus
 from hummingbot.strategy_v2.models.executors import CloseType, TrackedOrder
@@ -109,29 +103,6 @@ class LPExecutor(ExecutorBase):
         # Parse lp_provider into dex_name and trading_type for gateway calls
         self.lp_dex_name, self.lp_trading_type = parse_provider(config.lp_provider)
 
-    def _validate_and_normalize_connector(self, connector_name: str) -> Optional[str]:
-        """
-        Validate and normalize connector name for LP executor.
-
-        - If connector already has /clmm suffix, validates it exists
-        - If connector is base name only (e.g., "meteora"), auto-appends /clmm
-        - Uses GATEWAY_DEXS list populated at gateway startup
-
-        Args:
-            connector_name: Connector name from config
-
-        Returns:
-            Normalized connector name, or None if validation failed (executor stopped)
-        """
-        normalized, success = validate_and_normalize_connector(
-            connector_name, "clmm", self.logger().error
-        )
-        if not success:
-            self.close_type = CloseType.FAILED
-            self.stop()
-            return None
-        return normalized
-
     async def on_start(self):
         """Start executor - resolves providers and creates position."""
         await super().on_start()
@@ -141,46 +112,6 @@ class LPExecutor(ExecutorBase):
             f"Using LP provider: {self.config.lp_provider} "
             f"(dex={self.lp_dex_name}, type={self.lp_trading_type})"
         )
-
-        # Resolve swap_provider up front when the config already expects to unwind,
-        # so a missing provider surfaces at start instead of mid-close-out.
-        if not self.config.keep_position:
-            await self._resolve_swap_provider()
-
-    async def _resolve_swap_provider(self) -> bool:
-        """Fill in swap_provider from the network default if it is not set.
-
-        Also called lazily from the close-out path: early_stop(keep_position=False)
-        can unwind an executor whose config said keep_position=True, which never
-        resolved a provider at start.
-
-        Returns True if a provider is available.
-        """
-        if self.config.swap_provider:
-            return True
-
-        gateway = GatewayHttpClient.get_instance()
-        default_provider = await gateway.get_default_swap_provider(self.config.connector_name)
-        if default_provider:
-            # The network default comes straight from Gateway's config, which is not
-            # covered by LPExecutorConfig's validator — reject an untyped one here
-            # instead of letting it become a 400 mid close-out swap.
-            if "/" not in default_provider:
-                self.logger().error(
-                    f"Network default swap provider '{default_provider}' for "
-                    f"{self.config.connector_name} is not in 'name/type' form "
-                    "(e.g. 'jupiter/router'). Fix swapProvider in the Gateway network config."
-                )
-                return False
-            self.config = self.config.model_copy(update={'swap_provider': default_provider})
-            self.logger().info(f"Using network default swap provider: {default_provider}")
-            return True
-
-        self.logger().warning(
-            f"No swap provider found for {self.config.connector_name}. "
-            "Close-out swaps will not be available."
-        )
-        return False
 
     async def control_task(self):
         """Main control loop - simple state machine with direct await operations"""
@@ -282,14 +213,20 @@ class LPExecutor(ExecutorBase):
             return
 
         try:
-            # Fresh (uncached) read: this method makes existence decisions, and the
-            # cached variant would serve a single 404 for several consecutive ticks
-            position_info = await connector.get_position_info_fresh(
-                trading_pair=self.config.trading_pair,
-                dex_name=self.lp_dex_name,
-                trading_type=self.lp_trading_type,
-                position_address=self.lp_position_state.position_address
-            )
+            # The connector follows the position once it has been read, and keeps its last
+            # read current in the background at this executor's refresh interval: amounts
+            # and fees come from there. A position it is not following (never read, or
+            # found gone) is read afresh, since this method then makes an existence
+            # decision and each miss must be an independent read.
+            connector.refresh_lp_positions_every(self.config.position_refresh_interval)
+            position_info = connector.lp_position(self.lp_position_state.position_address)
+            if position_info is None:
+                position_info = await connector.get_position_info_fresh(
+                    trading_pair=self.config.trading_pair,
+                    dex_name=self.lp_dex_name,
+                    trading_type=self.lp_trading_type,
+                    position_address=self.lp_position_state.position_address
+                )
 
             if position_info:
                 self._position_not_found_count = 0
@@ -788,6 +725,11 @@ class LPExecutor(ExecutorBase):
                 )
             else:
                 self.lp_position_state.position_rent_refunded = metadata.get("position_rent_refunded", Decimal("0"))
+                # Rent is a deposit only as far as the close returns it: the rest is a cost.
+                self.lp_position_state.position_rent_unrefunded = max(
+                    self.lp_position_state.position_rent - self.lp_position_state.position_rent_refunded,
+                    Decimal("0"),
+                )
                 self.lp_position_state.base_amount = metadata.get("base_amount", Decimal("0"))
                 self.lp_position_state.quote_amount = metadata.get("quote_amount", Decimal("0"))
                 self.lp_position_state.base_fee = metadata.get("base_fee", Decimal("0"))
@@ -978,11 +920,6 @@ class LPExecutor(ExecutorBase):
             self._handle_swap_failure(ValueError(f"Connector {self.config.connector_name} not found"))
             return
 
-        if not await self._resolve_swap_provider():
-            self.logger().error("No swap_provider configured for close-out swap")
-            self._handle_swap_failure(ValueError("No swap_provider configured"))
-            return
-
         # Check if we already have an active swap order
         if self.lp_position_state.active_swap_order is not None:
             # Check swap order status
@@ -1047,7 +984,7 @@ class LPExecutor(ExecutorBase):
                 trading_pair=self.config.trading_pair,
                 amount=amount,
                 price=Decimal("0"),  # Market order
-                dex_name=self.config.swap_provider,
+                swap_provider=self.config.swap_provider,
                 slippage_pct=float(self._slippage_pct),
                 max_retries=self._max_retries,
             )
@@ -1202,7 +1139,9 @@ class LPExecutor(ExecutorBase):
         self._add_quote_amount = event.quote_amount
         self._add_order_id = event.exchange_order_id
 
-        # Store actual TX fee for ADD (from trade_fee, NOT position_rent which is refundable)
+        # Store actual TX fee for ADD (from trade_fee, NOT position_rent: what of it the close
+        # does not refund is added as a cost when the position is removed)
+        self._add_position_rent = event.position_rent
         native_to_quote = self._get_native_to_quote_rate()
         tx_fee = sum(fee.amount for fee in event.trade_fee.flat_fees) if event.trade_fee.flat_fees else Decimal("0")
         self._add_tx_fee_quote = float(tx_fee * native_to_quote)
@@ -1212,7 +1151,9 @@ class LPExecutor(ExecutorBase):
         # TX fee for REMOVE
         native_to_quote = self._get_native_to_quote_rate()
         tx_fee = sum(fee.amount for fee in event.trade_fee.flat_fees) if event.trade_fee.flat_fees else Decimal("0")
-        remove_tx_fee_quote = float(tx_fee * native_to_quote)
+        # The rent the close kept is a cost of the round trip, with its network fees.
+        unrefunded_rent = max(getattr(self, "_add_position_rent", Decimal("0")) - event.position_rent_refunded, Decimal("0"))
+        remove_tx_fee_quote = float((tx_fee + unrefunded_rent) * native_to_quote)
         self._store_net_trade_from_withdrawal(
             total_base_returned=event.base_amount + event.base_fee,
             total_quote_returned=event.quote_amount + event.quote_fee,
@@ -1558,6 +1499,7 @@ class LPExecutor(ExecutorBase):
             "unrealized_pnl_quote": float(self.get_net_pnl_quote()),
             "position_rent": float(self.lp_position_state.position_rent),
             "position_rent_refunded": float(self.lp_position_state.position_rent_refunded),
+            "position_rent_unrefunded": float(self.lp_position_state.position_rent_unrefunded),
             "tx_fee": float(self.lp_position_state.tx_fee),
             "out_of_range_seconds": self.lp_position_state.get_out_of_range_seconds(current_time),
             # Initial amounts (actual deposited) for inventory tracking, fallback to config
@@ -1601,7 +1543,10 @@ class LPExecutor(ExecutorBase):
         """
         Returns net P&L in pool quote currency.
 
-        P&L = (current_position_value + fees_earned) - initial_value - tx_fees
+        P&L = (current_position_value + fees_earned) - initial_value - tx_fees - unrefunded rent
+
+        Position rent counts as a deposit while the position is open. Once a close has
+        reported its refund, the rent it did not give back is a cost.
 
         Uses stored initial amounts and add_mid_price for accurate calculation.
         Works for both open positions and closed positions (using final returned amounts).
@@ -1644,10 +1589,8 @@ class LPExecutor(ExecutorBase):
         # P&L in pool quote currency (before tx fees)
         pnl_in_quote = current_value + fees_earned - initial_value
 
-        # Subtract transaction fees (tx_fee is in native currency, convert to quote)
-        tx_fee_quote = self.lp_position_state.tx_fee * self._get_native_to_quote_rate()
-
-        return pnl_in_quote - tx_fee_quote
+        # Subtract transaction fees and unrefunded rent (both in native currency, converted to quote)
+        return pnl_in_quote - self.get_cum_fees_quote()
 
     def get_net_pnl_pct(self) -> Decimal:
         """Returns net P&L ratio relative to initial investment.
@@ -1687,9 +1630,11 @@ class LPExecutor(ExecutorBase):
 
         NOTE: This is for transaction/gas costs, NOT LP fees earned.
         LP fees earned are included in get_net_pnl_quote() calculation.
-        Transaction fees are paid in native currency (SOL) and converted to quote.
+        Transaction fees, and the position rent a close did not refund, are paid in
+        native currency (SOL) and converted to quote.
         """
-        return self.lp_position_state.tx_fee * self._get_native_to_quote_rate()
+        costs = self.lp_position_state.tx_fee + self.lp_position_state.position_rent_unrefunded
+        return costs * self._get_native_to_quote_rate()
 
     async def update_pool_info(self):
         """Fetch and store current pool info"""

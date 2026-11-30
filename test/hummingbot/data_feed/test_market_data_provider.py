@@ -258,16 +258,16 @@ class TestMarketDataProvider(IsolatedAsyncioWrapperTestCase):
         await self.provider.update_rates_task()
         self.assertIsNone(self.provider._rates_update_task)
 
-    @patch('hummingbot.core.rate_oracle.rate_oracle.RateOracle.get_instance')
-    @patch('hummingbot.core.gateway.gateway_http_client.GatewayHttpClient.get_instance')
-    async def test_update_rates_task_gateway_network_format(self, mock_gateway_client, mock_rate_oracle):
-        # Test gateway connector with network format (e.g., "solana-mainnet-beta")
-        # Gateway connectors are detected by having a swap provider configured
-        mock_gateway_instance = AsyncMock()
-        mock_gateway_client.return_value = mock_gateway_instance
-        mock_gateway_instance.get_default_swap_provider.return_value = "jupiter/router"
-        mock_gateway_instance.get_price.return_value = {"price": "50000"}
+    def _gateway_connector(self, **get_quote_price):
+        """A Gateway connector whose swap price is mocked; the provider asks it, not a client."""
+        connector = MagicMock()
+        connector.get_quote_price = AsyncMock(**get_quote_price)
+        return connector
 
+    @patch('hummingbot.core.rate_oracle.rate_oracle.RateOracle.get_instance')
+    async def test_update_rates_task_gateway_network_format(self, mock_rate_oracle):
+        # A gateway connector is named by its network (e.g., "solana-mainnet-beta")
+        connector = self._gateway_connector(return_value=Decimal("50000"))
         mock_oracle_instance = MagicMock()
         mock_rate_oracle.return_value = mock_oracle_instance
 
@@ -275,45 +275,14 @@ class TestMarketDataProvider(IsolatedAsyncioWrapperTestCase):
         self.provider._rates_required.add_or_update("solana-mainnet-beta", connector_pair)
 
         # Mock asyncio.sleep to cancel immediately after first iteration
-        with patch('asyncio.sleep', side_effect=asyncio.CancelledError()):
-            with self.assertRaises(asyncio.CancelledError):
-                await self.provider.update_rates_task()
+        with patch.object(self.provider, "get_connector_with_fallback", return_value=connector) as get_connector:
+            with patch('asyncio.sleep', side_effect=asyncio.CancelledError()):
+                with self.assertRaises(asyncio.CancelledError):
+                    await self.provider.update_rates_task()
 
-        # Verify swap provider was checked
-        mock_gateway_instance.get_default_swap_provider.assert_called_with("solana-mainnet-beta")
-        # Verify price was fetched with network
-        mock_gateway_instance.get_price.assert_called()
-        call_kwargs = mock_gateway_instance.get_price.call_args[1]
-        self.assertEqual(call_kwargs['network'], 'solana-mainnet-beta')
-        # Verify price was set
-        mock_oracle_instance.set_price.assert_called_with("BTC-USDT", Decimal("50000"))
-
-    @patch('hummingbot.core.rate_oracle.rate_oracle.RateOracle.get_instance')
-    @patch('hummingbot.core.gateway.gateway_http_client.GatewayHttpClient.get_instance')
-    async def test_update_rates_task_gateway_ethereum(self, mock_gateway_client, mock_rate_oracle):
-        # Test gateway connector on ethereum network
-        mock_gateway_instance = AsyncMock()
-        mock_gateway_client.return_value = mock_gateway_instance
-        mock_gateway_instance.get_default_swap_provider.return_value = "uniswap/router"
-        mock_gateway_instance.get_price.return_value = {"price": "50000"}
-
-        mock_oracle_instance = MagicMock()
-        mock_rate_oracle.return_value = mock_oracle_instance
-
-        connector_pair = ConnectorPair(connector_name="ethereum-mainnet", trading_pair="BTC-USDT")
-        self.provider._rates_required.add_or_update("ethereum-mainnet", connector_pair)
-
-        # Mock asyncio.sleep to cancel immediately after first iteration
-        with patch('asyncio.sleep', side_effect=asyncio.CancelledError()):
-            with self.assertRaises(asyncio.CancelledError):
-                await self.provider.update_rates_task()
-
-        # Verify swap provider was checked
-        mock_gateway_instance.get_default_swap_provider.assert_called_with("ethereum-mainnet")
-        # Verify price was fetched with network
-        mock_gateway_instance.get_price.assert_called()
-        call_kwargs = mock_gateway_instance.get_price.call_args[1]
-        self.assertEqual(call_kwargs['network'], 'ethereum-mainnet')
+        # The price of selling one unit was asked of the network's connector
+        get_connector.assert_called_with("solana-mainnet-beta")
+        connector.get_quote_price.assert_called_with(trading_pair="BTC-USDT", is_buy=False, amount=Decimal("1"))
         # Verify price was set
         mock_oracle_instance.set_price.assert_called_with("BTC-USDT", Decimal("50000"))
 
@@ -336,40 +305,32 @@ class TestMarketDataProvider(IsolatedAsyncioWrapperTestCase):
 
         mock_oracle_instance.set_price.assert_called_with("BTC-USDT", Decimal("50000"))
 
-    @patch('hummingbot.core.gateway.gateway_http_client.GatewayHttpClient.get_instance')
-    async def test_update_rates_task_gateway_error(self, mock_gateway_client):
+    async def test_update_rates_task_gateway_error(self):
         # Test gateway connector with error handling
-        mock_gateway_instance = AsyncMock()
-        mock_gateway_client.return_value = mock_gateway_instance
-        mock_gateway_instance.get_default_swap_provider.return_value = "jupiter/router"
-        mock_gateway_instance.get_price.side_effect = Exception("Gateway error")
+        connector = self._gateway_connector(side_effect=Exception("Gateway error"))
 
         connector_pair = ConnectorPair(connector_name="solana-mainnet-beta", trading_pair="BTC-USDT")
         self.provider._rates_required.add_or_update("solana-mainnet-beta", connector_pair)
 
-        with patch('asyncio.sleep', side_effect=asyncio.CancelledError()):
-            with self.assertRaises(asyncio.CancelledError):
-                await self.provider.update_rates_task()
+        with patch.object(self.provider, "get_connector_with_fallback", return_value=connector):
+            with patch('asyncio.sleep', side_effect=asyncio.CancelledError()):
+                with self.assertRaises(asyncio.CancelledError):
+                    await self.provider.update_rates_task()
 
         # Should have attempted to fetch price despite error
-        mock_gateway_instance.get_price.assert_called()
+        connector.get_quote_price.assert_called()
 
-    @patch('hummingbot.core.gateway.gateway_http_client.GatewayHttpClient.get_instance')
-    async def test_update_rates_task_no_swap_provider(self, mock_gateway_client):
-        # Test that connector without swap provider is treated as non-gateway
-        mock_gateway_instance = AsyncMock()
-        mock_gateway_client.return_value = mock_gateway_instance
-        mock_gateway_instance.get_default_swap_provider.return_value = None
-
+    async def test_update_rates_task_unknown_network_is_not_a_gateway_connector(self):
+        # A name that is no connector's is not asked for a swap price
         connector_pair = ConnectorPair(connector_name="unknown-network", trading_pair="BTC-USDT")
         self.provider._rates_required.add_or_update("unknown-network", connector_pair)
 
-        with patch('asyncio.sleep', side_effect=[None, asyncio.CancelledError()]):
-            with self.assertRaises(asyncio.CancelledError):
-                await self.provider.update_rates_task()
+        with patch.object(self.provider, "get_connector_with_fallback") as get_connector:
+            with patch('asyncio.sleep', side_effect=[None, asyncio.CancelledError()]):
+                with self.assertRaises(asyncio.CancelledError):
+                    await self.provider.update_rates_task()
 
-        # Should not attempt to fetch price if no swap provider configured
-        mock_gateway_instance.get_price.assert_not_called()
+        get_connector.assert_not_called()
 
     async def test_update_rates_task_cancellation(self):
         # Test that task handles cancellation properly and cleans up
@@ -385,26 +346,15 @@ class TestMarketDataProvider(IsolatedAsyncioWrapperTestCase):
         self.assertIsNone(self.provider._rates_update_task)
 
     @patch('hummingbot.core.rate_oracle.rate_oracle.RateOracle.get_instance')
-    @patch('hummingbot.core.gateway.gateway_http_client.GatewayHttpClient.get_instance')
-    async def test_update_rates_task_parallel_gateway_calls(self, mock_gateway_client, mock_rate_oracle):
+    async def test_update_rates_task_parallel_gateway_calls(self, mock_rate_oracle):
         # Test that all gateway price calls are gathered in parallel
-        mock_gateway_instance = AsyncMock()
-        mock_gateway_client.return_value = mock_gateway_instance
-
-        # Both networks have swap providers configured
-        mock_gateway_instance.get_default_swap_provider.side_effect = [
-            "uniswap/router",
-            "jupiter/router",
-        ]
-        mock_gateway_instance.get_price.return_value = {"price": "50000"}
-
+        connector = self._gateway_connector(return_value=Decimal("50000"))
         mock_oracle_instance = MagicMock()
         mock_rate_oracle.return_value = mock_oracle_instance
 
-        # Add multiple gateway connector pairs (using network format)
-        connector_pair1 = ConnectorPair(connector_name="ethereum-mainnet", trading_pair="BTC-USDT")
+        connector_pair1 = ConnectorPair(connector_name="solana-mainnet-beta", trading_pair="BTC-USDT")
         connector_pair2 = ConnectorPair(connector_name="solana-mainnet-beta", trading_pair="SOL-USDC")
-        self.provider._rates_required.add_or_update("ethereum-mainnet", connector_pair1)
+        self.provider._rates_required.add_or_update("solana-mainnet-beta", connector_pair1)
         self.provider._rates_required.add_or_update("solana-mainnet-beta", connector_pair2)
 
         # Mock asyncio.gather to verify parallel execution
@@ -420,13 +370,14 @@ class TestMarketDataProvider(IsolatedAsyncioWrapperTestCase):
                 self.assertEqual(len(tasks), 2)
             return await original_gather(*tasks, **kwargs)
 
-        with patch('asyncio.gather', side_effect=mock_gather):
-            with patch('asyncio.sleep', side_effect=asyncio.CancelledError()):
-                with self.assertRaises(asyncio.CancelledError):
-                    await self.provider.update_rates_task()
+        with patch.object(self.provider, "get_connector_with_fallback", return_value=connector):
+            with patch('asyncio.gather', side_effect=mock_gather):
+                with patch('asyncio.sleep', side_effect=asyncio.CancelledError()):
+                    with self.assertRaises(asyncio.CancelledError):
+                        await self.provider.update_rates_task()
 
         # Verify both prices were fetched in parallel
-        self.assertEqual(mock_gateway_instance.get_price.call_count, 2)
+        self.assertEqual(connector.get_quote_price.call_count, 2)
         # Verify both prices were set
         self.assertEqual(mock_oracle_instance.set_price.call_count, 2)
 

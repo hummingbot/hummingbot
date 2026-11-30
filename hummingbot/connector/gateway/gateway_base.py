@@ -9,11 +9,14 @@ from enum import Enum
 from typing import Any, Callable, Dict, List, Optional, Set, TypeVar, Union, cast
 
 from hummingbot.client.config.client_config_map import GatewayConfigMap
+from hummingbot.client.config.config_helpers import load_client_config_map_from_file
 from hummingbot.connector.budget_checker import BudgetChecker
 from hummingbot.connector.client_order_tracker import ClientOrderTracker
 from hummingbot.connector.connector_base import ConnectorBase
 from hummingbot.connector.gateway.common_types import TransactionStatus
 from hummingbot.connector.gateway.gateway_in_flight_order import GatewayInFlightOrder
+from hummingbot.connector.gateway.solana.solana_auth import SolanaAuth
+from hummingbot.connector.gateway.solana.solana_client import CHAIN, NETWORK, SolanaTxClient, settings_from_config
 from hummingbot.core.data_type.cancellation_result import CancellationResult
 from hummingbot.core.data_type.common import OrderType, PriceType, TradeType
 from hummingbot.core.data_type.in_flight_order import OrderState, OrderUpdate, TradeFeeBase, TradeUpdate
@@ -21,7 +24,6 @@ from hummingbot.core.data_type.limit_order import LimitOrder
 from hummingbot.core.data_type.trade_fee import AddedToCostTradeFee, TokenAmount, TradeFeeSchema
 from hummingbot.core.event.events import MarketEvent, MarketTransactionFailureEvent
 from hummingbot.core.gateway.gateway_error import GatewayError
-from hummingbot.core.gateway.gateway_http_client import GatewayHttpClient
 from hummingbot.core.network_iterator import NetworkStatus
 from hummingbot.core.utils.async_utils import safe_ensure_future, safe_gather
 from hummingbot.core.utils.tracking_nonce import get_tracking_nonce
@@ -144,28 +146,37 @@ class GatewayBase(ConnectorBase):
                  balance_asset_limit: Optional[Dict[str, Dict[str, Decimal]]] = None,
                  trading_pairs: Optional[List[str]] = None,
                  trading_required: bool = True,
-                 gateway_config: Optional["GatewayConfigMap"] = None
+                 gateway_config: Optional["GatewayConfigMap"] = None,
+                 solana_private_key: Optional[str] = None,
                  ):
         """
-        :param connector_name: name of connector on gateway (e.g., 'uniswap/amm', 'jupiter/router')
+        :param connector_name: the network connector ('solana-mainnet-beta') or one of its DEX connectors ('jupiter')
         :param chain: refers to a block chain, e.g. solana (auto-detected if not provided)
         :param network: refers to a network of a particular blockchain e.g. mainnet or devnet (auto-detected if not provided)
-        :param address: the address of the wallet which has been added on gateway (uses default wallet if not provided)
+        :param address: a wallet to read balances and positions of, for a connector that holds no key
         :param trading_pairs: a list of trading pairs
         :param trading_required: Whether actual trading is needed. Useful for some functionalities or commands like the balance command
+        :param gateway_config: the client config's gateway section (read from the client config file if not provided)
+        :param solana_private_key: the private key of the wallet the connector trades with, as `connect` stored it
         """
         self._connector_name = connector_name
         # order_id -> the reason its last failure gave. See order_failure_reason().
         self._order_failure_reasons: Dict[str, str] = {}
         # Temporarily set chain/network/address - will be populated in start_network if not provided
-        self._chain = chain
-        self._network = network
-        self._wallet_address = address
+        # The one chain and network the Gateway connectors run on.
+        self._chain = chain or CHAIN
+        self._network = network or NETWORK
+        # The connector's wallet signs its transactions; without a key it can only read.
+        self._auth: Optional[SolanaAuth] = SolanaAuth(solana_private_key) if solana_private_key else None
+        self._wallet_address = self._auth.address if self._auth is not None else address
         # Use connector name as temporary name until we have chain/network info
         self._name = connector_name
         super().__init__(balance_asset_limit)
         self._budget_checker = BudgetChecker(exchange=self)
-        self._gateway_config = gateway_config
+        self._gateway_config = gateway_config or load_client_config_map_from_file().gateway
+        self._client = SolanaTxClient(settings_from_config(self._gateway_config), self._auth)
+        # The swap provider each swap order was made on, by its order id.
+        self._order_swap_providers: Dict[str, str] = {}
         self._trading_pairs = trading_pairs or []
         self._tokens = set()
         [self._tokens.update(set(trading_pair.split("_")[0].split("-"))) for trading_pair in self._trading_pairs]
@@ -185,7 +196,6 @@ class GatewayBase(ConnectorBase):
         self._amount_quantum_dict = {}
         self._token_data = {}  # Store complete token information
         self._allowances = {}
-        self._swap_provider: Optional[str] = None  # e.g., "jupiter/router" - fetched from network config
 
     def _ensure_registered_in_connector_settings(self) -> None:
         """Register this Gateway connector in AllConnectorSettings if it isn't already.
@@ -263,9 +273,14 @@ class GatewayBase(ConnectorBase):
         return self._network
 
     @property
-    def swap_provider(self) -> Optional[str]:
-        """Swap provider for this network (e.g., 'jupiter/router'). Fetched from Gateway network config."""
-        return self._swap_provider
+    def swap_providers(self) -> List[str]:
+        """The routers swaps go through when a call names no swap provider (e.g. ['jupiter']):
+        prices come from the first, a swap is made on whichever quotes it best."""
+        return list(self._gateway_config.solana_swap_providers)
+
+    def swap_provider_of(self, order_id: str) -> Optional[str]:
+        """The swap provider the swap order ``order_id`` was made on, once it has been sent."""
+        return self._order_swap_providers.get(order_id)
 
     @property
     def name(self):
@@ -287,7 +302,7 @@ class GatewayBase(ConnectorBase):
         Calls the tokens endpoint on Gateway.
         """
         try:
-            tokens = await GatewayHttpClient.get_instance().get_tokens(self._chain, self._network)
+            tokens = await self._get_gateway_instance().get_tokens(self._chain, self._network)
             token_symbols = [t["symbol"] for t in tokens["tokens"]]
             trading_pairs = []
             for base, quote in it.permutations(token_symbols, 2):
@@ -395,17 +410,6 @@ class GatewayBase(ConnectorBase):
                 raise ValueError(f"Failed to get default wallet: {error}")
             self._wallet_address = wallet_address
 
-        # Fetch network config to get swap provider
-        try:
-            namespace = f"{self._chain}-{self._network}"
-            network_config = await self._get_gateway_instance().get_configuration(namespace)
-            if network_config:
-                self._swap_provider = network_config.get("swapProvider")
-                if self._swap_provider:
-                    self.logger().info(f"Swap provider for {namespace}: {self._swap_provider}")
-        except Exception as e:
-            self.logger().warning(f"Failed to get network config for {self._chain}-{self._network}: {e}")
-
         # Update the name to same as the connector name
         self._name = f"{self._connector_name}"
 
@@ -459,11 +463,13 @@ class GatewayBase(ConnectorBase):
                 self.logger().error(f"Error updating balances: {str(e)}", exc_info=True)
 
     async def load_token_data(self):
-        tokens = await GatewayHttpClient.get_instance().get_tokens(self.chain, self.network)
-        for t in tokens.get("tokens", []):
-            symbol = t["symbol"]
+        """Look up this connector's tokens by name: there is no fixed token list."""
+        for symbol in sorted(self._tokens - set(self._token_data)):
+            found = await self._get_gateway_instance().get_token(symbol, self.chain, self.network)
+            if "token" not in found:
+                raise ValueError(found.get("error") or f"Token {symbol} not found on {self.chain}/{self.network}")
+            t = found["token"]
             self._amount_quantum_dict[symbol] = Decimal(str(10 ** -t["decimals"]))
-            # Store complete token data for easy access
             self._token_data[symbol] = t
 
     def get_taker_order_type(self):
@@ -517,7 +523,7 @@ class GatewayBase(ConnectorBase):
             self._chain_info = await self._get_gateway_instance().get_network_status(
                 chain=self.chain, network=self.network
             )
-            # Get native currency using the proper method from gateway_http_client
+            # Get the native currency from the Gateway client
             self.logger().debug(f"Getting native currency for chain={self.chain}, network={self.network}")
             native_currency = await self._get_gateway_instance().get_native_currency_symbol(
                 chain=self.chain, network=self.network
@@ -635,8 +641,9 @@ class GatewayBase(ConnectorBase):
         tokens = set()
         for trading_pair in self._trading_pairs:
             tokens.update(set(trading_pair.split("_")[0].split("-")))
+        # With no trading pairs (the balance command), everything the wallet holds is asked for.
         token_list = list(tokens)
-        if self._native_currency and self._native_currency not in tokens:
+        if tokens and self._native_currency and self._native_currency not in tokens:
             token_list.append(self._native_currency)
         resp_json: Dict[str, Any] = await self._get_gateway_instance().get_balances(
             chain=self.chain,
@@ -710,12 +717,9 @@ class GatewayBase(ConnectorBase):
         """
         return []
 
-    def _get_gateway_instance(self) -> GatewayHttpClient:
-        """
-        Returns the Gateway HTTP instance.
-        """
-        gateway_instance = GatewayHttpClient.get_instance(self._gateway_config)
-        return gateway_instance
+    def _get_gateway_instance(self) -> SolanaTxClient:
+        """This connector's Gateway client: the in-process transaction module, with its wallet."""
+        return self._client
 
     async def _execute_with_retry(
         self,
@@ -1253,61 +1257,3 @@ class GatewayBase(ConnectorBase):
         except Exception as e:
             self.logger().error(f"Error fetching balance for token address {token_address}: {str(e)}", exc_info=True)
             return s_decimal_0
-
-    async def approve_token(self, token_symbol: str, spender: Optional[str] = None, amount: Optional[Decimal] = None) -> str:
-        """
-        Approve tokens for spending by the connector's spender contract.
-
-        :param token_symbol: The token to approve
-        :param spender: Optional custom spender address (defaults to connector's spender)
-        :param amount: Optional approval amount (defaults to max uint256)
-        :return: The approval transaction hash
-        """
-        try:
-            # Create approval order ID
-            order_id = f"approve-{token_symbol.lower()}-{get_tracking_nonce()}"
-
-            # Call gateway to approve token
-            approve_result = await self._get_gateway_instance().approve_token(
-                network=self.network,
-                address=self.address,
-                token=token_symbol,
-                spender=spender or self._connector_name,
-                amount=str(amount) if amount else None
-            )
-
-            if "signature" not in approve_result:
-                raise Exception(f"No transaction hash returned from approval: {approve_result}")
-
-            transaction_hash = approve_result["signature"]
-
-            # Start tracking the approval order
-            self.start_tracking_order(
-                order_id=order_id,
-                exchange_order_id=transaction_hash,
-                trading_pair=f"{token_symbol}-APPROVAL",
-                trade_type=TradeType.BUY,  # Use BUY as a placeholder for approval
-                price=s_decimal_0,
-                amount=amount or s_decimal_0,
-                # No gas_price: Gateway's approve response is {signature, status, data},
-                # and data carries a total `fee`, never a per-unit gasPrice. Reading one
-                # produced Decimal(0) on every approval — the same value the parameter
-                # already defaults to, but dressed up as something Gateway had reported.
-                is_approval=True
-            )
-
-            # Update order with transaction hash
-            self.update_order_from_hash(
-                order_id=order_id,
-                trading_pair=f"{token_symbol}-APPROVAL",
-                transaction_hash=transaction_hash,
-                transaction_result=approve_result
-            )
-
-            self.logger().info(f"Token approval submitted. Order ID: {order_id}, Transaction: {transaction_hash}")
-
-            return order_id
-
-        except Exception as e:
-            self.logger().error(f"Error approving {token_symbol}: {str(e)}", exc_info=True)
-            raise

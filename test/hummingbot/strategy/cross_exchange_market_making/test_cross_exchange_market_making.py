@@ -854,6 +854,12 @@ class HedgedMarketMakingUnitTest(unittest.TestCase):
                 order_size_taker_balance_factor=Decimal("100"),
                 order_size_portfolio_ratio_limit=Decimal("100"),
                 slippage_buffer=Decimal("25"),
+                # Fixed rates, as the strategy it is compared with has: the rate oracle
+                # knows no ETH-WETH rate here.
+                conversion_rate_mode=TakerToMakerConversionRateMode(
+                    taker_to_maker_base_conversion_rate=Decimal("1.0"),
+                    taker_to_maker_quote_conversion_rate=Decimal("1.0"),
+                ),
             )
         )
         strategy_with_slippage_buffer: CrossExchangeMarketMakingStrategy = CrossExchangeMarketMakingStrategy()

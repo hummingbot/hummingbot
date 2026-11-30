@@ -24,14 +24,12 @@ from hummingbot.client.config.client_config_map import ClientConfigMap
 from hummingbot.client.config.config_data_types import BaseClientModel, ClientConfigEnum, ClientFieldData
 from hummingbot.client.config.config_var import ConfigVar
 from hummingbot.client.config.fee_overrides_config_map import fee_overrides_config_map, init_fee_overrides_config
-from hummingbot.client.config.gateway_ssl_config_map import SSLConfigMap
 from hummingbot.client.settings import (
     CLIENT_CONFIG_PATH,
     CONF_DIR_PATH,
     CONF_POSTFIX,
     CONF_PREFIX,
     CONNECTORS_CONF_DIR_PATH,
-    GATEWAY_SSL_CONF_FILE,
     STRATEGIES_CONF_DIR_PATH,
     TEMPLATE_PATH,
     TRADE_FEES_CONFIG_PATH,
@@ -651,25 +649,24 @@ def load_client_config_map_from_file() -> ClientConfigAdapter:
         config_data = read_yml_file(yml_path)
     else:
         config_data = {}
+    _drop_retired_gateway_settings(config_data)
     client_config = ClientConfigMap(**config_data)
     config_map = ClientConfigAdapter(client_config)
     save_to_yml(yml_path, config_map)
     return config_map
 
 
-def load_ssl_config_map_from_file() -> ClientConfigAdapter:
-    yml_path = GATEWAY_SSL_CONF_FILE
-    if yml_path.exists():
-        config_data = read_yml_file(yml_path)
-    else:
-        config_data = {}
-    ssl_config = SSLConfigMap(**config_data)
-    config_map = ClientConfigAdapter(ssl_config)
+#: The gateway section's settings of the Gateway server, which Hummingbot no longer talks to.
+RETIRED_GATEWAY_SETTINGS = ("gateway_api_host", "gateway_api_port", "gateway_use_ssl", "gateway_api_timeout")
 
-    if yml_path.exists():
-        save_to_yml(yml_path, config_map)
 
-    return config_map
+def _drop_retired_gateway_settings(config_data: Dict[str, Any]):
+    """Take the Gateway server's settings out of a client config written before the Gateway
+    connectors ran in process: the config refuses a setting it does not know."""
+    gateway = config_data.get("gateway")
+    if isinstance(gateway, dict):
+        for name in RETIRED_GATEWAY_SETTINGS:
+            gateway.pop(name, None)
 
 
 def get_connector_hb_config(connector_name: str) -> BaseClientModel:

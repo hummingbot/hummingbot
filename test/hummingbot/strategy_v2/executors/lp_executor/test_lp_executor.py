@@ -108,6 +108,8 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         connector = MagicMock()
         connector.create_market_order_id.return_value = "order-123"
         connector._lp_orders_metadata = {}
+        # The connector follows no position until one is read, and names no swap provider.
+        connector.lp_position = MagicMock(return_value=None)
 
         strategy.connectors = {
             "solana-mainnet-beta": connector,
@@ -120,7 +122,7 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
             id="test-lp-1",
             timestamp=1234567890,
             connector_name="solana-mainnet-beta",
-            lp_provider="meteora/clmm",
+            lp_provider="meteora_clmm",
             trading_pair="SOL-USDC",
             pool_address="pool123",
             lower_price=Decimal("95"),
@@ -160,51 +162,6 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         with patch.object(executor.__class__.__bases__[0], 'on_start', new_callable=AsyncMock) as mock_super:
             await executor.on_start()
             mock_super.assert_called_once()
-
-    @patch('hummingbot.strategy_v2.executors.lp_executor.lp_executor.GatewayHttpClient')
-    async def test_on_start_resolves_swap_provider(self, mock_gateway_client):
-        """Test on_start resolves swap_provider when keep_position=False and no swap_provider."""
-        config = self.get_default_config()
-        config_dict = config.model_dump()
-        config_dict["keep_position"] = False
-        config_dict["swap_provider"] = None
-        new_config = LPExecutorConfig(**config_dict)
-
-        executor = self.get_executor(new_config)
-
-        # Mock gateway client to return a swap provider
-        mock_instance = MagicMock()
-        mock_instance.get_default_swap_provider = AsyncMock(return_value="jupiter/router")
-        mock_gateway_client.get_instance.return_value = mock_instance
-
-        with patch.object(executor.__class__.__bases__[0], 'on_start', new_callable=AsyncMock):
-            await executor.on_start()
-
-        mock_instance.get_default_swap_provider.assert_called_once_with(new_config.connector_name)
-        self.assertEqual(executor.config.swap_provider, "jupiter/router")
-
-    @patch('hummingbot.strategy_v2.executors.lp_executor.lp_executor.GatewayHttpClient')
-    async def test_on_start_no_swap_provider_warning(self, mock_gateway_client):
-        """Test on_start logs warning when no swap_provider available."""
-        config = self.get_default_config()
-        config_dict = config.model_dump()
-        config_dict["keep_position"] = False
-        config_dict["swap_provider"] = None
-        new_config = LPExecutorConfig(**config_dict)
-
-        executor = self.get_executor(new_config)
-
-        # Mock gateway client to return None (no swap provider)
-        mock_instance = MagicMock()
-        mock_instance.get_default_swap_provider = AsyncMock(return_value=None)
-        mock_gateway_client.get_instance.return_value = mock_instance
-
-        with patch.object(executor.__class__.__bases__[0], 'on_start', new_callable=AsyncMock):
-            await executor.on_start()
-
-        mock_instance.get_default_swap_provider.assert_called_once_with(new_config.connector_name)
-        # swap_provider should remain None
-        self.assertIsNone(executor.config.swap_provider)
 
     def test_early_stop_with_keep_position_false(self):
         """Test early_stop transitions to CLOSING when position exists"""
@@ -346,6 +303,73 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         # tx_fee (converted at rate 1) = 0.5
         # Net PnL = 2 - 0.5 = 1.5
         self.assertEqual(executor.get_net_pnl_quote(), Decimal("1.5"))
+
+    def test_rent_counts_as_a_deposit_until_a_close_reports_its_refund(self):
+        """An open position's rent is expected back, so it is no cost yet."""
+        executor = self.get_executor()
+        executor._current_price = Decimal("100")
+        executor.lp_position_state.base_amount = Decimal("1.0")
+        executor.lp_position_state.quote_amount = Decimal("100")
+        executor.lp_position_state.position_rent = Decimal("0.01836676")
+
+        self.assertEqual(executor.get_net_pnl_quote(), Decimal("0"))
+        self.assertEqual(executor.get_cum_fees_quote(), Decimal("0"))
+
+    async def test_rent_a_close_does_not_refund_is_a_cost(self):
+        """Raydium's open paid 0.01836676 SOL of rent and its close refunded 0.00356616:
+        the rest is gone, and P&L and fees say so."""
+        executor = self.get_executor()
+        executor._get_native_to_quote_rate = MagicMock(return_value=Decimal("100"))
+        executor._current_price = Decimal("100")
+        executor.lp_position_state.position_address = "position-abc"
+        executor.lp_position_state.position_rent = Decimal("0.01836676")
+        executor.lp_position_state.state = LPExecutorStates.CLOSING
+        connector = self.strategy.connectors["solana-mainnet-beta"]
+        connector.get_position_info_fresh = AsyncMock(return_value=MagicMock(price=100.0))
+        connector._clmm_close_position = AsyncMock(return_value="sig-remove")
+        connector._lp_orders_metadata = {
+            "order-123": {
+                "base_amount": Decimal("1.0"), "quote_amount": Decimal("100.0"),
+                "base_fee": Decimal("0"), "quote_fee": Decimal("0"),
+                "position_rent_refunded": Decimal("0.00356616"), "tx_fee": Decimal("0"),
+            }
+        }
+        connector._trigger_remove_liquidity_event = MagicMock(
+            return_value=create_mock_remove_event(base_amount=Decimal("1.0"), quote_amount=Decimal("100.0"))
+        )
+
+        await executor._close_position()
+
+        self.assertEqual(executor.lp_position_state.position_rent_unrefunded, Decimal("0.0148006"))
+        self.assertEqual(executor.get_cum_fees_quote(), Decimal("1.48006"))
+        self.assertEqual(executor.get_net_pnl_quote(), Decimal("-1.48006"))
+        self.assertEqual(executor.get_custom_info()["position_rent_unrefunded"], 0.0148006)
+
+    async def test_rent_refunded_in_full_costs_nothing(self):
+        executor = self.get_executor()
+        executor._get_native_to_quote_rate = MagicMock(return_value=Decimal("100"))
+        executor._current_price = Decimal("100")
+        executor.lp_position_state.position_address = "position-abc"
+        executor.lp_position_state.position_rent = Decimal("0.00840844")
+        executor.lp_position_state.state = LPExecutorStates.CLOSING
+        connector = self.strategy.connectors["solana-mainnet-beta"]
+        connector.get_position_info_fresh = AsyncMock(return_value=MagicMock(price=100.0))
+        connector._clmm_close_position = AsyncMock(return_value="sig-remove")
+        connector._lp_orders_metadata = {
+            "order-123": {
+                "base_amount": Decimal("1.0"), "quote_amount": Decimal("100.0"),
+                "base_fee": Decimal("0"), "quote_fee": Decimal("0"),
+                "position_rent_refunded": Decimal("0.00840844"), "tx_fee": Decimal("0"),
+            }
+        }
+        connector._trigger_remove_liquidity_event = MagicMock(
+            return_value=create_mock_remove_event(base_amount=Decimal("1.0"), quote_amount=Decimal("100.0"))
+        )
+
+        await executor._close_position()
+
+        self.assertEqual(executor.lp_position_state.position_rent_unrefunded, Decimal("0"))
+        self.assertEqual(executor.get_cum_fees_quote(), Decimal("0"))
 
     def test_get_net_pnl_pct_zero_pnl(self):
         """Test get_net_pnl_pct returns 0 when pnl is 0"""
@@ -1446,7 +1470,7 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
             id="test-lp-1",
             timestamp=1234567890,
             connector_name="solana-mainnet-beta",
-            lp_provider="meteora/clmm",
+            lp_provider="meteora_clmm",
             trading_pair="SOL-USDC",
             pool_address="pool123",
             lower_price=Decimal("95"),
@@ -1653,62 +1677,6 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
             self.assertEqual(executor.close_type, CloseType.FAILED)
             mock_stop.assert_called_once()
 
-    @patch('hummingbot.strategy_v2.executors.gateway_utils.GATEWAY_DEXS', {'solana-mainnet-beta'})
-    def test_validate_connector_network_format_success(self):
-        """Test connector validation succeeds with network format"""
-        executor = self.get_executor()
-
-        result = executor._validate_and_normalize_connector("solana-mainnet-beta")
-
-        self.assertEqual(result, "solana-mainnet-beta")
-
-    @patch('hummingbot.strategy_v2.executors.gateway_utils.GATEWAY_DEXS', {'solana-mainnet-beta'})
-    def test_validate_connector_network_not_found(self):
-        """Test connector validation fails for unknown network"""
-        config = LPExecutorConfig(
-            id="test-lp-1",
-            timestamp=1234567890,
-            connector_name="unknown-network",
-            lp_provider="unknown/clmm",
-            trading_pair="SOL-USDC",
-            pool_address="pool123",
-            lower_price=Decimal("95"),
-            upper_price=Decimal("105"),
-            base_amount=Decimal("1.0"),
-            quote_amount=Decimal("100"),
-            side=TradeType.BUY,
-        )
-        executor = self.get_executor(config)
-        executor.stop = MagicMock()
-
-        result = executor._validate_and_normalize_connector("unknown-network")
-
-        self.assertIsNone(result)
-        self.assertEqual(executor.close_type, CloseType.FAILED)
-        executor.stop.assert_called_once()
-
-    async def test_on_start_connector_normalization(self):
-        """Test on_start normalizes connector name"""
-        config = LPExecutorConfig(
-            id="test-lp-1",
-            timestamp=1234567890,
-            connector_name="solana-mainnet-beta",  # Network format
-            lp_provider="meteora/clmm",  # DEX name
-            trading_pair="SOL-USDC",
-            pool_address="pool123",
-            lower_price=Decimal("95"),
-            upper_price=Decimal("105"),
-            base_amount=Decimal("1.0"),
-            quote_amount=Decimal("100"),
-            side=TradeType.BUY,
-        )
-        executor = self.get_executor(config)
-
-        with patch('hummingbot.strategy_v2.executors.gateway_utils.GATEWAY_DEXS', {'solana-mainnet-beta'}):
-            await executor.on_start()
-
-        self.assertEqual(executor.config.connector_name, "solana-mainnet-beta")
-
     # Tests for SWAPPING state and close-out swap functionality
 
     async def test_control_task_swapping_state(self):
@@ -1731,7 +1699,7 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         config = self.get_default_config()
         config_dict = config.model_dump()
         config_dict["keep_position"] = False
-        config_dict["swap_provider"] = "jupiter/router"
+        config_dict["swap_provider"] = "jupiter"
         new_config = LPExecutorConfig(**config_dict)
 
         executor = self.get_executor(new_config)
@@ -1770,7 +1738,7 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         config = self.get_default_config()
         config_dict = config.model_dump()
         config_dict["keep_position"] = False
-        config_dict["swap_provider"] = "jupiter/router"
+        config_dict["swap_provider"] = "jupiter"
         new_config = LPExecutorConfig(**config_dict)
 
         executor = self.get_executor(new_config)
@@ -1807,7 +1775,7 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         config = self.get_default_config()
         config_dict = config.model_dump()
         config_dict["keep_position"] = False
-        config_dict["swap_provider"] = "jupiter/router"
+        config_dict["swap_provider"] = "jupiter"
         new_config = LPExecutorConfig(**config_dict)
 
         executor = self.get_executor(new_config)
@@ -1844,7 +1812,7 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         POSITION_HOLD carrying the withdrawn tokens — never FAILED with hidden
         exposure."""
         executor = self.get_executor()
-        executor.config.swap_provider = "jupiter/router"
+        executor.config.swap_provider = "jupiter"
         executor.connectors = {}  # No connectors
 
         for _ in range(executor.MAX_CLOSEOUT_SWAP_ATTEMPTS):
@@ -1854,24 +1822,13 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         self.assertEqual(executor.close_type, CloseType.POSITION_HOLD)
         self.assertEqual(executor._hold_reason, "closeout_swap_failed")
 
-    async def test_execute_closeout_swap_no_swap_provider(self):
-        """Missing swap_provider exhausts the swap attempts into a POSITION_HOLD."""
-        executor = self.get_executor()
-        executor.config.swap_provider = None
-
-        for _ in range(executor.MAX_CLOSEOUT_SWAP_ATTEMPTS):
-            await executor._execute_closeout_swap()
-
-        self.assertEqual(executor.lp_position_state.state, LPExecutorStates.COMPLETE)
-        self.assertEqual(executor.close_type, CloseType.POSITION_HOLD)
-
     async def test_execute_closeout_swap_active_order_filled(self):
         """Test _execute_closeout_swap handles FILLED swap order"""
         from hummingbot.core.data_type.in_flight_order import InFlightOrder, OrderState
         from hummingbot.strategy_v2.executors.lp_executor.data_types import TrackedOrder
 
         executor = self.get_executor()
-        executor.config.swap_provider = "jupiter/router"
+        executor.config.swap_provider = "jupiter"
         executor.lp_position_state.active_swap_order = TrackedOrder(order_id="swap-123")
 
         mock_order = MagicMock(spec=InFlightOrder)
@@ -1892,7 +1849,7 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         from hummingbot.strategy_v2.executors.lp_executor.data_types import TrackedOrder
 
         executor = self.get_executor()
-        executor.config.swap_provider = "jupiter/router"
+        executor.config.swap_provider = "jupiter"
         executor.lp_position_state.state = LPExecutorStates.SWAPPING
         executor.lp_position_state.active_swap_order = TrackedOrder(order_id="swap-123")
 
@@ -1917,7 +1874,7 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         from hummingbot.strategy_v2.executors.lp_executor.data_types import TrackedOrder
 
         executor = self.get_executor()
-        executor.config.swap_provider = "jupiter/router"
+        executor.config.swap_provider = "jupiter"
         executor.lp_position_state.state = LPExecutorStates.SWAPPING
         executor.lp_position_state.active_swap_order = TrackedOrder(order_id="swap-123")
 
@@ -1939,7 +1896,7 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         from hummingbot.strategy_v2.executors.lp_executor.data_types import TrackedOrder
 
         executor = self.get_executor()
-        executor.config.swap_provider = "jupiter/router"
+        executor.config.swap_provider = "jupiter"
         executor.lp_position_state.active_swap_order = TrackedOrder(order_id="swap-123")
         executor._swap_not_found_count = 2  # Already checked twice
 
@@ -1955,7 +1912,7 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
     async def test_execute_closeout_swap_no_swap_needed(self):
         """Test _execute_closeout_swap completes when no swap needed"""
         executor = self.get_executor()
-        executor.config.swap_provider = "jupiter/router"
+        executor.config.swap_provider = "jupiter"
         executor.lp_position_state.initial_base_amount = Decimal("1.0")
         executor.lp_position_state.base_amount = Decimal("1.0")  # Same
         executor.lp_position_state.base_fee = Decimal("0.0")
@@ -1967,7 +1924,7 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
     async def test_execute_closeout_swap_sell_excess_base(self):
         """Test _execute_closeout_swap sells excess base tokens"""
         executor = self.get_executor()
-        executor.config.swap_provider = "jupiter/router"
+        executor.config.swap_provider = "jupiter"
         executor.lp_position_state.initial_base_amount = Decimal("1.0")
         executor.lp_position_state.base_amount = Decimal("1.5")  # More base than initial
         executor.lp_position_state.base_fee = Decimal("0.01")
@@ -1986,7 +1943,7 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
     async def test_execute_closeout_swap_buy_back_base(self):
         """Test _execute_closeout_swap buys back base tokens"""
         executor = self.get_executor()
-        executor.config.swap_provider = "jupiter/router"
+        executor.config.swap_provider = "jupiter"
         executor.lp_position_state.initial_base_amount = Decimal("1.0")
         executor.lp_position_state.base_amount = Decimal("0.5")  # Less base than initial
         executor.lp_position_state.base_fee = Decimal("0.01")
@@ -2012,7 +1969,7 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         config_dict = self.get_default_config().model_dump()
         config_dict["trading_pair"] = "BONK-SOL"
         executor = self.get_executor(LPExecutorConfig(**config_dict))
-        executor.config.swap_provider = "jupiter/router"
+        executor.config.swap_provider = "jupiter"
         executor.lp_position_state.initial_base_amount = Decimal("1000")
         executor.lp_position_state.base_amount = Decimal("1400")
         executor.lp_position_state.base_fee = Decimal("25")
@@ -2032,7 +1989,7 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
     async def test_execute_closeout_swap_exception(self):
         """Test _execute_closeout_swap handles exception when placing swap"""
         executor = self.get_executor()
-        executor.config.swap_provider = "jupiter/router"
+        executor.config.swap_provider = "jupiter"
         executor.lp_position_state.state = LPExecutorStates.SWAPPING
         executor.lp_position_state.initial_base_amount = Decimal("1.0")
         executor.lp_position_state.base_amount = Decimal("1.5")
@@ -2305,7 +2262,7 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         """Drive open -> early_stop(...) -> close and hand back the executor."""
         config_dict = self.get_default_config().model_dump()
         config_dict["keep_position"] = config_keep_position
-        config_dict["swap_provider"] = "jupiter/router"
+        config_dict["swap_provider"] = "jupiter"
         config_dict["base_amount"] = deposited_base
         config_dict["quote_amount"] = deposited_quote
         executor = self.get_executor(LPExecutorConfig(**config_dict))
@@ -2499,33 +2456,24 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         self.assertEqual(orders[0]["trade_type"], "BUY")
         self.assertEqual(orders[0]["executed_amount_base"], 0.5)
 
-    @patch('hummingbot.strategy_v2.executors.lp_executor.lp_executor.GatewayHttpClient')
-    async def test_closeout_resolves_swap_provider_lazily(self, mock_gateway_client):
-        """A keep_position=True config unwound at runtime still finds a provider.
+    async def test_closeout_swap_names_the_configured_provider_or_none(self):
+        """The close-out swap goes to the executor's swap_provider alone when it has
+        one; with none it names none, and the connector takes the best configured router."""
+        for configured in ("orca_clmm", None):
+            config_dict = self.get_default_config().model_dump()
+            config_dict["swap_provider"] = configured
+            executor = self.get_executor(LPExecutorConfig(**config_dict))
+            executor.lp_position_state.initial_base_amount = Decimal("1.0")
+            executor.lp_position_state.base_amount = Decimal("1.5")
+            executor.lp_position_state.base_fee = Decimal("0")
+            connector = self.strategy.connectors["solana-mainnet-beta"]
+            connector.place_order = MagicMock(return_value="swap-order-123")
 
-        on_start only resolves one when the config already expects to unwind, so
-        the close-out path has to resolve it itself.
-        """
-        config_dict = self.get_default_config().model_dump()
-        config_dict["keep_position"] = True
-        config_dict["swap_provider"] = None
-        executor = self.get_executor(LPExecutorConfig(**config_dict))
-        executor.lp_position_state.initial_base_amount = Decimal("1.0")
-        executor.lp_position_state.base_amount = Decimal("1.5")
-        executor.lp_position_state.base_fee = Decimal("0")
+            await executor._execute_closeout_swap()
 
-        mock_gateway = MagicMock()
-        mock_gateway.get_default_swap_provider = AsyncMock(return_value="jupiter/router")
-        mock_gateway_client.get_instance.return_value = mock_gateway
-
-        connector = self.strategy.connectors["solana-mainnet-beta"]
-        connector.place_order = MagicMock(return_value="swap-order-123")
-
-        await executor._execute_closeout_swap()
-
-        self.assertEqual(executor.config.swap_provider, "jupiter/router")
-        connector.place_order.assert_called_once()
-        self.assertEqual(connector.place_order.call_args[1]["amount"], Decimal("0.5"))
+            connector.place_order.assert_called_once()
+            self.assertEqual(connector.place_order.call_args[1]["swap_provider"], configured)
+            self.assertEqual(connector.place_order.call_args[1]["amount"], Decimal("0.5"))
 
     async def test_forced_stop_mid_swapping_holds_only_the_net(self):
         """A forced stop mid-close-out records the net, not the whole balance.

@@ -6,8 +6,8 @@ import pandas as pd
 from pydantic import Field, field_validator
 
 from hummingbot.client.ui.interface_utils import format_df_for_printout
+from hummingbot.connector.gateway.solana.solana_client import NATIVE_CURRENCY
 from hummingbot.core.data_type.common import PriceType, TradeType
-from hummingbot.core.gateway.gateway_http_client import GatewayHttpClient
 from hummingbot.strategy_v2.controllers.controller_base import ControllerBase, ControllerConfigBase
 from hummingbot.strategy_v2.executors.data_types import ConnectorPair
 from hummingbot.strategy_v2.executors.xemm_executor.data_types import XEMMExecutorConfig
@@ -98,43 +98,10 @@ class XEMMMultipleLevels(ControllerBase):
             self.market_data_provider.initialize_rate_sources(rates_required)
 
     def _initialize_gas_tokens(self):
-        """Initialize gas tokens for AMM connectors during controller initialization."""
-        import asyncio
-
-        async def fetch_gas_tokens():
-            for connector_name in [self.config.maker_connector, self.config.taker_connector]:
-                connector_pair = ConnectorPair(connector_name=connector_name, trading_pair="")
-                if connector_pair.is_amm_connector():
-                    if connector_name not in self._gas_token_cache:
-                        try:
-                            gateway_client = GatewayHttpClient.get_instance()
-
-                            # Get chain and network for the connector
-                            chain, network, error = await gateway_client.get_connector_chain_network(
-                                connector_name
-                            )
-
-                            if error:
-                                self.logger().warning(f"Failed to get chain info for {connector_name}: {error}")
-                                continue
-
-                            # Get native currency symbol
-                            native_currency = await gateway_client.get_native_currency_symbol(chain, network)
-
-                            if native_currency:
-                                self._gas_token_cache[connector_name] = native_currency
-                                self.logger().info(f"Gas token for {connector_name}: {native_currency}")
-                            else:
-                                self.logger().warning(f"Failed to get native currency for {connector_name}")
-                        except Exception as e:
-                            self.logger().error(f"Error getting gas token for {connector_name}: {e}")
-
-        # Run the async function to fetch gas tokens
-        loop = asyncio.get_event_loop()
-        if loop.is_running():
-            asyncio.create_task(fetch_gas_tokens())
-        else:
-            loop.run_until_complete(fetch_gas_tokens())
+        """The gas token of each AMM connector: the native currency of the chain the Gateway connectors run on."""
+        for connector_name in [self.config.maker_connector, self.config.taker_connector]:
+            if ConnectorPair(connector_name=connector_name, trading_pair="").is_amm_connector():
+                self._gas_token_cache[connector_name] = NATIVE_CURRENCY
 
     def get_gas_token(self, connector_name: str) -> Optional[str]:
         """Get the cached gas token for a connector."""

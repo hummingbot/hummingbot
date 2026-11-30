@@ -13,12 +13,7 @@ from hummingbot import init_logging
 from hummingbot.client.config.config_crypt import BaseSecretsManager, ETHKeyFileSecretManger
 from hummingbot.client.config.config_helpers import load_client_config_map_from_file
 from hummingbot.client.hummingbot_application import HummingbotApplication
-from hummingbot.client.runner import (
-    autofix_permissions,
-    bootstrap_application,
-    load_and_start_strategy,
-    wait_for_gateway_ready,
-)
+from hummingbot.client.runner import autofix_permissions, bootstrap_application, load_and_start_strategy
 from hummingbot.client.ui import login_prompt
 from hummingbot.client.ui.style import load_style
 from hummingbot.core.event.events import HummingbotUIEvent
@@ -80,8 +75,6 @@ async def quick_start(args: argparse.Namespace, secrets_manager: BaseSecretsMana
         if not success:
             logging.getLogger().error("Failed to load strategy. Exiting.")
             raise SystemExit(1)
-
-    await wait_for_gateway_ready(hb)
 
     # Run the application
     await run_application(hb, args, client_config_map)

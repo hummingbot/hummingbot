@@ -58,7 +58,7 @@ class TestRangePositionUpdate(unittest.TestCase):
             trade_fee='{"flat_fees": []}',
             trade_fee_in_quote=0.15,
             config_file_path="conf_lp_test.yml",
-            market="meteora/clmm",
+            market="meteora_clmm",
             order_action="REMOVE",
             trading_pair="SOL-USDC",
             position_address="pos_addr_456",
@@ -79,7 +79,7 @@ class TestRangePositionUpdate(unittest.TestCase):
         self.assertEqual(update.token_id, 0)
         self.assertEqual(update.trade_fee_in_quote, 0.15)
         self.assertEqual(update.config_file_path, "conf_lp_test.yml")
-        self.assertEqual(update.market, "meteora/clmm")
+        self.assertEqual(update.market, "meteora_clmm")
         self.assertEqual(update.order_action, "REMOVE")
         self.assertEqual(update.trading_pair, "SOL-USDC")
         self.assertEqual(update.position_address, "pos_addr_456")

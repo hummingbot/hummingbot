@@ -4,7 +4,7 @@ import re
 from abc import ABC, abstractmethod
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Optional, Union
 
 from pydantic import ConfigDict, Field, SecretStr, field_validator, model_validator
 from tabulate import tabulate_formats
@@ -336,27 +336,57 @@ DB_MODES = {
 
 
 class GatewayConfigMap(BaseClientModel):
-    gateway_api_host: str = Field(
-        default="localhost",
-        json_schema_extra={"prompt": lambda cm: "Please enter your Gateway API host"},
+    """What the Gateway connectors run on. They build, sign and send their transactions in
+    process (hummingbot/connector/gateway/solana), on Solana mainnet-beta, with the wallets the
+    `wallet` command keeps: there is no Gateway server."""
+    solana_rpc_url: str = Field(
+        default="https://api.mainnet-beta.solana.com",
+        json_schema_extra={"prompt": lambda cm: "URL of your Solana mainnet-beta RPC"},
     )
-    gateway_api_port: str = Field(
-        default="15888",
-        json_schema_extra={"prompt": lambda cm: "Please enter your Gateway API port"},
-    )
-    gateway_use_ssl: bool = Field(
-        default=False,
-        json_schema_extra={"prompt": lambda cm: "Enable SSL endpoints for secure Gateway connection? (True / False)"},
-    )
-    # An EVM router quote is an RPC fan-out across candidate pools, and it is slow: two
-    # pancakeswap BSC quotes measured 27.9s and 31.4s against Gateway's configured RPC.
-    # The 30s this replaced sat inside that spread, so those quotes timed out or not
-    # depending on the RPC's mood.
-    gateway_api_timeout: Decimal = Field(
-        default=Decimal("60"),
+    solana_rpc_requests_per_second: Decimal = Field(
+        default=Decimal("10"),
         gt=Decimal("0"),
-        json_schema_extra={"prompt": lambda cm: "Gateway API request timeout (in seconds)"},
+        json_schema_extra={"prompt": lambda cm: "Request rate limit of your Solana RPC (requests per second)"},
     )
+    solana_swap_providers: List[str] = Field(
+        default=["jupiter"],
+        min_length=1,
+        json_schema_extra={
+            "prompt": lambda cm: (
+                "Routers that swaps go through: prices come from the first, a swap is made on "
+                "whichever quotes it best (e.g. jupiter,dflow)"
+            )
+        },
+    )
+    solana_slippage_pct: Decimal = Field(
+        default=Decimal("1"),
+        gt=Decimal("0"),
+        json_schema_extra={"prompt": lambda cm: "Slippage allowed when a call names none (in percent)"},
+    )
+    jupiter_api_key: Optional[str] = Field(
+        default=None,
+        json_schema_extra={"prompt": lambda cm: "Jupiter API key (empty for the keyless, rate-limited tier)"},
+    )
+    dflow_api_key: Optional[str] = Field(
+        default=None,
+        json_schema_extra={"prompt": lambda cm: "DFlow API key (empty for the keyless, rate-limited dev endpoint)"},
+    )
+
+    @field_validator("solana_swap_providers", mode="before")
+    @classmethod
+    def validate_solana_swap_providers(cls, value: Union[str, List[str]]) -> List[str]:
+        """The routers named, from a list or from the comma separated string the config command gives."""
+        from hummingbot.connector.gateway.solana.connectors import ROUTERS
+
+        providers = value.split(",") if isinstance(value, str) else value
+        providers = [provider.strip() for provider in providers if provider.strip()]
+        unknown = [provider for provider in providers if provider not in ROUTERS]
+        if unknown:
+            raise ValueError(
+                f"{', '.join(unknown)} cannot be a swap provider of every swap: the routers are "
+                f"{', '.join(sorted(ROUTERS))}. A pool connector is named on the one call that swaps on it."
+            )
+        return providers
 
     model_config = ConfigDict(title="gateway")
 
