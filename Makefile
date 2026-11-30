@@ -1,10 +1,14 @@
 .ONESHELL:
-.PHONY: test run run_coverage report_coverage development-diff-cover uninstall build install setup deploy down
+.PHONY: test run run_coverage report_coverage development-diff-cover uninstall build install setup deploy down link-cli
 
 DYDX ?= 0
-ENV_FILE := setup/environment.yml
+INJECTIVE ?= 0
+UV_EXTRA :=
 ifeq ($(DYDX),1)
-  ENV_FILE := setup/environment_dydx.yml
+  UV_EXTRA += --extra dydx
+endif
+ifeq ($(INJECTIVE),1)
+  UV_EXTRA += --extra injective
 endif
 
 test:
@@ -12,7 +16,8 @@ test:
  	--ignore="test/mock" \
  	--ignore="test/hummingbot/connector/exchange/ndax/" \
  	--ignore="test/hummingbot/connector/derivative/dydx_v4_perpetual/" \
- 	--ignore="test/hummingbot/remote_iface/" \
+ 	--ignore="test/hummingbot/connector/exchange/injective_v2/" \
+ 	--ignore="test/hummingbot/connector/derivative/injective_v2_perpetual/" \
  	--ignore="test/connector/utilities/oms_connector/" \
  	--ignore="test/hummingbot/strategy/amm_arb/" \
  	--ignore="test/hummingbot/strategy/cross_exchange_market_making/" \
@@ -34,36 +39,52 @@ build:
 
 
 uninstall:
-	conda env remove -n hummingbot -y
+	rm -rf .venv
 
 install:
-	@if ! command -v conda >/dev/null 2>&1; then \
-		echo "Error: Conda is not found in PATH. Please install Conda or add it to your PATH."; \
+	@if ! command -v uv >/dev/null 2>&1; then \
+		echo "Error: uv is not found in PATH. Please install uv: https://docs.astral.sh/uv/getting-started/installation/"; \
 		exit 1; \
 	fi
 	@mkdir -p logs
-	@echo "Using env file: $(ENV_FILE)"
-	@if conda env list | awk '{print $$1}' | grep -qx hummingbot; then \
-		conda env update -n hummingbot -f "$(ENV_FILE)"; \
-	else \
-		conda env create -n hummingbot -f "$(ENV_FILE)"; \
-	fi
-	@if [ "$$(uname)" = "Darwin" ]; then \
-		conda install -n hummingbot -y appnope; \
-	fi
-	@conda run -n hummingbot conda develop .
-	@conda run -n hummingbot python -m pip install --no-deps -r setup/pip_packages.txt > logs/pip_install.log 2>&1
-	@conda run -n hummingbot pre-commit install
+	@uv sync $(UV_EXTRA) || { echo "Error: uv sync failed; the environment was not installed." >&2; exit 1; }
+# Make `hummingbot` importable from any directory (replaces `conda develop .`).
+# `uv sync` does not remove this file, but it is lost if the venv is recreated -- re-run `make install` then.
+	@site_packages="$$(.venv/bin/python -c "import sysconfig; print(sysconfig.get_paths()['purelib'])")" && \
+		[ -d "$$site_packages" ] && \
+		printf '%s\n' "$(CURDIR)" > "$$site_packages/hummingbot-dev.pth" || \
+		echo "Warning: could not write hummingbot-dev.pth; 'import hummingbot' will only work from the repo root."
 	@if [ "$$(uname)" = "Linux" ] && command -v dpkg >/dev/null 2>&1; then \
 		if ! dpkg -s build-essential >/dev/null 2>&1; then \
 			echo "build-essential not found, installing..."; \
 			sudo apt-get update && sudo apt-get upgrade -y && sudo apt-get install -y build-essential; \
 		fi; \
 	fi
-	@conda run -n hummingbot --no-capture-output python setup.py build_ext --inplace
+	@uv run $(UV_EXTRA) python setup.py build_ext --inplace || { echo "Error: Cython build failed." >&2; exit 1; }
+# Not fatal: fails when this is not a usable git checkout (e.g. a source tarball).
+	@uv run $(UV_EXTRA) pre-commit install || echo "Warning: 'pre-commit install' failed; git hooks were not installed."
+	@ln -sf "$(CURDIR)/bin/hbot" ".venv/bin/hbot"
+	@echo "Done. Run: source .venv/bin/activate && hbot --help"
+
+link-cli:
+	@src="$(CURDIR)/bin/hbot-host"; dir="$${HBOT_BIN:-}"; \
+	if [ -z "$$dir" ]; then \
+		for d in /usr/local/bin "$$HOME/.local/bin"; do \
+			if [ -w "$$d" ] || { [ ! -e "$$d" ] && mkdir -p "$$d" 2>/dev/null; }; then dir="$$d"; break; fi; \
+		done; \
+	fi; \
+	if [ -z "$$dir" ]; then \
+		echo "No writable bin dir found (tried /usr/local/bin, ~/.local/bin)."; \
+		echo "Set HBOT_BIN to a writable dir on your PATH and retry, e.g.  make link-cli HBOT_BIN=\$$HOME/.local/bin"; \
+		exit 1; \
+	fi; \
+	mkdir -p "$$dir"; ln -sf "$$src" "$$dir/hbot"; \
+	echo "Linked $$dir/hbot -> bin/hbot-host"; \
+	case ":$$PATH:" in *":$$dir:"*) ;; *) echo "NOTE: add $$dir to your PATH to run 'hbot'." ;; esac; \
+	echo "Now 'hbot <command>' dispatches to your source env or the docker container."
 
 run:
-	conda run -n hummingbot --no-capture-output ./bin/hummingbot_quickstart.py $(ARGS)
+	uv run $(UV_EXTRA) ./bin/hummingbot_quickstart.py $(ARGS)
 
 setup:
 	@read -r -p "Include Gateway? [y/N] " ans; \
@@ -76,7 +97,7 @@ setup:
 	fi
 
 deploy:
-	@set -a; . ./.compose.env 2>/dev/null || true; set +a; \
+	@if [ -f ./.compose.env ]; then set -a; . ./.compose.env; set +a; fi; \
 	docker compose up -d
 
 down:

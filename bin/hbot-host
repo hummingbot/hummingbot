@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+#
+# Unified host launcher for the `hbot` CLI: makes `hbot <command>` work the same whether Hummingbot
+# was installed from source (a `.venv` created by `uv sync`) or via Docker (a `hummingbot`
+# container). It just dispatches to the real CLI that lives inside the venv/container — see bin/hbot.
+#
+# Install it as the host `hbot` with `make link-cli` (symlinks this onto your PATH).
+#
+set -euo pipefail
+
+container="${HBOT_CONTAINER:-hummingbot}"
+
+# HBOT_PREFER=docker skips the source-venv branch, for machines that have BOTH installs and want
+# `hbot` to drive the container (e.g. testing the Docker/MCP setup next to a source checkout).
+# Anything else (unset, empty) keeps the default order: source venv first, then container.
+prefer="${HBOT_PREFER:-}"
+
+# 0) Standing inside the compose project a RUNNING container was deployed from means you mean THAT
+#    deployment, even on a machine that also has a source venv: the conf/data/logs dirs here are bind
+#    mounts owned by the container's user, so running the source CLI against them just dies with
+#    PermissionError. Detected via the compose working_dir label; single-install machines and other
+#    directories are unaffected, and an explicit HBOT_PREFER (docker OR source) still wins.
+if [ -z "$prefer" ] && command -v docker >/dev/null 2>&1 \
+        && docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$container"; then
+    compose_dir="$(docker inspect --format \
+        '{{ index .Config.Labels "com.docker.compose.project.working_dir" }}' "$container" 2>/dev/null)" || compose_dir=""
+    if [ -n "$compose_dir" ]; then
+        case "$PWD/" in "$compose_dir"/*) prefer="docker" ;; esac
+    fi
+fi
+
+# Resolve this script's own real location (following the symlink `make link-cli` installs on
+# PATH) to find the repo root it was linked from, and in turn that repo's `.venv`.
+self="${BASH_SOURCE[0]}"
+while [ -L "$self" ]; do
+    link_dir="$(cd -P "$(dirname "$self")" && pwd)"
+    target="$(readlink "$self")"
+    case "$target" in /*) self="$target" ;; *) self="$link_dir/$target" ;; esac
+done
+repo_root="$(cd -P "$(dirname "$self")/.." && pwd)"
+venv_python="$repo_root/.venv/bin/python"
+
+# 1) Source install: a `.venv` created by `uv sync` at the repo root the CLI was linked from. Exec
+#    its python DIRECTLY — not via `uv run`, to avoid uv re-resolving/re-syncing the project on every
+#    invocation and to keep the CLI's real exit code passing straight through unmodified. Run the
+#    INSTALLED package (the repo root stays on sys.path via `path_util`, see bin/hbot) — not the name
+#    `hbot` (would re-resolve to this wrapper and recurse).
+if [ "$prefer" != "docker" ] && [ -x "$venv_python" ]; then
+    PYTHONPATH="$repo_root${PYTHONPATH:+:$PYTHONPATH}" exec "$venv_python" \
+        -c "import sys; sys.argv[0]='hbot'; from hummingbot.cli.main import main; sys.exit(main())" "$@"
+fi
+
+# 2) Docker install: a running `hummingbot` container. `-i` forwards stdin (e.g. --password-stdin);
+#    add a TTY only when this shell has one, so piping still works. The keystore password env vars
+#    must be forwarded explicitly — `docker exec` runs with the CONTAINER's env, so a password set
+#    on the host (or in an MCP server's env) would otherwise silently never reach the CLI. Bare
+#    `-e VAR` (no =value) copies the value from this process's env without putting it on argv.
+#    (The array expansion is guarded because bash 3.2 + `set -u` treats an empty array as unbound.)
+if command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}' | grep -qx "$container"; then
+    env_args=()
+    [ -n "${HBOT_PASSWORD:-}" ] && env_args+=(-e HBOT_PASSWORD)
+    [ -n "${CONFIG_PASSWORD:-}" ] && env_args+=(-e CONFIG_PASSWORD)
+    if [ -t 0 ]; then
+        exec docker exec -it ${env_args[@]+"${env_args[@]}"} "$container" hbot "$@"
+    fi
+    exec docker exec -i ${env_args[@]+"${env_args[@]}"} "$container" hbot "$@"
+fi
+
+echo "hbot: no Hummingbot install found." >&2
+echo "  source: make install  (creates .venv at $repo_root)" >&2
+echo "  docker: make deploy   (starts the '$container' container)" >&2
+exit 1
