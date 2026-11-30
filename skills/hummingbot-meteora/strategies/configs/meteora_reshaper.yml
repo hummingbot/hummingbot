@@ -1,7 +1,7 @@
-# DLMM hybrid shape with reshaping and swapless rebalancing. See ../meteora-rebalancer.md
+# DLMM hybrid shape with reshaping and swapless rebalancing. See ../meteora-reshaper.md
 # dry_run is true: it logs what it would do and sends nothing.
-id: meteora_rebalancer
-controller_name: meteora_rebalancer
+id: meteora_reshaper
+controller_name: meteora_reshaper
 controller_type: generic
 connector_name: solana-mainnet-beta
 trading_pair: SOL-USDC

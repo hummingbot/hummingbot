@@ -1,9 +1,9 @@
 ---
 name: hummingbot-meteora
-description: "Trade and provide liquidity on Meteora (Solana) with Hummingbot's in-process Meteora connectors: pick a DLMM or DAMM v2 pool, size a range that fits the connector's limits, install and run one of the skill's two sample controllers (a DLMM rebalancer with a hybrid shape, reshaping and swapless rebalancing; new and trending DAMM v2 pools), read pools and positions on chain, and diagnose failures. Use for any Hummingbot task that names Meteora, DLMM, DAMM v2, meteora_clmm, meteora_amm, bin step, or LP on Solana. For token launches, pool creation, DLMM Pro, DBC, vaults and limit orders, this skill hands off to Meteora's own skill."
+description: "Trade and provide liquidity on Meteora (Solana) with Hummingbot's in-process Meteora connectors: pick a DLMM or DAMM v2 pool, size a range that fits the connector's limits, install and run one of the skill's two sample controllers (a DLMM reshaper inspired by HawkFi's Precision Hybrid: a hybrid shape, reshaped and moved with the price without swapping; and new and trending DAMM v2 pools), read pools and positions on chain, and diagnose failures. Use for any Hummingbot task that names Meteora, DLMM, DAMM v2, meteora_clmm, meteora_amm, bin step, or LP on Solana. For token launches, pool creation, DLMM Pro, DBC, vaults and limit orders, this skill hands off to Meteora's own skill."
 license: Apache-2.0
 compatibility: "Runs inside a Hummingbot checkout that has the in-process Solana transaction module (hummingbot/connector/gateway/solana). Scripts need the repo's Python environment (condor_tx_py installed) and a Solana mainnet RPC URL."
-metadata: {"author": "hummingbot", "version": "0.3.0", "connectors": ["meteora_clmm", "meteora_amm"], "upstream_skill": "MeteoraAg/meteora-invent skills/meteora 2.1.0"}
+metadata: {"author": "hummingbot", "version": "0.3.1", "connectors": ["meteora_clmm", "meteora_amm"], "upstream_skill": "MeteoraAg/meteora-invent skills/meteora 2.1.0"}
 ---
 
 # Hummingbot on Meteora
@@ -75,7 +75,7 @@ key in chat, never print one, never write one to a file.
 |---|---|---|
 | Find a pool worth providing to | `scripts/pools.py --query SOL-USDC` | `references/pools.md` |
 | Understand one pool | `scripts/pool.py <POOL>` | `references/dlmm.md` or `references/damm-v2.md` |
-| Provide liquidity on DLMM and keep it working as the price moves | `meteora_rebalancer` (dry run first) | `strategies/meteora-rebalancer.md` |
+| Provide liquidity on DLMM and keep it working as the price moves | `meteora_reshaper` (dry run first) | `strategies/meteora-reshaper.md` |
 | LP into new or trending tokens on DAMM v2 | `meteora_damm_trending` (dry run first) | `strategies/meteora-damm-trending.md` |
 | A plain range that follows the price | The core LP Rebalancer, `lp_provider: meteora_clmm` | `controllers/generic/lp_rebalancer/README.md` |
 | Write their own controller | Start from the closer sample | `references/controllers/README.md` |
@@ -107,7 +107,7 @@ endpoint rate-limits position scans.
 ## Sample controllers live in this skill
 
 Two controllers written for Meteora are files in `references/controllers/`:
-`meteora_rebalancer` (DLMM) and `meteora_damm_trending` (DAMM v2). A controller is
+`meteora_reshaper` (DLMM) and `meteora_damm_trending` (DAMM v2). A controller is
 copied into `controllers/generic/` to run. `references/controllers/README.md` says what
 each does and how far it has been tested. The generic LP Rebalancer stays in
 Hummingbot's core and also works on Meteora.

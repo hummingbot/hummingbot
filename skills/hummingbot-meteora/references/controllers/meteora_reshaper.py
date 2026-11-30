@@ -1,10 +1,14 @@
-"""Meteora Rebalancer: a sample controller shipped in the hummingbot-meteora skill.
+"""Meteora Reshaper: a sample controller shipped in the hummingbot-meteora skill.
 
-Install it by copying this file to ``controllers/generic/meteora_rebalancer.py``
-(``skills/hummingbot-meteora/scripts/install_controller.py meteora_rebalancer``).
+Install it by copying this file to ``controllers/generic/meteora_reshaper.py``
+(``skills/hummingbot-meteora/scripts/install_controller.py meteora_reshaper``).
 
-It runs one Meteora DLMM position with the rebalancing logic HawkFi documents as
-"Precision Hybrid + Rebalance" (https://hawkfi.gitbook.io/whitepaper). Three parts:
+It runs one Meteora DLMM position and keeps reshaping it around the price. It is
+inspired by HawkFi's Precision Hybrid model, in its "Precision Hybrid + Rebalance"
+variant (https://hawkfi.gitbook.io/whitepaper/hawkfi-solana/hawkfi-models/precision-hybrid):
+the shape, the triggers and the defaults follow HawkFi's published description. It is an
+independent implementation on Hummingbot's connector and is not affiliated with HawkFi.
+Three parts:
 
 - **Hybrid shape.** Liquidity is deposited half as Spot (even across the range, for fees
   near the price) and half as Bid-Ask (weighted to the edges, for swings). The share is
@@ -56,8 +60,8 @@ TX_CONFIRMED = 1
 ZERO = Decimal("0")
 
 
-class MeteoraRebalancerConfig(ControllerConfigBase):
-    controller_name: str = "meteora_rebalancer"
+class MeteoraReshaperConfig(ControllerConfigBase):
+    controller_name: str = "meteora_reshaper"
     connector_name: str = Field(default="solana-mainnet-beta")
     trading_pair: str
     pool_address: str
@@ -148,8 +152,8 @@ def should_reshape(active: int, lower: int, upper: int, centre: int, reshape_bin
     return lower <= active <= upper and abs(active - centre) >= reshape_bins
 
 
-class MeteoraRebalancer(ControllerBase):
-    def __init__(self, config: MeteoraRebalancerConfig, *args, **kwargs):
+class MeteoraReshaper(ControllerBase):
+    def __init__(self, config: MeteoraReshaperConfig, *args, **kwargs):
         super().__init__(config, *args, **kwargs)
         self.config = config
         #: The open position: address, lower and upper bin, and the shape's centre bin.
@@ -376,7 +380,7 @@ class MeteoraRebalancer(ControllerBase):
         try:
             await self._work()
         except Exception as error:
-            self.logger().error(f"Meteora rebalancer pass failed: {error}", exc_info=True)
+            self.logger().error(f"Meteora reshaper pass failed: {error}", exc_info=True)
         finally:
             self._busy = False
 
@@ -399,7 +403,7 @@ class MeteoraRebalancer(ControllerBase):
 
     def to_format_status(self) -> List[str]:
         mode = "DRY RUN, nothing is sent" if self.config.dry_run else "LIVE"
-        lines = [f"Meteora rebalancer on {self.config.trading_pair} ({mode}): pool {self.config.pool_address}"]
+        lines = [f"Meteora reshaper on {self.config.trading_pair} ({mode}): pool {self.config.pool_address}"]
         if "active_bin" in self.processed_data:
             data = self.processed_data
             lines.append(f"  Price {data['price']}, active bin {data['active_bin']}, bin step {data['bin_step']}")

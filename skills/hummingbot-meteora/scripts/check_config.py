@@ -52,8 +52,8 @@ def core_rebalancer_ranges(module, config, price: Decimal, active: int, bin_pric
     return ranges
 
 
-def meteora_rebalancer_ranges(module, config, price: Decimal, active: int, bin_price) -> list[tuple]:
-    """The Meteora Rebalancer: its first range and the two it opens after a rebalance, as
+def meteora_reshaper_ranges(module, config, price: Decimal, active: int, bin_price) -> list[tuple]:
+    """The Meteora Reshaper: its first range and the two it opens after a rebalance, as
     (label, lower price, upper price, bins). It opens by bin, so the bin count is exact."""
     first = module.first_range(active, config.range_bins, config.base_amount, config.quote_amount, config.spread_bins)
     return [
@@ -69,7 +69,7 @@ def meteora_rebalancer_ranges(module, config, price: Decimal, active: int, bin_p
 # controller_name -> (config class, where the controller is, how its ranges are worked out).
 # A controller with no range to check has None there: its config is only loaded and validated.
 CONTROLLERS = {
-    "meteora_rebalancer": ("MeteoraRebalancerConfig", "skill", meteora_rebalancer_ranges),
+    "meteora_reshaper": ("MeteoraReshaperConfig", "skill", meteora_reshaper_ranges),
     "meteora_damm_trending": ("MeteoraDammTrendingConfig", "skill", None),
     "lp_rebalancer": ("LPRebalancerConfig", "controllers.generic.lp_rebalancer.lp_rebalancer", core_rebalancer_ranges),
 }

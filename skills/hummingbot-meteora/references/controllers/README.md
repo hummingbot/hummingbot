@@ -5,7 +5,7 @@ Python file. To run one, copy it into `controllers/generic/` and name it in a co
 
 ```bash
 .venv/bin/python skills/hummingbot-meteora/scripts/install_controller.py --list
-.venv/bin/python skills/hummingbot-meteora/scripts/install_controller.py meteora_rebalancer
+.venv/bin/python skills/hummingbot-meteora/scripts/install_controller.py meteora_reshaper
 ```
 
 Hummingbot imports a controller as `controllers.<controller_type>.<controller_name>`, so
@@ -15,7 +15,7 @@ this folder, so a config can be checked before anything is installed.
 
 | Controller | Protocol | What it does | Tested |
 |---|---|---|---|
-| `meteora_rebalancer.py` | DLMM | One position in a hybrid shape (half Spot, half Bid-Ask), reshaped inside its range as the price moves and moved beside the price, without swapping, when the price leaves it. HawkFi's "Precision Hybrid + Rebalance" logic | Logic tests against a simulated client; every instruction accepted by the connector's quote; dry run on a live pool. No transaction sent |
+| `meteora_reshaper.py` | DLMM | One position in a hybrid shape (half Spot, half Bid-Ask), reshaped inside its range as the price moves and moved beside the price, without swapping, when the price leaves it. Inspired by HawkFi's Precision Hybrid model | Logic tests against a simulated client; every instruction accepted by the connector's quote; dry run on a live pool. No transaction sent |
 | `meteora_damm_trending.py` | DAMM v2 | Scans Meteora for new or trending pools, enters the best that pass the filters, exits on time, stop loss or take profit | Scan and entry planning run live in dry run. Swaps, deposits and exits never sent |
 
 Both ship with `dry_run: true` and both call the Solana client directly, so their trades

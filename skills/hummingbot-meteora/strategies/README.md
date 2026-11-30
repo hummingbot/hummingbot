@@ -6,7 +6,7 @@ Two strategies written for Meteora, each with a guide, a controller in
 
 | Strategy | Guide | Controller | Config |
 |---|---|---|---|
-| DLMM hybrid shape with reshaping and swapless rebalancing | `meteora-rebalancer.md` | `meteora_rebalancer` | `meteora_rebalancer.yml` |
+| DLMM hybrid shape, reshaped and moved with the price (inspired by HawkFi's Precision Hybrid) | `meteora-reshaper.md` | `meteora_reshaper` | `meteora_reshaper.yml` |
 | New and trending DAMM v2 pools | `meteora-damm-trending.md` | `meteora_damm_trending` | `meteora_damm_trending.yml` |
 
 Both ship with `dry_run: true`. Pools and amounts in the configs are placeholders:
@@ -15,7 +15,7 @@ of this skill; see the "Tested" column in `../references/controllers/README.md`.
 
 ## Choosing
 
-- **A pair the user wants to keep providing liquidity to, on DLMM:** `meteora-rebalancer`.
+- **A pair the user wants to keep providing liquidity to, on DLMM:** `meteora-reshaper`.
 - **Chasing fee yield in new or trending tokens, on DAMM v2:** `meteora-damm-trending`.
 - **A plain range that follows the price:** the generic LP Rebalancer in Hummingbot's
   core (`controllers/generic/lp_rebalancer`) with `lp_provider: meteora_clmm`. It is not

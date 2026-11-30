@@ -4,7 +4,7 @@
 
 skill:
   name: hummingbot-meteora
-  version: 0.3.0
+  version: 0.3.1
   updated: 2026-11-30
 
 connector:
@@ -73,9 +73,9 @@ protocols:
 # Sample controllers shipped in the skill (references/controllers). They are installed
 # into controllers/generic/ to run. The generic LP Rebalancer stays in Hummingbot's core.
 controllers:
-  meteora_rebalancer:
+  meteora_reshaper:
     protocol: dlmm
-    origin: new; HawkFi's "Precision Hybrid + Rebalance" logic; calls the Solana client directly
+    origin: new; inspired by HawkFi's Precision Hybrid model (the Precision Hybrid + Rebalance variant); calls the Solana client directly
     tested: logic tests against a simulated client; instructions accepted by the connector's quote; dry run on a live pool; no transaction sent
   meteora_damm_trending:
     protocol: damm_v2
@@ -83,5 +83,5 @@ controllers:
     tested: scan and entry plan run live in dry run; no transaction sent
 
 strategies:
-  - {file: strategies/meteora-rebalancer.md, controller: meteora_rebalancer, config: meteora_rebalancer.yml}
+  - {file: strategies/meteora-reshaper.md, controller: meteora_reshaper, config: meteora_reshaper.yml}
   - {file: strategies/meteora-damm-trending.md, controller: meteora_damm_trending, config: meteora_damm_trending.yml}

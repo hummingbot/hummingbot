@@ -1,15 +1,19 @@
-# Meteora Rebalancer: hybrid shape, reshaping and swapless rebalancing
+# Meteora Reshaper: a hybrid shape that is reshaped and moved with the price
 
 **For:** a user who wants fee income on a DLMM pool with frequent price swings, and who
 wants the position to keep working as the price moves without paying for swaps.
 
-**Controller:** `meteora_rebalancer`. **Config:** `configs/meteora_rebalancer.yml`,
+**Controller:** `meteora_reshaper`. **Config:** `configs/meteora_reshaper.yml`,
 which ships with `dry_run: true`.
 
-The logic is the one HawkFi documents as "Precision Hybrid + Rebalance"
-(https://hawkfi.gitbook.io/whitepaper/hawkfi-solana/hawkfi-models/precision-hybrid).
-The defaults are HawkFi's: a 50/50 hybrid shape, reshape at 34 bins, and a rebalance of
-68 bins each way with no spread and no cooldown.
+**Inspired by HawkFi's Precision Hybrid.** HawkFi is a liquidity manager for Meteora
+DLMM, and Precision Hybrid is one of its models: liquidity near the price for fees,
+mixed with liquidity positioned for swings, reshaped as the price moves. This
+controller follows the "Precision Hybrid + Rebalance" variant as HawkFi documents it
+(https://hawkfi.gitbook.io/whitepaper/hawkfi-solana/hawkfi-models/precision-hybrid),
+with HawkFi's defaults: a 50/50 hybrid shape, reshape at 34 bins, and a rebalance of 68
+bins each way with no spread and no cooldown. It is an independent implementation on
+Hummingbot's Meteora connector, not HawkFi's code, and it is not affiliated with HawkFi.
 
 ## What it does
 

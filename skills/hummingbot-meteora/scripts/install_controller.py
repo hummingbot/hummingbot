@@ -1,7 +1,7 @@
 """Install one of the skill's sample controllers into Hummingbot's controllers folder.
 
     python install_controller.py --list
-    python install_controller.py meteora_rebalancer
+    python install_controller.py meteora_reshaper
     python install_controller.py meteora_damm_trending --replace
 
 Hummingbot loads a controller from ``controllers/<controller_type>/<controller_name>.py``,

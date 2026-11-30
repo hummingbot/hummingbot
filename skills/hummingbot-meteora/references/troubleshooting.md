@@ -29,7 +29,7 @@ These come from the connector's own checks. Nothing was signed and nothing was p
 | Symptom | Cause | Fix |
 |---|---|---|
 | Error code `SIMULATION_FAILED` with a Meteora program error about slippage | Price moved between quote and send | Retry; if it repeats, raise `slippage_pct` with the user's consent. See the note below |
-| Error code `INSUFFICIENT_BALANCE` | Wallet short of a token or of SOL for rent and fees | Keep at least 0.1 SOL free beyond the position; enable `autoswap` in the rebalancer |
+| Error code `INSUFFICIENT_BALANCE` | Wallet short of a token or of SOL for rent and fees | Keep at least 0.1 SOL free beyond the position; enable `autoswap` in the core LP Rebalancer |
 | Transaction too large | Bin arrays to create, transfer-hook accounts or rewards | The adapter retries with smaller transactions on its own. If it still fails, narrow the range |
 | Blockhash expired, confirmation timeout | Congestion or a slow RPC | Check whether the signature landed, then retry; use a paid RPC |
 | Error code `RATE_LIMITED` on a DAMM v2 action | GeckoTerminal's pool search throttled the pair lookup | Wait a minute and retry |
