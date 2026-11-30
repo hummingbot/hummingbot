@@ -1,9 +1,0 @@
-{
-  "mcpServers": {
-    "hummingbot-skills": {
-      "type": "stdio",
-      "command": "uv",
-      "args": ["run", "skills/mcp_server.py"]
-    }
-  }
-}
