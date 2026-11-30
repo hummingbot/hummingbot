@@ -1,0 +1,22 @@
+# LPs into trending DAMM v2 pools quoted in SOL. See ../damm-v2-trending.md
+# dry_run is true: it logs what it would do and sends nothing.
+id: meteora_damm_trending
+controller_name: meteora_damm_trending
+controller_type: generic
+connector_name: solana-mainnet-beta
+trading_pair: SOL-USDC         # a market for the connector to start on
+quote_token: SOL
+rank_by: volume_1h
+scan_interval: 300
+scan_size: 100
+min_tvl_usd: '20000'
+min_volume_24h_usd: '50000'
+min_fee_tvl_ratio_24h_pct: '1'
+min_pool_age_minutes: '30'
+min_base_token_holders: 500
+max_positions: 3
+amount_quote_per_position: '0.1'   # SOL per position
+slippage_pct: '1'
+hold_seconds: 21600
+stop_loss_pct: '20'
+dry_run: true

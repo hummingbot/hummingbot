@@ -1,0 +1,100 @@
+# What this skill was written against, and what the connector covers.
+# Update this file in the same pull request as any change to the Meteora
+# connectors or to the skill's references and strategies.
+
+skill:
+  name: hummingbot-meteora
+  version: 0.2.0
+  updated: 2026-11-30
+
+connector:
+  repository: hummingbot/hummingbot
+  commit: 401f345ef            # last commit touching the Meteora connectors
+  commit_date: 2026-11-29
+  modules:
+    meteora_clmm: hummingbot/connector/gateway/solana/connectors/meteora_clmm
+    meteora_amm: hummingbot/connector/gateway/solana/connectors/meteora_amm
+  network: solana-mainnet-beta
+
+upstream:
+  skill: MeteoraAg/meteora-invent skills/meteora
+  skill_version: 2.1.0
+  skill_commit: 39eaaba0       # 2026-11-25
+  license: MIT
+  docs_index: https://docs.meteora.ag/llms.txt
+
+# status: supported | planned | handoff
+#   supported: the connector builds it and this skill documents it
+#   planned:   a connector is intended; until then, hand off
+#   handoff:   out of scope for a trading bot; send the user to Meteora's skill
+protocols:
+  dlmm:
+    status: supported
+    connector: meteora_clmm
+    program: LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo
+    actions: [swap, open, add, remove, collect, close]
+    sdk_ported: "@meteora-ag/dlmm 1.7.5"
+    sdk_upstream_pinned: "@meteora-ag/dlmm 1.9.14"
+    gaps:
+      - limit orders (place, cancel, list)
+      - opens wider than 70 bins
+      - rebalance-in-place (rebalancePosition)
+      - pool creation and seeding
+  damm_v2:
+    status: supported
+    connector: meteora_amm
+    program: cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG
+    actions: [swap, open, add, remove, collect, close]
+    sdk_upstream_pinned: "@meteora-ag/cp-amm-sdk 1.5.1"
+    gaps:
+      - pool creation
+      - lock, vest and split position
+      - farming reward claims
+  dlmm_pro:
+    status: planned
+    program: dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n
+    sdk_upstream_pinned: "@meteora-ag/dlmm-pro-sdk 0.1.4"
+    note: Beta upstream. Tick-based, multi-range NFT positions and native limit orders.
+  dbc:
+    status: planned
+    program: dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN
+    sdk_upstream_pinned: "@meteora-ag/dynamic-bonding-curve-sdk 2.0.0"
+    note: Swaps on the bonding curve are the useful part for a bot. Graduated pools already trade through meteora_amm. Rust instruction builders for DBC (launch, swap, fee claim, migrate) already exist under native/venues/meteora_amm/src/dbc and are exposed by condor_tx_py as dbc_*; no Python adapter calls them yet.
+  damm_v1:
+    status: handoff
+    program: Eo7WjKq67rjJQSZxS6z3YkapzY3eMj6Xy8X5EQVn5UaB
+    note: Legacy. Meteora advises against starting new projects on it.
+  alpha_vault: {status: handoff}
+  presale_vault: {status: handoff}
+  met_lock: {status: handoff}
+  pool_farms: {status: handoff}
+  zap: {status: handoff}
+
+# Sample controllers shipped in the skill (references/controllers). They are installed
+# into controllers/generic/ to run; none lives in Hummingbot's core.
+controllers:
+  meteora_lp_rebalancer:
+    protocol: dlmm
+    origin: controllers/generic/lp_rebalancer at 401f345ef, plus a slippage_pct setting
+    tested: slippage setting logic-tested; rebalancing logic unchanged from core
+  meteora_lp_hedge:
+    protocol: dlmm
+    origin: new, on the pattern of controllers/generic/hedge_asset.py
+    tested: logic tests with mocked venues; not run with funds
+  meteora_damm_trending:
+    protocol: damm_v2
+    origin: new; calls the Solana client directly
+    tested: scan and entry plan run live in dry run; no transaction sent
+  meteora_fixed_range:
+    protocol: dlmm
+    origin: new, on the pattern of controllers/generic/examples/gateway_lp_executor_example.py
+    tested: logic tests; not run with funds
+
+strategies:
+  - {file: strategies/dlmm-rebalancer.md, controller: meteora_lp_rebalancer, config: dlmm_rebalancer.yml}
+  - {file: strategies/dlmm-bid-ask.md, controller: meteora_lp_rebalancer, config: dlmm_bid_ask.yml}
+  - {file: strategies/dlmm-hedged.md, controller: meteora_lp_hedge, config: dlmm_hedge.yml}
+  - {file: strategies/damm-v2-trending.md, controller: meteora_damm_trending, config: damm_trending.yml}
+  - {file: strategies/damm-v2-trending.md, controller: meteora_damm_trending, config: damm_new_pools.yml}
+  - {file: strategies/dlmm-range-order.md, controller: meteora_fixed_range, config: dlmm_range_order.yml}
+  - {file: strategies/dlmm-static-range.md, controller: meteora_fixed_range, config: dlmm_static_range.yml}

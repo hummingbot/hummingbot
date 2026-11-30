@@ -1,0 +1,16 @@
+# Hedges the wallet's DLMM positions in one pool with a perp short. See ../dlmm-hedged.md
+# Run it beside the controller that manages the liquidity (list both in the script config).
+id: meteora_dlmm_hedge
+controller_name: meteora_lp_hedge
+controller_type: generic
+connector_name: solana-mainnet-beta
+lp_provider: meteora_clmm
+trading_pair: SOL-USDC
+pool_address: 'BGm1tav58oGcsQJehL9WXBFXF7D27vZsKefj4xJKD5Y'   # the pool whose positions are hedged
+hedge_connector_name: hyperliquid_perpetual   # a name containing "perpetual" is shorted; any other is spot
+hedge_trading_pair: SOL-USD
+leverage: 5
+hedge_ratio: '1'               # 1 hedges all base exposure, 0.5 half
+min_notional_size: '10'        # smallest adjustment worth an order, in the hedge pair's quote
+cooldown_time: 30
+exposure_refresh_interval: 30
