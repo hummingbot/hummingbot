@@ -2,6 +2,7 @@ import logging
 from decimal import Decimal
 from typing import Dict, List, Optional, Union
 
+from hummingbot.connector.connector_metrics_collector import lp_position_volume_quote
 from hummingbot.connector.gateway.gateway import AMMPoolInfo, CLMMPoolInfo
 from hummingbot.connector.utils import split_hb_trading_pair
 from hummingbot.core.data_type.common import TradeType
@@ -834,6 +835,8 @@ class LPExecutor(ExecutorBase):
                 base_fee=self.lp_position_state.base_fee,
                 quote_fee=self.lp_position_state.quote_fee,
                 position_rent_refunded=self.lp_position_state.position_rent_refunded,
+                fee_pct=self._pool_fee_pct(),
+                protocol=f"{self.lp_dex_name}/{self.lp_trading_type}",
             )
 
             # Store REMOVE event for position tracking (like spot grid stores orders).
@@ -1174,6 +1177,8 @@ class LPExecutor(ExecutorBase):
             base_fee=self.lp_position_state.base_fee,
             quote_fee=self.lp_position_state.quote_fee,
             position_rent_refunded=self.lp_position_state.position_rent,
+            fee_pct=self._pool_fee_pct(),
+            protocol=f"{self.lp_dex_name}/{self.lp_trading_type}",
         )
 
         # Record the hold from the same last-known amounts. Without this the
@@ -1518,12 +1523,25 @@ class LPExecutor(ExecutorBase):
             return Decimal("0")
 
         price = self._current_price if self._current_price else Decimal("0")
-        fees_quote = self.lp_position_state.base_fee * price + self.lp_position_state.quote_fee
-        if fees_quote <= 0:
+        if price <= 0:
+            # No current price yet: the base-side fees cannot be valued.
             return Decimal("0")
 
         # fee_pct is a PERCENT on every Gateway surface (see GW-2), not a fraction.
-        return fees_quote / (Decimal(str(fee_pct)) / Decimal("100"))
+        volume = lp_position_volume_quote(
+            base_fee=self.lp_position_state.base_fee,
+            quote_fee=self.lp_position_state.quote_fee,
+            price=price,
+            fee_pct=Decimal(str(fee_pct)),
+        )
+        return volume if volume > 0 else Decimal("0")
+
+    def _pool_fee_pct(self) -> Optional[Decimal]:
+        """The pool's fee rate as a percent, or None when it is not known."""
+        fee_pct = getattr(self._pool_info, "fee_pct", None) if self._pool_info is not None else None
+        if not fee_pct or Decimal(str(fee_pct)) <= 0:
+            return None
+        return Decimal(str(fee_pct))
 
     def get_custom_info(self) -> Dict:
         """Report LP position state to controller"""

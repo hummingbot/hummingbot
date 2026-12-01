@@ -1,10 +1,14 @@
 import unittest
 from decimal import Decimal
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
+from hummingbot.connector.client_order_tracker import ClientOrderTracker
 from hummingbot.connector.gateway.gateway import CLMMPoolInfo, Gateway
-from hummingbot.connector.gateway.gateway_base import TX_DATA_UNAVAILABLE
+from hummingbot.connector.gateway.gateway_base import TX_DATA_UNAVAILABLE, GatewayBase
 from hummingbot.core.data_type.common import TradeType
+from hummingbot.core.data_type.in_flight_order import OrderState
+from hummingbot.core.data_type.trade_fee import TradeFeeSchema
+from hummingbot.core.event.events import MarketEvent
 
 
 def _fake_connector():
@@ -236,3 +240,73 @@ class CLMMPoolInfoSchemaTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GatewayVolumeLabelTest(unittest.IsolatedAsyncioTestCase):
+    """What the trade volume metric needs from the connector: the protocol each order went
+    to (the connector's own name is a network), and for a position close the pool's fee rate
+    and price, so the fees it collected can be turned into the volume that paid them."""
+
+    def setUp(self):
+        self.connector = Gateway.__new__(Gateway)
+        self.connector._native_currency = "SOL"
+        self.connector._network = "mainnet-beta"
+        self.connector._chain = "solana"
+        self.connector._wallet_address = "WALLET"
+        self.connector._lp_orders_metadata = {}
+        self.connector._order_tracker = ClientOrderTracker(connector=self.connector)
+        self.connector.trigger_event = MagicMock()
+        self.connector.trade_fee_schema = MagicMock(return_value=TradeFeeSchema())
+        self.connector.update_order_from_hash = MagicMock()
+        self.connector._get_gateway_instance = MagicMock()
+        patcher = patch.object(Gateway, "current_timestamp", new_callable=PropertyMock, return_value=1234.0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    async def test_swap_order_is_tracked_under_the_requested_protocol(self):
+        self.connector._swap_provider = "jupiter/router"
+        self.connector.quantize_order_amount = MagicMock(side_effect=lambda pair, amount: amount)
+        self.connector.quantize_order_price = MagicMock(side_effect=lambda pair, price: price)
+        self.connector._execute_with_retry = AsyncMock(return_value={})
+
+        await self.connector._create_order(
+            TradeType.BUY, "oid", "SOL-USDC", Decimal("1"), Decimal("100"), dex_name="raydium/clmm")
+
+        self.assertEqual("raydium/clmm", self.connector.order_protocol("oid"))
+
+    async def test_confirmed_close_emits_fee_rate_price_and_protocol(self):
+        self.connector._execute_with_retry = AsyncMock(return_value={
+            "signature": "sig",
+            "status": 1,
+            "data": {
+                "poolAddress": "POOL",
+                "baseTokenAmountRemoved": 1.5,
+                "quoteTokenAmountRemoved": 2.5,
+                "baseFeeAmountCollected": 0.1,
+                "quoteFeeAmountCollected": 0.2,
+                "positionRentRefunded": 0.05,
+                "fee": 0.001,
+            },
+        })
+        pool_info = CLMMPoolInfo(**{
+            "address": "POOL", "baseTokenAddress": "B", "quoteTokenAddress": "Q",
+            "feePct": 0.04, "price": 150.0, "baseTokenAmount": 1.0, "quoteTokenAmount": 1.0,
+            "activeBinId": 1,
+        })
+        self.connector.get_pool_info_by_address = AsyncMock(return_value=pool_info)
+
+        await self.connector._clmm_close_position(
+            TradeType.RANGE, "oid", "SOL-USDC", "POS", dex_name="meteora", trading_type="clmm")
+        order = self.connector._order_tracker.fetch_order("oid")
+        order.current_state = OrderState.FILLED
+        order.get_exchange_order_id = AsyncMock(return_value="sig")
+        with patch.object(GatewayBase, "update_order_status", AsyncMock()):
+            await self.connector.update_order_status([order])
+
+        self.connector.get_pool_info_by_address.assert_awaited_once_with("POOL", "meteora", "clmm")
+        event_tag, event = self.connector.trigger_event.call_args[0]
+        self.assertEqual(MarketEvent.RangePositionLiquidityRemoved, event_tag)
+        self.assertEqual(Decimal("0.04"), event.fee_pct)
+        self.assertEqual(Decimal("150.0"), event.mid_price)
+        self.assertEqual("meteora/clmm", event.protocol)
+        self.assertEqual(Decimal("0.1"), event.base_fee)
