@@ -125,3 +125,21 @@ class TestMultiGridStrikeDuplicateGrids(TestCase):
         controller.executors_info = []
         actions = controller.determine_executor_actions()
         self.assertEqual([action.executor_config.level_id for action in actions], ["buy"])
+
+    def test_stopped_executor_in_history_does_not_block_replacement(self):
+        # The engine keeps a terminated executor in executors_info for an hour.
+        # A map that only ever adds ids would still point at it, and
+        # get_executor_by_grid_id() would return it without checking is_active.
+        controller = self._make_controller()
+        stopped = _executor_info("exec-buy", "buy", TradeType.BUY)
+        stopped.is_active = False
+        stopped.is_trading = False
+        stopped.status = RunnableStatus.TERMINATED
+        controller.executors_info = [
+            stopped,
+            _executor_info("exec-sell", "sell", TradeType.SELL),
+        ]
+        controller._grid_executor_mapping = {"buy": "exec-buy", "sell": "exec-sell"}
+        actions = controller.determine_executor_actions()
+        self.assertEqual([action.executor_config.level_id for action in actions], ["buy"])
+        self.assertNotIn("exec-buy", controller._grid_executor_mapping.values())

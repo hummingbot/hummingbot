@@ -144,6 +144,57 @@ class TestGridExecutorSimulatorOrderAdmission(unittest.TestCase):
         # buy side: only levels at or above mid * (1 - bounds) may rest
         self.assertGreaterEqual(min(entries), 135)
 
+    def test_gap_through_resting_buy_fills_at_the_open(self):
+        # Two levels, 100 and 200. The first bar rests 100 without trading it.
+        # The next bar opens at 90 and never reaches 100. The order was already
+        # on the book, so it fills at 90 and frees the slot. The bar after that
+        # can rest and trade 200. Filling at 100 would book a price the gap bar
+        # never printed, and leaving it resting would block 200.
+        df = _make_df([
+            (0, 140, 145, 130, 140),
+            (60, 90, 95, 85, 90),
+            (120, 200, 210, 190, 200),
+        ])
+        config = _make_config(
+            max_open_orders=1,
+            max_orders_per_batch=1,
+            order_frequency=60,
+            min_spread_between_orders=Decimal("0.5"),
+        )
+        simulation = GridExecutorSimulator().simulate(df, config, trade_cost=0.0)
+        self.assertEqual(simulation.grid_level_prices, [100.0, 200.0])
+        entries = [event for event in simulation.fill_events if event["side"] == "entry"]
+        self.assertEqual([event["price"] for event in entries], [90.0, 200.0])
+
+    def test_gap_through_resting_sell_fills_at_the_open(self):
+        df = _make_df([
+            (0, 160, 170, 155, 160),
+            (60, 210, 220, 205, 210),
+        ])
+        config = _make_config(
+            side=TradeType.SELL,
+            max_open_orders=1,
+            max_orders_per_batch=1,
+            order_frequency=60,
+            min_spread_between_orders=Decimal("0.5"),
+        )
+        simulation = GridExecutorSimulator().simulate(df, config, trade_cost=0.0)
+        entries = [event for event in simulation.fill_events if event["side"] == "entry"]
+        self.assertEqual([event["price"] for event in entries], [210.0])
+
+    def test_order_placed_this_candle_does_not_fill_outside_the_range(self):
+        # Same levels, but the order is created on this candle. A buy at 100
+        # must not fill just because the low is above it.
+        df = _make_df([(0, 140, 145, 130, 140)])
+        config = _make_config(
+            max_open_orders=1,
+            max_orders_per_batch=1,
+            order_frequency=60,
+            min_spread_between_orders=Decimal("0.5"),
+        )
+        simulation = GridExecutorSimulator().simulate(df, config, trade_cost=0.0)
+        self.assertEqual(_entries(simulation), [])
+
     def test_missing_open_column_falls_back_to_close(self):
         df = _make_df([(0, 150, 200, 100, 150)]).drop(columns=["open"])
         config = _make_config(max_open_orders=3, max_orders_per_batch=1, order_frequency=0)

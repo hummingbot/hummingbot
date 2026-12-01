@@ -163,6 +163,65 @@ class GridExecutorSimulator(ExecutorSimulatorBase):
                 break
         return placed_ts
 
+    @staticmethod
+    def _limit_fill_price(side: TradeType, level_price: float, open_price: float, low_price: float,
+                          high_price: float, on_book_before_candle: bool) -> Optional[float]:
+        """Price at which a resting limit fills on this candle, or None.
+
+        An order placed on this candle fills only when the candle traded its
+        price. An order that was already on the book also fills when the candle
+        gaps through it, at the open when that price is better than the limit.
+        A buy at 100 fills at 94 when the candle opens at 94 and never trades
+        back to 100. Booking the fill at 100 would record a price this candle
+        did not print.
+        """
+        if on_book_before_candle:
+            if side == TradeType.BUY and low_price <= level_price:
+                return min(level_price, open_price)
+            if side == TradeType.SELL and high_price >= level_price:
+                return max(level_price, open_price)
+            return None
+        if low_price <= level_price <= high_price:
+            return level_price
+        return None
+
+    @staticmethod
+    def _fill_resting_orders(config: GridExecutorConfig, level_prices: List[float], level_amounts_quote: List[float],
+                             level_state: List[Optional[int]], resting: Set[int], active_levels_info: Dict,
+                             fill_events: List[Dict], row_idx: int, timestamp: float, open_price: float,
+                             low_price: float, high_price: float, on_book_before_candle: bool,
+                             only: Optional[Set[int]] = None) -> None:
+        """Move filled limits from `resting` into `active_levels_info`.
+
+        Base size stays the amount the live executor would have placed at the
+        level. A better gap fill spends less quote, so the stored notional is
+        scaled by fill_price / level_price. `only` limits the pass to orders
+        placed on this candle.
+        """
+        for lvl_idx in list(resting):
+            if only is not None and lvl_idx not in only:
+                continue
+            level_price = level_prices[lvl_idx]
+            fill_price = GridExecutorSimulator._limit_fill_price(
+                config.side, level_price, open_price, low_price, high_price, on_book_before_candle,
+            )
+            if fill_price is None:
+                continue
+            quote = level_amounts_quote[lvl_idx] * fill_price / level_price
+            resting.discard(lvl_idx)
+            level_state[lvl_idx] = row_idx
+            active_levels_info[lvl_idx] = {
+                'entry_price': fill_price,
+                'amount_quote': quote,
+            }
+            fill_events.append({
+                'timestamp': timestamp,
+                'price': fill_price,
+                'side': 'entry',
+                'level_idx': lvl_idx,
+                'amount_quote': quote,
+            })
+
     def simulate(self, df: pd.DataFrame, config: GridExecutorConfig, trade_cost: float,
                  trading_rules=None) -> ExecutorSimulation:
         """
@@ -321,29 +380,31 @@ class GridExecutorSimulator(ExecutorSimulatorBase):
                 del active_levels_info[lvl_idx]
                 level_state[lvl_idx] = None  # Level recycled, available for re-entry
 
-            # --- Rest new orders, then fill only those the candle actually trades ---
+            # --- Fill orders already on the book, then rest, then fill new ones ---
+            # A gap through an order placed on an earlier candle fills at the open
+            # when that price is better. Doing it before placement frees the slot
+            # for this candle. An order placed on this candle still needs a trade
+            # at its own price, so a level outside the candle is not invented.
             if not terminated:
+                open_price = float(opens[row_idx])
+                bar_ts = float(timestamps[row_idx])
+                self._fill_resting_orders(
+                    config, level_prices, level_amounts_quote, level_state, resting_levels,
+                    active_levels_info, fill_events, row_idx, bar_ts,
+                    open_price, low_price, high_price, on_book_before_candle=True,
+                )
+                resting_before_place = set(resting_levels)
                 last_open_creation_ts = self._rest_open_orders(
                     config, level_prices, level_state, resting_levels,
-                    float(opens[row_idx]), float(timestamps[row_idx]), last_open_creation_ts,
+                    open_price, bar_ts, last_open_creation_ts,
                 )
-                for lvl_idx in list(resting_levels):
-                    level_price = level_prices[lvl_idx]
-                    # A resting limit fills only when this candle traded at the level.
-                    if low_price <= level_price <= high_price:
-                        resting_levels.discard(lvl_idx)
-                        level_state[lvl_idx] = row_idx
-                        active_levels_info[lvl_idx] = {
-                            'entry_price': level_price,
-                            'amount_quote': level_amounts_quote[lvl_idx],
-                        }
-                        fill_events.append({
-                            'timestamp': float(timestamps[row_idx]),
-                            'price': level_price,
-                            'side': 'entry',
-                            'level_idx': lvl_idx,
-                            'amount_quote': level_amounts_quote[lvl_idx],
-                        })
+                placed_now = resting_levels - resting_before_place
+                self._fill_resting_orders(
+                    config, level_prices, level_amounts_quote, level_state, resting_levels,
+                    active_levels_info, fill_events, row_idx, bar_ts,
+                    open_price, low_price, high_price, on_book_before_candle=False,
+                    only=placed_now,
+                )
 
             # --- Compute current unrealized PnL for active levels ---
             unrealized_pnl = 0.0

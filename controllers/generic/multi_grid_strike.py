@@ -118,18 +118,24 @@ class MultiGridStrike(ControllerBase):
         return grid.start_price <= price <= grid.end_price
 
     def _sync_executor_mapping(self) -> None:
-        """Map each grid to the executor already running for it.
+        """Replace the grid-id map with the executors that are running now.
 
-        Idempotent. Live control_task() calls update_processed_data() and then
+        Live control_task() calls update_processed_data() and then
         determine_executor_actions(), so this runs twice per tick. The backtest
-        loop only refreshes executors_info, so the mapping has to be rebuilt
-        here as well. Otherwise every candle inside the range opens another pair
-        of grids.
+        loop never calls that hook and only refreshes executors_info. Reading
+        the map here stops every in-range candle from opening another grid.
+
+        The map is replaced, not appended. Stopped executors stay in
+        executors_info for an hour, and get_executor_by_grid_id() returns
+        whichever id the map holds. Keeping a stopped id blocks the next grid
+        until that history expires.
         """
+        mapping: Dict[str, str] = {}
         for executor in self.active_executors():
             level_id = getattr(getattr(executor, "config", None), "level_id", None)
             if level_id:
-                self._grid_executor_mapping[level_id] = executor.id
+                mapping[level_id] = executor.id
+        self._grid_executor_mapping = mapping
 
     def determine_executor_actions(self) -> List[ExecutorAction]:
         self._sync_executor_mapping()
