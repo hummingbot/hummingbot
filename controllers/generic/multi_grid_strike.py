@@ -117,7 +117,22 @@ class MultiGridStrike(ControllerBase):
         """Check if price is within grid bounds"""
         return grid.start_price <= price <= grid.end_price
 
+    def _sync_executor_mapping(self) -> None:
+        """Map each grid to the executor already running for it.
+
+        Idempotent. Live control_task() calls update_processed_data() and then
+        determine_executor_actions(), so this runs twice per tick. The backtest
+        loop only refreshes executors_info, so the mapping has to be rebuilt
+        here as well. Otherwise every candle inside the range opens another pair
+        of grids.
+        """
+        for executor in self.active_executors():
+            level_id = getattr(getattr(executor, "config", None), "level_id", None)
+            if level_id:
+                self._grid_executor_mapping[level_id] = executor.id
+
     def determine_executor_actions(self) -> List[ExecutorAction]:
+        self._sync_executor_mapping()
         actions = []
         mid_price = self.market_data_provider.get_price_by_type(
             self.config.connector_name, self.config.trading_pair, PriceType.MidPrice)
@@ -167,20 +182,11 @@ class MultiGridStrike(ControllerBase):
                         keep_position=self.config.keep_position,
                     ))
                 actions.append(executor_action)
-                # Note: We'll update the mapping after executor is created
-
-            # Update executor mapping if needed
-            if executor is None and len(actions) > 0:
-                # This will be handled in the next cycle after executor is created
-                pass
 
         return actions
 
     async def update_processed_data(self):
-        # Update executor mapping for newly created executors
-        for executor in self.active_executors():
-            if hasattr(executor.config, 'level_id') and executor.config.level_id:
-                self._grid_executor_mapping[executor.config.level_id] = executor.id
+        self._sync_executor_mapping()
 
     def to_format_status(self) -> List[str]:
         status = []
