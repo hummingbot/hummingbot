@@ -25,7 +25,7 @@ dependencies = [
     "decibel-python-sdk==0.2.1",
     "eth-account>=0.13.0",
     "gql[aiohttp]>=3.4.1", # for dYdX v4; conda-forge split gql's aiohttp transport into "gql-with-aiohttp", PyPI's equivalent is the gql[aiohttp] extra
-    "lighter-sdk==1.1.2",
+    "lighter-sdk==1.2.0",
     # NOT "msgpack-python": on PyPI that name is a dead alias frozen at 0.5.6 (2018), whose packb encodes
     # strings >31 bytes differently and so changes the Hyperliquid action hash (orders carry a 34-char cloid).
     "msgpack>=1.0",
