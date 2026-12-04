@@ -20,6 +20,7 @@ from hummingbot.connector.exchange.predictasiax.predictasiax_api_user_stream_dat
     PredictasiaxAPIUserStreamDataSource,
 )
 from hummingbot.connector.exchange.predictasiax.predictasiax_auth import PredictasiaxAuth
+from hummingbot.connector.exchange.predictasiax.predictasiax_order_entry import PredictasiaxOrderEntry
 from hummingbot.connector.exchange_py_base import ExchangePyBase
 from hummingbot.connector.trading_rule import TradingRule
 from hummingbot.connector.utils import combine_to_hb_trading_pair
@@ -70,6 +71,11 @@ class PredictasiaxExchange(ExchangePyBase):
             CONSTANTS.PAF_BASE_BPS, CONSTANTS.PAF_FLOOR_BPS, CONSTANTS.PAF_CEILING_BPS)
         self._placement_reports: Dict[str, Dict[str, Any]] = {}
         super().__init__(balance_asset_limit, rate_limits_share_pct)
+        # Orders and cancels go on the signed-in WebSocket when the key may use it (builder
+        # accounts), and over REST otherwise; see PredictasiaxOrderEntry.
+        self._order_entry: Optional[PredictasiaxOrderEntry] = (
+            PredictasiaxOrderEntry(self._web_assistants_factory, self._throttler, domain=self._domain)
+            if trading_required else None)
 
     @staticmethod
     def base_asset_for(market_id: str, outcome: str) -> str:
@@ -302,18 +308,24 @@ class PredictasiaxExchange(ExchangePyBase):
         else:
             body["order_type"] = "post_only" if order_type is OrderType.LIMIT_MAKER else "limit"
             body["price"] = str(price)
-        response = await self._api_post(
-            path_url=CONSTANTS.ORDERS_PATH_URL,
-            data=body,
-            is_auth_required=True,
-            limit_id=CONSTANTS.ORDER_CREATE_LIMIT_ID,
-            headers={"Idempotency-Key": order_id},
-        )
-        report = web_utils.response_data(response)
-        if not isinstance(report, dict):
-            raise IOError(f"Error submitting order {order_id}: {response}")
+        ack = await self._order_entry.place(body) if self._order_entry is not None else None
+        if ack is not None:
+            report = await self._order_ack_report(order_id, ack)
+        else:
+            response = await self._api_post(
+                path_url=CONSTANTS.ORDERS_PATH_URL,
+                data=body,
+                is_auth_required=True,
+                limit_id=CONSTANTS.ORDER_CREATE_LIMIT_ID,
+                headers={"Idempotency-Key": order_id},
+            )
+            report = web_utils.response_data(response)
+            if not isinstance(report, dict):
+                raise IOError(f"Error submitting order {order_id}: {response}")
+            if response.get("ok") is False:
+                raise IOError(f"Order {order_id} rejected: {report.get('reject_reason') or report}")
         status = str(report.get("status") or "").upper()
-        if response.get("ok") is False or report.get("ok") is False or status == "REJECTED":
+        if report.get("ok") is False or status == "REJECTED":
             raise IOError(f"Order {order_id} rejected: {report.get('reject_reason') or report}")
         exchange_order_id = report.get("order_id")
         if not exchange_order_id and status == "DUPLICATE":
@@ -322,6 +334,60 @@ class PredictasiaxExchange(ExchangePyBase):
             raise IOError(f"Error submitting order {order_id}: no order id in {report}")
         self._placement_reports[order_id] = report
         return str(exchange_order_id), self.current_timestamp
+
+    async def _order_ack_report(self, order_id: str, ack: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        An order_ack as a placement report. The ack gives the size the order filled on arrival and
+        the trade ids of those fills; their prices and fees are read from the account's fills.
+        """
+        if ack.get("ok") is not True:
+            error = ack.get("error") or {}
+            raise IOError(f"Order {order_id} rejected: {error.get('code')}: {error.get('message')}")
+        report = dict(ack.get("data") or {})
+        exchange_order_id = report.get("order_id")
+        filled = Decimal(str(report.get("filled_size") or 0))
+        if exchange_order_id and filled > 0:
+            trade_ids = [str(t) for t in report.get("trade_ids") or [] if t]
+            report["fills"] = await self._arrival_fills(str(exchange_order_id), filled, trade_ids)
+        return report
+
+    async def _arrival_fills(self, exchange_order_id: str, filled: Decimal,
+                             trade_ids: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+        """
+        The fills the order made on arrival, read once each trade id of the order_ack is listed
+        (or after FILLS_ATTEMPTS reads); the fills list names a fill by the same trade id. An ack
+        without trade ids falls back to the order's taker fills, read until they add up to `filled`
+        (an order takes liquidity only when it arrives, so every taker fill of it is one of these).
+        """
+        wanted = set(trade_ids or [])
+        fills: List[Dict[str, Any]] = []
+        for attempt in range(CONSTANTS.FILLS_ATTEMPTS):
+            if attempt:
+                await self._sleep(CONSTANTS.FILLS_RETRY_DELAY)
+            try:
+                response = await self._api_get(
+                    path_url=CONSTANTS.FILLS_PATH_URL,
+                    params={"order_id": exchange_order_id, "limit": CONSTANTS.FILLS_PAGE_LIMIT},
+                    is_auth_required=True,
+                    limit_id=CONSTANTS.FILLS_PATH_URL,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                self.logger().warning(f"Fills of order {exchange_order_id} not read ({e}).")
+                continue
+            rows = (web_utils.response_data(response) or {}).get("fills") or []
+            fills = [f for f in rows if str(f.get("role") or "").lower() == "taker" and f.get("trade_id")]
+            if wanted:
+                fills = [f for f in fills if str(f["trade_id"]) in wanted]
+                if {str(f["trade_id"]) for f in fills} >= wanted:
+                    return fills
+            elif sum(Decimal(str(f.get("size") or 0)) for f in fills) >= filled - FILL_EPSILON:
+                return fills
+        # The order list reports the filled size: what is not listed here is taken up from it.
+        self.logger().warning(f"Fills of order {exchange_order_id} not all listed yet "
+                              f"({len(fills)} listed); the rest follow from the order status.")
+        return fills
 
     async def _place_order_and_process_update(self, order: InFlightOrder, **kwargs) -> str:
         exchange_order_id, update_timestamp = await self._place_order(
@@ -358,8 +424,12 @@ class PredictasiaxExchange(ExchangePyBase):
             price = Decimal(str(fill.get("price") or 0))
             if size <= 0 or not fill.get("trade_id"):
                 continue
+            # Fills read from /v1/fills carry the fee charged; placement reports leave it to the curve.
+            fee = Decimal(str(fill["fee_usdt"])) if fill.get("fee_usdt") is not None else None
+            timestamp = fill.get("executed_at_ms")
             self._order_tracker.process_trade_update(self._trade_update(
-                order, exchange_order_id, str(fill["trade_id"]), size, price, is_taker=True, is_pair_fill=is_pair_fill))
+                order, exchange_order_id, str(fill["trade_id"]), size, price, is_taker=True, is_pair_fill=is_pair_fill,
+                fee_amount=fee, timestamp=timestamp * 1e-3 if isinstance(timestamp, (int, float)) else None))
         status = str(report.get("status") or "").upper()
         new_state = CONSTANTS.ORDER_STATE.get(status)
         if new_state is not None and new_state != OrderState.OPEN:
@@ -388,6 +458,20 @@ class PredictasiaxExchange(ExchangePyBase):
 
     async def _place_cancel(self, order_id: str, tracked_order: InFlightOrder):
         exchange_order_id = await tracked_order.get_exchange_order_id()
+        ack = await self._order_entry.cancel(exchange_order_id) if self._order_entry is not None else None
+        if ack is not None:
+            result = ack.get("data") or {}
+            if ack.get("ok") is not True and not result:
+                error = ack.get("error") or {}
+                raise IOError(f"Cancel of order {order_id} refused: {error.get('code')}: {error.get('message')}")
+            if result.get("cancelled"):
+                return True
+            current = str(result.get("status") or "").upper()
+            if current in ("CANCELLED", "CANCELED", "EXPIRED"):
+                return True
+            if current == "NOT_FOUND":
+                raise IOError(f"ORDER_NOT_FOUND: order {order_id} ({exchange_order_id}) is unknown to the exchange")
+            return False
         response = await self._api_delete(
             path_url=CONSTANTS.ORDER_PATH_URL.format(exchange_order_id),
             is_auth_required=True,
@@ -494,11 +578,12 @@ class PredictasiaxExchange(ExchangePyBase):
 
     def _trade_update(self, order: InFlightOrder, exchange_order_id: str, trade_id: str, size: Decimal,
                       price: Decimal, is_taker: bool, timestamp: Optional[float] = None,
-                      is_pair_fill: bool = False) -> TradeUpdate:
+                      is_pair_fill: bool = False, fee_amount: Optional[Decimal] = None) -> TradeUpdate:
         quote_amount = size * price
         flat_fees = []
         if is_taker:
-            fee_amount = quote_amount * self.taker_fee_rate(price, is_pair_fill=is_pair_fill)
+            if fee_amount is None:
+                fee_amount = quote_amount * self.taker_fee_rate(price, is_pair_fill=is_pair_fill)
             flat_fees = [TokenAmount(token=CONSTANTS.QUOTE_ASSET, amount=fee_amount)]
         fee = TradeFeeBase.new_spot_fee(
             fee_schema=self.trade_fee_schema(),
@@ -657,6 +742,11 @@ class PredictasiaxExchange(ExchangePyBase):
             except Exception:
                 self.logger().error("Unexpected error in user stream listener loop.", exc_info=True)
                 await self._sleep(5.0)
+
+    async def stop_network(self):
+        if self._order_entry is not None:
+            await self._order_entry.stop()
+        await super().stop_network()
 
     # ----- factories -----
 

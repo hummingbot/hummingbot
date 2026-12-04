@@ -7,7 +7,7 @@ from hummingbot.connector.exchange.predictasiax import predictasiax_constants as
 from hummingbot.core.data_type.trade_fee import TradeFeeSchema
 
 CENTRALIZED = True
-EXAMPLE_PAIR = "BTC_200K_2026_YES-USDT"
+EXAMPLE_PAIR = "BTC_200000_HIT_2026_YES-USDT"
 
 # Resting orders pay no fee. Takers pay at most 0.25% of notional in USDT (the platform fee
 # curve is lower away from 50c and with discounts); the ceiling is used for estimates.

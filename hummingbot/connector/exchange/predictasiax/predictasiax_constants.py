@@ -49,6 +49,14 @@ BALANCE_PATH_URL = "/v1/balance"
 POSITIONS_PATH_URL = "/v1/positions"
 FEES_ESTIMATE_PATH_URL = "/v1/fees/estimate"
 WS_TOKEN_PATH_URL = "/v1/ws/token"
+# Fills of the account's orders, newest first; ?order_id= narrows to one order. role maker|taker,
+# price per share in the order's outcome, fee_usdt the fee charged.
+FILLS_PATH_URL = "/v1/fills"
+FILLS_PAGE_LIMIT = 200
+# Fills of an order placed on the WebSocket are read from FILLS_PATH_URL; the trade store can
+# trail the order reply by a moment.
+FILLS_ATTEMPTS = 4
+FILLS_RETRY_DELAY = 0.5
 
 MARKETS_PAGE_LIMIT = 100
 ORDERS_PAGE_LIMIT = 200
@@ -100,6 +108,29 @@ WS_ACCOUNT_EVENTS = {
     "user_orders_update", "order_filled", "order_update", "balance_updated", "position_updated", "trade_result",
 }
 
+# Order entry on the signed-in WebSocket (docs.predictasiax.com/rate-limits#ws-orders), for API keys
+# of builder accounts at every tier that places real orders. Each request carries a req_id and gets
+# one reply with it (order_ack / cancel_ack). It does not use the REST orders:create budget: placing
+# and cancelling have per-second token buckets sized by the account's 30-day volume, reported on
+# sign-in in "authenticated".order_entry (orders_per_s, cancels_per_s, in_flight); the values below
+# are the lowest tier's, used until the reported ones are read.
+WS_PLACE_ORDER_LIMIT_ID = "WSPlaceOrder"
+WS_CANCEL_ORDER_LIMIT_ID = "WSCancelOrder"
+WS_ORDERS_PER_S = 10
+WS_CANCELS_PER_S = 20
+WS_ORDER_IN_FLIGHT = 64
+WS_ORDER_REPLY_TIMEOUT = 10.0
+WS_ORDER_ATTEMPTS = 3
+WS_ORDER_RETRY_DELAY = 0.5
+# The key cannot place orders on the socket: REST is used, and the socket is tried again later.
+WS_ORDER_ENTRY_OFF_CODES = {"ORDER_ENTRY_NOT_AVAILABLE", "TIER_NOT_ELIGIBLE", "SCOPE_MISSING"}
+WS_ORDER_ENTRY_RETRY_AFTER = 600.0
+WS_ORDER_CONNECT_RETRY_AFTER = 30.0
+# Refused before it was submitted, and not counted: sign in again, then resend.
+WS_ORDER_SIGN_IN_CODES = {"SESSION_EXPIRED", "AUTH_REQUIRED"}
+# Refused before it was submitted, and not counted: this request goes over REST instead.
+WS_ORDER_REST_CODES = {"RATE_LIMITED", "TOO_MANY_IN_FLIGHT"}
+
 # Rate limits: fixed 60-second windows per API key and scope (docs.predictasiax.com/rate-limits).
 ONE_MINUTE = 60
 SCOPE_MARKETS_READ = "markets:read"
@@ -129,6 +160,10 @@ RATE_LIMITS = [
               linked_limits=[LinkedLimitWeightPair(SCOPE_ORDERS_CREATE)]),
     RateLimit(limit_id=ORDER_CANCEL_LIMIT_ID, limit=60, time_interval=ONE_MINUTE,
               linked_limits=[LinkedLimitWeightPair(SCOPE_ORDERS_CANCEL)]),
+    RateLimit(limit_id=FILLS_PATH_URL, limit=300, time_interval=ONE_MINUTE,
+              linked_limits=[LinkedLimitWeightPair(SCOPE_ORDERS_READ)]),
+    RateLimit(limit_id=WS_PLACE_ORDER_LIMIT_ID, limit=WS_ORDERS_PER_S, time_interval=1),
+    RateLimit(limit_id=WS_CANCEL_ORDER_LIMIT_ID, limit=WS_CANCELS_PER_S, time_interval=1),
     RateLimit(limit_id=BALANCE_PATH_URL, limit=120, time_interval=ONE_MINUTE,
               linked_limits=[LinkedLimitWeightPair(SCOPE_PORTFOLIO_READ)]),
     RateLimit(limit_id=POSITIONS_PATH_URL, limit=120, time_interval=ONE_MINUTE,

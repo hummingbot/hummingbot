@@ -3,7 +3,7 @@ import json
 import re
 from decimal import Decimal
 from test.isolated_asyncio_wrapper_test_case import IsolatedAsyncioWrapperTestCase
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from aioresponses import aioresponses
 from bidict import bidict
@@ -23,6 +23,7 @@ YES_PAIR = "BTC_200K_2026_YES-USDT"
 NO_PAIR = "BTC_200K_2026_NO-USDT"
 ORDERS_URL = re.compile(r"^https://api\.predictasiax\.com/v1/orders(\?.*)?$")
 MARKETS_URL = re.compile(r"^https://api\.predictasiax\.com/v1/markets\?.*$")
+FILLS_URL = re.compile(r"^https://api\.predictasiax\.com/v1/fills\?.*$")
 EXCHANGE_ORDER_ID = "6f1c2a52-4c6e-4a43-9f2f-0d1a1e7b2c11"
 
 
@@ -42,6 +43,9 @@ class PredictasiaxExchangeTests(IsolatedAsyncioWrapperTestCase):
         )
         self.exchange.logger().setLevel(1)
         self.exchange.logger().addHandler(self)
+        # REST order entry; the WebSocket path has its own tests below.
+        self.ws_entry = self.exchange._order_entry
+        self.exchange._order_entry = None
         self.exchange._set_trading_pair_symbol_map(bidict({f"{MARKET}:YES": YES_PAIR, f"{MARKET}:NO": NO_PAIR}))
         for pair in (YES_PAIR, NO_PAIR):
             self.exchange._trading_rules[pair] = TradingRule(
@@ -469,6 +473,163 @@ class PredictasiaxExchangeTests(IsolatedAsyncioWrapperTestCase):
         with patch.object(self.exchange._orderbook_ds, "get_last_traded_prices",
                           return_value={YES_PAIR: 0.3}):
             self.assertEqual(0.3, await self.exchange._get_last_traded_price(YES_PAIR))
+
+    # ----- order entry on the WebSocket -----
+
+    def _ws(self, place=None, cancel=None):
+        entry = MagicMock()
+        entry.place = AsyncMock(return_value=place)
+        entry.cancel = AsyncMock(return_value=cancel)
+        entry.stop = AsyncMock()
+        self.exchange._order_entry = entry
+        return entry
+
+    def test_order_entry_only_when_trading(self):
+        self.assertIsNotNone(self.ws_entry)
+        self.assertIsNone(PredictasiaxExchange(predictasiax_api_key="sk_live_test",  # noqa: mock
+                                               trading_pairs=[], trading_required=False)._order_entry)
+
+    @patch.object(CONSTANTS, "FILLS_RETRY_DELAY", 0)
+    @aioresponses()
+    async def test_ws_placement_reads_fills_made_on_arrival(self, mock_api):
+        entry = self._ws(place={"type": "order_ack", "ok": True, "data": {
+            "order_id": EXCHANGE_ORDER_ID, "client_order_id": "PAXB1", "status": "PARTIAL",
+            "filled_size": "6", "resting_size": "4", "trade_ids": ["t1", "t2"], "reject_reason": None}})
+        t1 = {"trade_id": "t1", "order_id": EXCHANGE_ORDER_ID, "role": "taker", "price": "0.41", "size": "5",
+              "fee_usdt": "0.004", "executed_at_ms": 1796278001000}
+        mock_api.get(FILLS_URL, body=env({"fills": [t1], "next_cursor": None}))
+        mock_api.get(FILLS_URL, body=env({"fills": [
+            t1, {"trade_id": "t2", "role": "taker", "price": "0.42", "size": "1", "fee_usdt": "0.0002"},
+            {"trade_id": "t0", "role": "maker", "price": "0.42", "size": "2", "fee_usdt": "0"}], "next_cursor": None}))
+        order = self._track(exchange_order_id=None)
+        await self.exchange._place_order_and_process_update(order)
+        await asyncio.sleep(0.01)
+        sent = entry.place.call_args.args[0]
+        self.assertEqual({"market_id": MARKET, "side": "yes", "action": "buy", "size": "10",
+                          "client_order_id": "PAXB1", "order_type": "limit", "price": "0.42"}, sent)
+        self.assertFalse(any(m == "POST" for m, _ in mock_api.requests))
+        params = self._sent_json(mock_api, method="GET", url_part="/v1/fills")["params"]
+        self.assertEqual({"order_id": EXCHANGE_ORDER_ID, "limit": CONSTANTS.FILLS_PAGE_LIMIT}, params)
+        self.assertEqual(Decimal("6"), order.executed_amount_base)
+        self.assertEqual(OrderState.PARTIALLY_FILLED, order.current_state)
+        self.assertEqual(["t1", "t2"], sorted(order.order_fills))
+        fill = order.order_fills["t1"]
+        self.assertEqual((Decimal("0.41"), 1796278001.0), (fill.fill_price, fill.fill_timestamp))
+        self.assertEqual([("USDT", Decimal("0.004"))], [(f.token, f.amount) for f in fill.fee.flat_fees])
+
+    @patch.object(CONSTANTS, "FILLS_RETRY_DELAY", 0)
+    @aioresponses()
+    async def test_ws_placement_fills_matched_by_trade_id(self, mock_api):
+        # The fills list and the order_ack name a fill by the same trade id: a listing whose sizes
+        # already add up is not taken until every acked id is in it, and nothing else is taken.
+        self._ws(place={"ok": True, "data": {"order_id": EXCHANGE_ORDER_ID, "status": "FILLED", "filled_size": "6",
+                                             "trade_ids": ["t_7939ab21c73c4c539683ae1858f9e0e0_1",
+                                                           "t_7939ab21c73c4c539683ae1858f9e0e0_2"]}})
+        first = {"trade_id": "t_7939ab21c73c4c539683ae1858f9e0e0_1", "role": "taker", "price": "0.08", "size": "5",
+                 "fee_usdt": "0.0007"}
+        other = {"trade_id": "t_0000_1", "role": "taker", "price": "0.08", "size": "1", "fee_usdt": "0.0001"}
+        second = {"trade_id": "t_7939ab21c73c4c539683ae1858f9e0e0_2", "role": "taker", "price": "0.07", "size": "1",
+                  "fee_usdt": "0.00005"}
+        mock_api.get(FILLS_URL, body=env({"fills": [first, other], "next_cursor": None}))
+        mock_api.get(FILLS_URL, body=env({"fills": [second, other, first], "next_cursor": None}))
+        order = self._track(exchange_order_id=None)
+        await self.exchange._place_order_and_process_update(order)
+        await asyncio.sleep(0.01)
+        self.assertEqual(2, sum(len(calls) for (m, _), calls in mock_api.requests.items() if m == "GET"))
+        self.assertEqual(sorted([first["trade_id"], second["trade_id"]]), sorted(order.order_fills))
+        self.assertEqual(Decimal("6"), order.executed_amount_base)
+
+    @patch.object(CONSTANTS, "FILLS_RETRY_DELAY", 0)
+    @aioresponses()
+    async def test_ws_placement_without_trade_ids_matches_by_size(self, mock_api):
+        self._ws(place={"ok": True, "data": {"order_id": EXCHANGE_ORDER_ID, "status": "FILLED", "filled_size": "6"}})
+        t1 = {"trade_id": "a1", "role": "taker", "price": "0.41", "size": "6", "fee_usdt": "0.004"}
+        mock_api.get(FILLS_URL, body=env({"fills": [t1], "next_cursor": None}))
+        order = self._track(exchange_order_id=None)
+        await self.exchange._place_order_and_process_update(order)
+        await asyncio.sleep(0.01)
+        self.assertEqual(["a1"], sorted(order.order_fills))
+
+    @patch.object(CONSTANTS, "FILLS_RETRY_DELAY", 0)
+    @patch.object(CONSTANTS, "FILLS_ATTEMPTS", 2)
+    @aioresponses()
+    async def test_ws_placement_fills_not_listed_yet(self, mock_api):
+        self._ws(place={"ok": True, "data": {"order_id": EXCHANGE_ORDER_ID, "status": "FILLED",
+                                             "filled_size": "10", "trade_ids": ["t1"]}})
+        mock_api.get(FILLS_URL, status=503, body=json.dumps({"ok": False}))
+        mock_api.get(FILLS_URL, body=env({"fills": [], "next_cursor": None}))
+        order = self._track(exchange_order_id=None)
+        await self.exchange._place_order_and_process_update(order)
+        await asyncio.sleep(0.01)
+        # Filled, but not complete until the fills are known: the order status poll supplies them.
+        self.assertEqual({}, order.order_fills)
+        self.assertNotEqual(OrderState.FILLED, order.current_state)
+        self.assertTrue(self._is_logged("WARNING", f"Fills of order {EXCHANGE_ORDER_ID} not read"))
+        self.assertTrue(self._is_logged("WARNING", "not all listed yet (0 listed)"))
+
+    async def test_ws_placement_without_fills_or_rejected(self):
+        self._ws(place={"ok": True, "data": {"order_id": EXCHANGE_ORDER_ID, "status": "OPEN", "filled_size": "0"}})
+        order_id, _ = await self.exchange._place_order(
+            "PAXS1", NO_PAIR, Decimal("3"), TradeType.SELL, OrderType.LIMIT_MAKER, Decimal("0.6"))
+        self.assertEqual(EXCHANGE_ORDER_ID, order_id)
+        self._ws(place={"ok": False, "data": {"status": "REJECTED", "reject_reason": "insufficient_balance"},
+                        "error": {"code": "ORDER_REJECTED", "message": "insufficient_balance: free=0"}})
+        with self.assertRaisesRegex(IOError, "ORDER_REJECTED: insufficient_balance"):
+            await self.exchange._place_order(
+                "PAXB3", YES_PAIR, Decimal("3"), TradeType.BUY, OrderType.LIMIT, Decimal("0.5"))
+        self._ws(place={"ok": False, "error": {"code": "TIER_LIMIT_EXCEEDED", "message": "daily notional cap"}})
+        with self.assertRaisesRegex(IOError, "TIER_LIMIT_EXCEEDED"):
+            await self.exchange._place_order(
+                "PAXB4", YES_PAIR, Decimal("3"), TradeType.BUY, OrderType.LIMIT, Decimal("0.5"))
+
+    @aioresponses()
+    async def test_ws_duplicate_adopts_the_earlier_order(self, mock_api):
+        self._ws(place={"ok": True, "data": {"order_id": None, "status": "DUPLICATE", "filled_size": "0"}})
+        mock_api.get(ORDERS_URL, body=env({"orders": [
+            {"id": EXCHANGE_ORDER_ID, "side": "YES", "action": "BUY", "size": "3", "status": "OPEN"}],
+            "next_cursor": None}))
+        order_id, _ = await self.exchange._place_order(
+            "PAXB6", YES_PAIR, Decimal("3"), TradeType.BUY, OrderType.LIMIT, Decimal("0.5"))
+        self.assertEqual(EXCHANGE_ORDER_ID, order_id)
+
+    @aioresponses()
+    async def test_ws_unavailable_places_over_rest(self, mock_api):
+        entry = self._ws(place=None)
+        mock_api.post(ORDERS_URL, body=json.dumps({"ok": True, "data": {
+            "ok": True, "status": "OPEN", "order_id": EXCHANGE_ORDER_ID}}))
+        order_id, _ = await self.exchange._place_order(
+            "PAXB7", YES_PAIR, Decimal("3"), TradeType.BUY, OrderType.LIMIT, Decimal("0.5"))
+        self.assertEqual(EXCHANGE_ORDER_ID, order_id)
+        entry.place.assert_awaited_once()
+        self.assertEqual("PAXB7", self._sent_json(mock_api)["headers"]["Idempotency-Key"])
+
+    @aioresponses()
+    async def test_ws_cancel_results(self, mock_api):
+        order = self._track()
+        entry = self._ws(cancel={"ok": True, "data": {"order_id": EXCHANGE_ORDER_ID, "cancelled": True}})
+        self.assertTrue(await self.exchange._place_cancel("PAXB1", order))
+        entry.cancel.assert_awaited_once_with(EXCHANGE_ORDER_ID)
+        self._ws(cancel={"ok": True, "data": {"cancelled": False, "status": "CANCELLED"}})
+        self.assertTrue(await self.exchange._place_cancel("PAXB1", order))
+        self._ws(cancel={"ok": True, "data": {"cancelled": False, "status": "FILLED"}})
+        self.assertFalse(await self.exchange._place_cancel("PAXB1", order))
+        self._ws(cancel={"ok": False, "data": {"cancelled": False, "status": "not_found"}})
+        with self.assertRaisesRegex(IOError, "ORDER_NOT_FOUND"):
+            await self.exchange._place_cancel("PAXB1", order)
+        self._ws(cancel={"ok": False, "error": {"code": "VALIDATION_FAILED", "message": "order_id"}})
+        with self.assertRaisesRegex(IOError, "VALIDATION_FAILED"):
+            await self.exchange._place_cancel("PAXB1", order)
+        self._ws(cancel=None)
+        url = web_utils.private_rest_url(CONSTANTS.ORDER_PATH_URL.format(EXCHANGE_ORDER_ID))
+        mock_api.delete(url, body=env({"ok": True, "cancelled": True}))
+        self.assertTrue(await self.exchange._place_cancel("PAXB1", order))
+
+    async def test_stop_network_closes_the_order_socket(self):
+        entry = self._ws()
+        await self.exchange.stop_network()
+        entry.stop.assert_awaited_once()
+        self.exchange._order_entry = None
+        await self.exchange.stop_network()
 
     def test_fee_type(self):
         trade = self.exchange._trade_update(self._track(client_id="PAXB9"), EXCHANGE_ORDER_ID, "t", Decimal("1"),
