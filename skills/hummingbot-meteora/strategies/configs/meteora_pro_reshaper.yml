@@ -1,0 +1,17 @@
+# A DLMM Pro shape of ranges, re-centred in three transactions. See ../meteora-pro-reshaper.md
+id: meteora_pro_reshaper
+controller_name: meteora_pro_reshaper
+controller_type: generic
+connector_name: solana-mainnet-beta
+trading_pair: SOL-USDC
+pool_address: AdmoAEv4VKu2nUwYt8Ps59SoPnF53yFxQgZD6sFwMZF5
+base_amount: '0.05'
+quote_amount: '3'
+slices: 6                      # ranges in the shape (a reshape briefly holds twice as many)
+slice_width_pct: '0.4'         # each range's width
+shape: curve                   # spot, curve or bid_ask
+reshape_slices: 2              # re-centre once the price is this many slices from the centre
+slippage_pct: '1'
+refresh_interval: 15
+stop: false                    # set true (hbot config stop true) to unwind and stop
+dry_run: true

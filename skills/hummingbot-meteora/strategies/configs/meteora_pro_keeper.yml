@@ -1,0 +1,16 @@
+# A delegate bot that harvests fees to the owner and withdraws to the owner on an exit rule.
+# Run it with the delegate's wallet. See ../meteora-pro-keeper.md
+id: meteora_pro_keeper
+controller_name: meteora_pro_keeper
+controller_type: generic
+connector_name: solana-mainnet-beta
+trading_pair: SOL-USDC
+pool_address: AdmoAEv4VKu2nUwYt8Ps59SoPnF53yFxQgZD6sFwMZF5
+position_address: <POSITION_NFT_MINT>    # the owner's position
+owner_address: <OWNER_WALLET>            # who holds its NFT and approved this bot
+claim_min_quote: '1'                     # claim once the fees are worth this much quote
+exit_below_price: null                   # withdraw everything to the owner below this price
+exit_above_price: null
+exit_out_of_range_pct: '3'               # or once the price is this far outside the ranges
+refresh_interval: 30
+dry_run: true

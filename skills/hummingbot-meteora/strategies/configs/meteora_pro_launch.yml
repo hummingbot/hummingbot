@@ -1,0 +1,20 @@
+# Provide liquidity while a DLMM Pro pool's fee is high. See ../meteora-pro-launch.md
+# The pool here is the main SOL-USDC pool, whose fee is low: replace it with a launch pool.
+id: meteora_pro_launch
+controller_name: meteora_pro_launch
+controller_type: generic
+connector_name: solana-mainnet-beta
+trading_pair: SOL-USDC
+pool_address: AdmoAEv4VKu2nUwYt8Ps59SoPnF53yFxQgZD6sFwMZF5
+base_amount: '0.02'
+quote_amount: '1'
+width_pct: '5'
+enter_fee_pct: '2'             # enter once the fee is at least this
+exit_fee_pct: '0.5'            # leave once it is below this
+max_hold: 3600
+out_of_range_pct: '2'
+reenter: false
+slippage_pct: '2'
+refresh_interval: 15
+stop: false                    # set true (hbot config stop true) to unwind and stop
+dry_run: true

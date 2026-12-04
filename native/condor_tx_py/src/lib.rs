@@ -25,6 +25,7 @@ mod ore;
 mod pump;
 mod stake_pool;
 mod venue_meteora_dlmm;
+mod venue_meteora_dlmm_pro;
 
 create_exception!(
     condor_tx_py,
@@ -445,6 +446,7 @@ fn condor_tx_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     raydium::register(m)?;
     pump::register(m)?;
     venue_meteora_dlmm::register(m)?;
+    venue_meteora_dlmm_pro::register(m)?;
     meteora_amm::register(m)?;
     orca::register(m)?;
     launchpad::register(m)?;

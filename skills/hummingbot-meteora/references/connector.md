@@ -119,5 +119,6 @@ The DLMM adapter is a port of `@meteora-ag/dlmm` 1.7.5 into Rust (`condor_tx_py`
 Meteora's skill documents 1.9.14. The instructions used here (`swap2`,
 `RebalanceLiquidity`, `RemoveLiquidityByRange2`, `ClaimFee2`) are current, but anything
 added after 1.7.5 is absent: limit orders, `rebalancePosition`, extended positions.
+DLMM Pro is a separate connector, `meteora_pro_clmm`: see `references/dlmm-pro.md`.
 When a user quotes Meteora's docs for a method, check `coverage.yaml` before assuming
 the connector has it.

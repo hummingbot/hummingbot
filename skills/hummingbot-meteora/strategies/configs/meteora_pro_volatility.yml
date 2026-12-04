@@ -1,0 +1,20 @@
+# A DLMM Pro core range plus a tight range while the volatility surcharge is high.
+# See ../meteora-pro-volatility.md
+id: meteora_pro_volatility
+controller_name: meteora_pro_volatility
+controller_type: generic
+connector_name: solana-mainnet-beta
+trading_pair: SOL-USDC
+pool_address: AdmoAEv4VKu2nUwYt8Ps59SoPnF53yFxQgZD6sFwMZF5
+base_amount: '0.05'
+quote_amount: '3'
+core_width_pct: '2'
+core_share_pct: '60'
+burst_width_pct: '0.2'
+enter_ratio: '0.3'             # burst on at 30% of the accumulator's maximum
+exit_ratio: '0.1'
+out_of_range_pct: '0.5'
+slippage_pct: '1'
+refresh_interval: 15
+stop: false                    # set true (hbot config stop true) to unwind and stop
+dry_run: true

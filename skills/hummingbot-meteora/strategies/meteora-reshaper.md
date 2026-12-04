@@ -19,7 +19,9 @@ Hummingbot's Meteora connector, not HawkFi's code, and it is not affiliated with
 
 1. **Hybrid shape.** Each deposit goes in half as Spot (even across the range, which
    earns fees near the price) and half as Bid-Ask (weighted to the edges, which buys
-   more the further the price falls and sells more the further it rises).
+   more the further the price falls and sells more the further it rises). The result
+   is close to DLMM Pro's Wave distribution; `references/distributions.md` explains
+   the distributions and how they are mixed.
 2. **Reshape, range fixed.** While the price is inside the range, the range stays where
    it is. Once the active bin is `reshape_bins` from where the shape was last centred,
    the controller takes the liquidity out and puts it back in the same range, centred

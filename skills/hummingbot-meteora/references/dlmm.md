@@ -28,16 +28,13 @@ Choose the pool whose bin step lets the range you want fit in 70 bins. If the us
 bin-step-20 or wider pool can. The same pair usually has several pools, so check before
 choosing by volume alone.
 
-## Shapes (`strategy_type`)
+## Distributions
 
-| Value | Name | Liquidity sits | Use when |
-|---|---|---|---|
-| 0 | Spot | Evenly across the range | Default. Range-bound markets, stable pairs |
-| 1 | Curve | Concentrated at the centre | Calm markets, pegged pairs; highest fee share while price stays put |
-| 2 | BidAsk | Weighted to the edges | Volatile markets; one-sided, it works as a scaled buy or sell |
-
-In a controller config: `strategy_type: 0`. In an executor config:
-`extra_params: {"strategyType": 0}`.
+A deposit is spread across the range by a distribution: Spot (`0`, even, the default),
+Curve (`1`, concentrated in the middle) or Bid-Ask (`2`, weighted to the edges). A
+fourth, Wave, exists only on DLMM Pro. `references/distributions.md` covers what each
+is for, one-sided use, how to set one in each interface, how to mix two in one position
+and how to change the distribution of an open position.
 
 ## What a position earns and risks
 
@@ -55,8 +52,9 @@ rebalances you expect per day.
 
 ## Not available through the connector
 
-- **Limit orders.** Native DLMM limit orders exist upstream. The nearest thing here is
-  a one-sided range: quote only below the price to buy, base only above it to sell. It
+- **Limit orders.** Native DLMM limit orders exist upstream but not in `meteora_clmm`.
+  DLMM Pro's limit orders are supported through `meteora_pro_clmm`
+  (`references/dlmm-pro.md`). On classic DLMM the nearest thing is a one-sided range: quote only below the price to buy, base only above it to sell. It
   converts back if the price returns before the position is closed.
 - **Ranges over 70 bins at open.** Use a wider bin step, or open several adjacent
   positions.

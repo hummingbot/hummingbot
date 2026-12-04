@@ -1,0 +1,17 @@
+[package]
+name = "meteora_dlmm_pro"
+description = "Meteora DLMM Pro for Condor Agents: state, quotes and math from Meteora's dlmm-pro-commons (MIT, see NOTICE), instruction builds here, no I/O"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+condor_tx_core.workspace = true
+anchor-lang.workspace = true
+meteora_dlmm.workspace = true
+# Pinned: the program is in beta and its layouts can change between releases.
+dlmm-pro-commons = { git = "https://github.com/MeteoraAg/dlmm-pro-sdk", rev = "908b1d8c46c26b86b0b42ad3ce2a6db787a238a8" }
+
+[lints]
+workspace = true

@@ -246,6 +246,7 @@ class ExecuteClmmSwap(_PoolSwap):
     route: ClassVar[str] = "/trading/clmm/execute-swap"
     connectors: ClassVar[Mapping[str, str]] = {
         "meteora": "meteora_clmm",
+        "meteora_pro": "meteora_pro_clmm",
         "raydium": "raydium_clmm",
         "orca": "orca_clmm",
     }
@@ -393,6 +394,7 @@ class Liquidity(Intent):
 
 CLMM_CONNECTORS: Mapping[str, str] = {
     "meteora": "meteora_clmm",
+    "meteora_pro": "meteora_pro_clmm",
     "raydium": "raydium_clmm",
     "orca": "orca_clmm",
 }
@@ -662,6 +664,320 @@ def _position_on_damm(intent: Any) -> None:
         raise IntentError(
             "a Meteora DAMM v2 position is an account: name its positionAddress"
         )
+
+
+@dataclass(frozen=True)
+class OrderLevel:
+    """One level of a limit order: ``amount`` of the order's token resting at
+    ``price`` (quote per base), or at ``tick`` of the pool's grid in its place."""
+
+    amount: Decimal
+    price: Optional[Decimal] = None
+    tick: Optional[int] = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class LimitOrder(Intent):
+    """A resting order inside a pool (Meteora DLMM Pro): ``action`` (open,
+    cancel) is what its adapter builds. The module's own: Gateway has no
+    limit-order route."""
+
+    connector: str
+
+    action: ClassVar[str]
+    connectors: ClassVar[Mapping[str, str]] = {"meteora_pro": "meteora_pro_clmm"}
+
+    @property
+    def adapter(self) -> str:
+        return _adapter_of(self)
+
+    @property
+    def kind(self) -> str:  # type: ignore[override]
+        return f"limit_order_{self.action}"
+
+
+@dataclass(frozen=True, kw_only=True)
+class OpenLimitOrder(LimitOrder):
+    """A limit order in ``poolAddress``: SELL rests the base token above the
+    pool's price, BUY rests the quote token at or below it, on 1 to 25
+    ``levels``. Each level's ``amount`` is of the token it rests."""
+
+    poolAddress: str
+    side: Side
+    levels: tuple[OrderLevel, ...]
+
+    action: ClassVar[str] = "open"
+    route: ClassVar[str] = "/trading/clmm/open-limit-order"
+
+    def _validate(self) -> None:
+        self.adapter  # noqa: B018 - refuses a connector the route does not take
+        object.__setattr__(self, "poolAddress", _address(self.poolAddress, "poolAddress"))
+        if self.side not in ("BUY", "SELL"):
+            raise IntentError(f"side is BUY or SELL, not {self.side!r}")
+        if not self.levels:
+            raise IntentError("a limit order names at least one level")
+        checked = []
+        for level in self.levels:
+            if (level.price is None) == (level.tick is None):
+                raise IntentError("a limit order level names its price or its tick, one of them")
+            if level.tick is not None and (isinstance(level.tick, bool) or not isinstance(level.tick, int)):
+                raise IntentError(f"a level's tick is an integer, not {level.tick!r}")
+            checked.append(
+                OrderLevel(
+                    amount=_amount(level.amount, "a level's amount"),
+                    price=None if level.price is None else _amount(level.price, "a level's price"),
+                    tick=level.tick,
+                )
+            )
+        object.__setattr__(self, "levels", tuple(checked))
+
+
+@dataclass(frozen=True, kw_only=True)
+class CancelLimitOrder(LimitOrder):
+    """``orderAddress`` (the order's NFT mint) cancelled on every tick, paid
+    out and closed."""
+
+    orderAddress: str
+
+    action: ClassVar[str] = "cancel"
+    route: ClassVar[str] = "/trading/clmm/cancel-limit-order"
+
+    def _validate(self) -> None:
+        self.adapter  # noqa: B018 - refuses a connector the route does not take
+        object.__setattr__(self, "orderAddress", _address(self.orderAddress, "orderAddress"))
+
+
+@dataclass(frozen=True)
+class ProRange:
+    """One range of a Meteora DLMM Pro position, ``[lowerTick, upperTick)``,
+    and the most of each token (token units) to put in it."""
+
+    lowerTick: int
+    upperTick: int
+    baseTokenAmount: Decimal = Decimal(0)
+    quoteTokenAmount: Decimal = Decimal(0)
+
+
+@dataclass(frozen=True)
+class ProSlotDeposit:
+    """A deposit into slot ``slot`` of a Meteora DLMM Pro position."""
+
+    slot: int
+    baseTokenAmount: Decimal = Decimal(0)
+    quoteTokenAmount: Decimal = Decimal(0)
+
+
+def _checked_ranges(ranges: Any) -> tuple[ProRange, ...]:
+    if not ranges:
+        raise IntentError("name at least one range")
+    out = []
+    for r in ranges:
+        for tick in (r.lowerTick, r.upperTick):
+            if isinstance(tick, bool) or not isinstance(tick, int):
+                raise IntentError(f"a range's ticks are integers, not {tick!r}")
+        out.append(ProRange(
+            lowerTick=r.lowerTick, upperTick=r.upperTick,
+            baseTokenAmount=_non_negative(r.baseTokenAmount, "a range's baseTokenAmount"),
+            quoteTokenAmount=_non_negative(r.quoteTokenAmount, "a range's quoteTokenAmount"),
+        ))
+    return tuple(out)
+
+
+def _non_negative(value: Any, what: str) -> Decimal:
+    amount = Decimal(str(value))
+    if amount < 0 or not amount.is_finite():
+        raise IntentError(f"{what} is a finite amount of zero or more, not {value!r}")
+    return amount
+
+
+def _slots(slots: Any) -> tuple[int, ...]:
+    if not slots:
+        raise IntentError("name at least one slot")
+    for slot in slots:
+        if isinstance(slot, bool) or not isinstance(slot, int) or not 0 <= slot < 64:
+            raise IntentError(f"a slot is an index from 0 to 63, not {slot!r}")
+    if len(set(slots)) != len(slots):
+        raise IntentError("name each slot once")
+    return tuple(slots)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ProPosition(Intent):
+    """A Meteora DLMM Pro position action beyond Gateway's LP routes: ranges
+    opened, added, deposited into, withdrawn from or removed, and a delegate
+    granted. The module's own. ``walletAddress`` signs: the position's owner,
+    or a delegate the owner approved."""
+
+    connector: str
+    #: The position's owner, when a delegate signs: found on chain if not given.
+    ownerAddress: Optional[str] = None
+
+    action: ClassVar[str]
+    connectors: ClassVar[Mapping[str, str]] = {"meteora_pro": "meteora_pro_clmm"}
+
+    @property
+    def adapter(self) -> str:
+        return _adapter_of(self)
+
+    @property
+    def kind(self) -> str:  # type: ignore[override]
+        return f"pro_{self.action}"
+
+
+@dataclass(frozen=True, kw_only=True)
+class OpenProPosition(ProPosition):
+    """A position of 1 to 45 ``ranges`` in ``poolAddress``, each funded."""
+
+    poolAddress: str
+    ranges: tuple[ProRange, ...]
+    slippagePct: Decimal
+
+    action: ClassVar[str] = "open"
+    route: ClassVar[str] = "/trading/clmm/pro/open"
+
+    def _validate(self) -> None:
+        self.adapter  # noqa: B018 - refuses a connector the route does not take
+        object.__setattr__(self, "poolAddress", _address(self.poolAddress, "poolAddress"))
+        object.__setattr__(self, "ranges", _checked_ranges(self.ranges))
+        object.__setattr__(self, "slippagePct", _amount(self.slippagePct, "slippagePct"))
+
+
+@dataclass(frozen=True, kw_only=True)
+class AddProRanges(ProPosition):
+    """``ranges`` appended to ``positionAddress`` and funded."""
+
+    positionAddress: str
+    ranges: tuple[ProRange, ...]
+    slippagePct: Decimal
+
+    action: ClassVar[str] = "add_ranges"
+    route: ClassVar[str] = "/trading/clmm/pro/add-ranges"
+
+    def _validate(self) -> None:
+        self.adapter  # noqa: B018
+        object.__setattr__(self, "positionAddress", _address(self.positionAddress, "positionAddress"))
+        object.__setattr__(self, "ranges", _checked_ranges(self.ranges))
+        object.__setattr__(self, "slippagePct", _amount(self.slippagePct, "slippagePct"))
+
+
+@dataclass(frozen=True, kw_only=True)
+class DepositProSlots(ProPosition):
+    """Deposits into existing slots of ``positionAddress``."""
+
+    positionAddress: str
+    deposits: tuple[ProSlotDeposit, ...]
+    slippagePct: Decimal
+
+    action: ClassVar[str] = "deposit"
+    route: ClassVar[str] = "/trading/clmm/pro/deposit"
+
+    def _validate(self) -> None:
+        self.adapter  # noqa: B018
+        object.__setattr__(self, "positionAddress", _address(self.positionAddress, "positionAddress"))
+        _slots([d.slot for d in self.deposits])
+        object.__setattr__(self, "deposits", tuple(
+            ProSlotDeposit(
+                slot=d.slot,
+                baseTokenAmount=_non_negative(d.baseTokenAmount, "a deposit's baseTokenAmount"),
+                quoteTokenAmount=_non_negative(d.quoteTokenAmount, "a deposit's quoteTokenAmount"),
+            )
+            for d in self.deposits
+        ))
+        object.__setattr__(self, "slippagePct", _amount(self.slippagePct, "slippagePct"))
+
+
+@dataclass(frozen=True, kw_only=True)
+class WithdrawProSlots(ProPosition):
+    """``percentage`` of the liquidity of ``slots`` of ``positionAddress`` withdrawn."""
+
+    positionAddress: str
+    slots: tuple[int, ...]
+    percentage: Decimal
+
+    action: ClassVar[str] = "withdraw"
+    route: ClassVar[str] = "/trading/clmm/pro/withdraw"
+
+    def _validate(self) -> None:
+        self.adapter  # noqa: B018
+        object.__setattr__(self, "positionAddress", _address(self.positionAddress, "positionAddress"))
+        object.__setattr__(self, "slots", _slots(self.slots))
+        pct = _amount(self.percentage, "percentage")
+        if pct > 100:
+            raise IntentError(f"percentage is at most 100, not {pct}")
+        object.__setattr__(self, "percentage", pct)
+
+
+@dataclass(frozen=True, kw_only=True)
+class RemoveProRanges(ProPosition):
+    """``slots`` of ``positionAddress`` emptied (fees claimed) and deleted."""
+
+    positionAddress: str
+    slots: tuple[int, ...]
+
+    action: ClassVar[str] = "remove_ranges"
+    route: ClassVar[str] = "/trading/clmm/pro/remove-ranges"
+
+    def _validate(self) -> None:
+        self.adapter  # noqa: B018
+        object.__setattr__(self, "positionAddress", _address(self.positionAddress, "positionAddress"))
+        object.__setattr__(self, "slots", _slots(self.slots))
+
+
+@dataclass(frozen=True, kw_only=True)
+class CollectProFees(ProPosition):
+    """The fees of ``positionAddress`` claimed: to the owner, whoever signs."""
+
+    positionAddress: str
+
+    action: ClassVar[str] = "collect"
+    route: ClassVar[str] = "/trading/clmm/pro/collect"
+
+    def _validate(self) -> None:
+        self.adapter  # noqa: B018
+        object.__setattr__(self, "positionAddress", _address(self.positionAddress, "positionAddress"))
+
+
+#: The position delegate permissions, by name: what a delegate may sign.
+PRO_POSITION_PERMISSIONS: Mapping[str, int] = {
+    "add": 1, "remove": 2, "claim_fee": 4, "claim_reward": 8, "update_ranges": 16,
+}
+#: The limit-order delegate permission.
+PRO_ORDER_PERMISSIONS: Mapping[str, int] = {"cancel": 1}
+
+
+@dataclass(frozen=True, kw_only=True)
+class SetProDelegate(ProPosition):
+    """``delegate`` approved on the NFT account of ``address`` (a position, or
+    a limit order with ``isOrder``) with ``permissions``; no delegate revokes.
+    The owner signs."""
+
+    address: str
+    isOrder: bool = False
+    delegate: Optional[str] = None
+    permissions: tuple[str, ...] = ()
+
+    action: ClassVar[str] = "set_delegate"
+    route: ClassVar[str] = "/trading/clmm/pro/set-delegate"
+
+    def _validate(self) -> None:
+        self.adapter  # noqa: B018
+        object.__setattr__(self, "address", _address(self.address, "address"))
+        if self.delegate is not None:
+            object.__setattr__(self, "delegate", _address(self.delegate, "delegate"))
+            if self.delegate == self.walletAddress:
+                raise IntentError("the delegate is another key than the owner's")
+        elif self.permissions:
+            raise IntentError("permissions are granted to a delegate: name one, or give none to revoke")
+        known = PRO_ORDER_PERMISSIONS if self.isOrder else PRO_POSITION_PERMISSIONS
+        unknown = [p for p in self.permissions if p not in known]
+        if unknown:
+            raise IntentError(f"unknown permission {unknown}: choose from {sorted(known)}")
+        object.__setattr__(self, "permissions", tuple(self.permissions))
+
+    @property
+    def mask(self) -> int:
+        known = PRO_ORDER_PERMISSIONS if self.isOrder else PRO_POSITION_PERMISSIONS
+        return sum(known[p] for p in set(self.permissions))
 
 
 #: Each LP route's intent, by its adapter's family and action.

@@ -51,13 +51,27 @@ from hummingbot.connector.gateway.solana.connectors import (
 )
 from hummingbot.connector.gateway.solana.intents import (
     CHAIN_NETWORK,
+    AddProRanges,
+    CancelLimitOrder,
+    CollectProFees,
+    DepositProSlots,
     ExecuteAmmSwap,
     ExecuteClmmSwap,
     ExecuteRouterSwap,
     Intent,
     IntentError,
+    LimitOrder,
     Liquidity,
+    OpenLimitOrder,
+    OpenProPosition,
+    OrderLevel,
+    ProPosition,
+    ProRange,
+    ProSlotDeposit,
+    RemoveProRanges,
+    SetProDelegate,
     Swap,
+    WithdrawProSlots,
     lp_on,
 )
 from hummingbot.connector.gateway.solana.prepare import (
@@ -1073,6 +1087,288 @@ class SolanaTxClient:
 
     # ── sending ─────────────────────────────────────────────────────────────
 
+    # ── DLMM Pro positions: ranges, slots and delegates ─────────────────────
+
+    def _pro(self, cls: type, network: str, chain: Optional[str], wallet_address: str, dex: str, **fields: Any) -> Any:
+        self._check_network(network, chain)
+        self._order_readers(dex)
+        return cls(
+            chainNetwork=CHAIN_NETWORK, walletAddress=wallet_address, fee_payer=wallet_address,
+            connector=dex, **fields,
+        )
+
+    @staticmethod
+    def _ranges(ranges: Sequence[Dict[str, Any]]) -> tuple:
+        return tuple(
+            ProRange(
+                lowerTick=r["lowerTick"], upperTick=r["upperTick"],
+                baseTokenAmount=Decimal(str(r.get("baseTokenAmount", 0))),
+                quoteTokenAmount=Decimal(str(r.get("quoteTokenAmount", 0))),
+            )
+            for r in ranges
+        )
+
+    async def clmm_pro_open_position(
+        self, network: str, wallet_address: str, pool_address: str, ranges: Sequence[Dict[str, Any]],
+        slippage_pct: float = 1.0, dex: str = "meteora_pro", chain: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """A Meteora DLMM Pro position of 1 to 45 ``ranges`` (``{"lowerTick",
+        "upperTick", "baseTokenAmount", "quoteTokenAmount"}``; ticks on the
+        pool's spacing, amounts the most each range takes, in token units),
+        opened and funded in one transaction. A shape (Spot, Curve, Bid-Ask,
+        Wave) is a set of ranges with chosen amounts."""
+        try:
+            intent = self._pro(OpenProPosition, network, chain, wallet_address, dex, poolAddress=pool_address,
+                               ranges=self._ranges(ranges), slippagePct=Decimal(str(slippage_pct)))
+            return await self._execute_pro(intent, pool_address)
+        except Exception as e:
+            raise _as_gateway_error(e) from None
+
+    async def clmm_pro_add_ranges(
+        self, network: str, wallet_address: str, position_address: str, ranges: Sequence[Dict[str, Any]],
+        slippage_pct: float = 1.0, dex: str = "meteora_pro", chain: Optional[str] = None, owner_address: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """``ranges`` appended to a position and funded, in one transaction:
+        the new ranges take the next slot indexes."""
+        try:
+            intent = self._pro(AddProRanges, network, chain, wallet_address, dex, positionAddress=position_address, ownerAddress=owner_address,
+                               ranges=self._ranges(ranges), slippagePct=Decimal(str(slippage_pct)))
+            return await self._execute_pro(intent)
+        except Exception as e:
+            raise _as_gateway_error(e) from None
+
+    async def clmm_pro_deposit(
+        self, network: str, wallet_address: str, position_address: str, deposits: Sequence[Dict[str, Any]],
+        slippage_pct: float = 1.0, dex: str = "meteora_pro", chain: Optional[str] = None, owner_address: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Deposits into existing slots: ``{"slot", "baseTokenAmount",
+        "quoteTokenAmount"}`` each, the most the slot takes."""
+        try:
+            intent = self._pro(
+                DepositProSlots, network, chain, wallet_address, dex, positionAddress=position_address, ownerAddress=owner_address,
+                deposits=tuple(
+                    ProSlotDeposit(
+                        slot=d["slot"],
+                        baseTokenAmount=Decimal(str(d.get("baseTokenAmount", 0))),
+                        quoteTokenAmount=Decimal(str(d.get("quoteTokenAmount", 0))),
+                    )
+                    for d in deposits
+                ),
+                slippagePct=Decimal(str(slippage_pct)),
+            )
+            return await self._execute_pro(intent)
+        except Exception as e:
+            raise _as_gateway_error(e) from None
+
+    async def clmm_pro_withdraw(
+        self, network: str, wallet_address: str, position_address: str, slots: Sequence[int],
+        percentage: float = 100.0, dex: str = "meteora_pro", chain: Optional[str] = None, owner_address: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """``percentage`` of the liquidity of ``slots`` withdrawn; the slots stay."""
+        try:
+            intent = self._pro(WithdrawProSlots, network, chain, wallet_address, dex, positionAddress=position_address, ownerAddress=owner_address,
+                               slots=tuple(slots), percentage=Decimal(str(percentage)))
+            return await self._execute_pro(intent)
+        except Exception as e:
+            raise _as_gateway_error(e) from None
+
+    async def clmm_pro_remove_ranges(
+        self, network: str, wallet_address: str, position_address: str, slots: Sequence[int],
+        dex: str = "meteora_pro", chain: Optional[str] = None, owner_address: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """``slots`` emptied, the position's fees claimed, and the slots
+        deleted (their rent to the owner), in one transaction. Later slots
+        move down: read the position again for its new indexes."""
+        try:
+            intent = self._pro(RemoveProRanges, network, chain, wallet_address, dex, positionAddress=position_address, ownerAddress=owner_address,
+                               slots=tuple(slots))
+            return await self._execute_pro(intent)
+        except Exception as e:
+            raise _as_gateway_error(e) from None
+
+    async def clmm_pro_collect(
+        self, network: str, wallet_address: str, position_address: str,
+        dex: str = "meteora_pro", chain: Optional[str] = None, owner_address: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """The position's fees claimed (paid to the owner, whoever signs)."""
+        try:
+            intent = self._pro(CollectProFees, network, chain, wallet_address, dex, positionAddress=position_address,
+                               ownerAddress=owner_address)
+            return await self._execute_pro(intent)
+        except Exception as e:
+            raise _as_gateway_error(e) from None
+
+    async def clmm_pro_set_delegate(
+        self, network: str, wallet_address: str, address: str, delegate: Optional[str],
+        permissions: Sequence[str] = (), is_order: bool = False, dex: str = "meteora_pro",
+        chain: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """``delegate`` approved on a position (or with ``is_order``, a limit
+        order) with ``permissions``: for a position any of add, remove,
+        claim_fee, claim_reward, update_ranges; for an order, cancel. A
+        delegate signs those actions with its own key; what it withdraws or
+        claims is paid to the owner, and only the owner closes. No delegate
+        revokes. A delegate passes ``owner_address`` to the other ``clmm_pro_*``
+        methods (found on chain when left out)."""
+        try:
+            intent = self._pro(SetProDelegate, network, chain, wallet_address, dex, address=address,
+                               isOrder=is_order, delegate=delegate, permissions=tuple(permissions))
+            quote = await REGISTRY.adapter(intent.adapter).quote(intent, self._ctx)
+            answer, _ = await self._execute(intent, quote)
+            return answer
+        except Exception as e:
+            raise _as_gateway_error(e) from None
+
+    async def _execute_pro(self, intent: ProPosition, pool_address: Optional[str] = None) -> Dict[str, Any]:
+        """``intent`` quoted, built, signed, sent and followed. What moved is
+        read at the pool's reserves, so it is right whoever signs:
+        ``baseTokenDeposited`` and ``quoteTokenDeposited`` are what went into
+        the position, in token units, negative for what came out (withdrawals
+        and claimed fees, paid to the owner)."""
+        from hummingbot.connector.gateway.solana.connectors.meteora_pro_clmm import meteora_pro_clmm_adapter as pro
+
+        readers = POOLS[intent.adapter]
+        if pool_address is None:
+            position = await readers.position_info(self._rpc, intent.positionAddress)
+            pool_address = position["poolAddress"]
+        pool = await readers.pool_info(self._rpc, pool_address)
+        base, quote_token = pool["baseTokenAddress"], pool["quoteTokenAddress"]
+        quote = await REGISTRY.adapter(intent.adapter).quote(intent, self._ctx)
+        answer, landed = await self._execute(intent, quote)
+        if landed is None:
+            return answer
+        mints = await accounts.mints(self._rpc, [base, quote_token])
+
+        def deposited(mint: str) -> float:
+            return float(Decimal(landed.held_by(mint, pro.POOL_AUTHORITY)).scaleb(-mints[mint].decimals))
+
+        data: Dict[str, Any] = {
+            "fee": landed.fee,
+            "poolAddress": pool_address,
+            "positionAddress": landed.created.get("position") or getattr(intent, "positionAddress", None),
+            "baseTokenDeposited": deposited(base),
+            "quoteTokenDeposited": deposited(quote_token),
+        }
+        return {**answer, "data": data}
+
+    # ── limit orders (Meteora DLMM Pro) ─────────────────────────────────────
+
+    def _order_readers(self, dex: str) -> Any:
+        readers = POOLS[self._pool_connector(dex, "clmm")]
+        if not hasattr(readers, "order_info"):
+            raise _error(f"{dex} has no limit orders: Meteora DLMM Pro (meteora_pro) has", "INVALID_PARAMS")
+        return readers
+
+    async def clmm_open_limit_order(
+        self,
+        network: str,
+        wallet_address: str,
+        pool_address: str,
+        side: TradeType,
+        levels: Sequence[Dict[str, Any]],
+        dex: str = "meteora_pro",
+        chain: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """A limit order resting inside ``pool_address``: SELL rests the base
+        token above the pool's price, BUY the quote token at or below it.
+        ``levels`` are ``{"amount", "price"}`` (quote per base) or ``{"amount",
+        "tick"}``, 1 to 25 of them, each amount in the token the order rests.
+        The answer's ``orderAddress`` (the order's NFT mint) names it after."""
+        try:
+            self._check_network(network, chain)
+            self._order_readers(dex)
+            intent = OpenLimitOrder(
+                chainNetwork=CHAIN_NETWORK, walletAddress=wallet_address, fee_payer=wallet_address,
+                connector=dex, poolAddress=pool_address, side=side.name,
+                levels=tuple(
+                    OrderLevel(
+                        amount=Decimal(str(level["amount"])),
+                        price=None if level.get("price") is None else Decimal(str(level["price"])),
+                        tick=level.get("tick"),
+                    )
+                    for level in levels
+                ),
+            )
+            return await self._execute_order(intent, pool_address)
+        except Exception as e:
+            raise _as_gateway_error(e) from None
+
+    async def clmm_cancel_limit_order(
+        self,
+        network: str,
+        wallet_address: str,
+        order_address: str,
+        dex: str = "meteora_pro",
+        chain: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """``order_address`` cancelled on every tick and closed: what is
+        unfilled, what filled and the maker's fee share reach the wallet."""
+        try:
+            self._check_network(network, chain)
+            order = await self._order_readers(dex).order_info(self._rpc, order_address)
+            intent = CancelLimitOrder(
+                chainNetwork=CHAIN_NETWORK, walletAddress=wallet_address, fee_payer=wallet_address,
+                connector=dex, orderAddress=order_address,
+            )
+            return await self._execute_order(intent, order["poolAddress"])
+        except Exception as e:
+            raise _as_gateway_error(e) from None
+
+    async def clmm_limit_order_info(
+        self, network: str, order_address: str, dex: str = "meteora_pro", chain: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """One limit order: the ticks it rests on and what was placed there."""
+        try:
+            self._check_network(network, chain)
+            return await self._order_readers(dex).order_info(self._rpc, order_address)
+        except Exception as e:
+            raise _as_gateway_error(e) from None
+
+    async def clmm_limit_orders_owned(
+        self, network: str, wallet_address: str, dex: str = "meteora_pro", chain: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """Every limit order ``wallet_address`` holds."""
+        try:
+            self._check_network(network, chain)
+            return await self._order_readers(dex).orders_owned(self._rpc, wallet_address)
+        except Exception as e:
+            raise _as_gateway_error(e) from None
+
+    async def _execute_order(self, intent: LimitOrder, pool_address: str) -> Dict[str, Any]:
+        """``intent`` quoted, built, signed, sent and followed. The answer's
+        balance changes are the wallet's, in token units: negative for what an
+        open rests, positive for what a cancel pays. SOL includes the rent
+        the order's accounts take and return and the network fee.
+        ``baseTokenDeposited`` and ``quoteTokenDeposited`` are read at the
+        pool's reserves instead: what the order rested (positive) or paid out
+        (negative), with no rent or fee in them, whoever signs."""
+        from hummingbot.connector.gateway.solana.connectors.meteora_pro_clmm import meteora_pro_clmm_adapter as pro
+
+        pool = await POOLS[intent.adapter].pool_info(self._rpc, pool_address)
+        base, quote_token = pool["baseTokenAddress"], pool["quoteTokenAddress"]
+        quote = await REGISTRY.adapter(intent.adapter).quote(intent, self._ctx)
+        answer, landed = await self._execute(intent, quote)
+        if landed is None:
+            return answer
+        mints = await accounts.mints(self._rpc, [base, quote_token])
+        data: Dict[str, Any] = {
+            "fee": landed.fee,
+            "poolAddress": pool_address,
+            "orderAddress": landed.created.get("order") or getattr(intent, "orderAddress", None),
+            "baseTokenBalanceChange": float(Decimal(landed.traded(base)).scaleb(-mints[base].decimals)),
+            "quoteTokenBalanceChange": float(Decimal(landed.traded(quote_token)).scaleb(-mints[quote_token].decimals)),
+            "baseTokenDeposited": float(Decimal(landed.held_by(base, pro.POOL_AUTHORITY)).scaleb(-mints[base].decimals)),
+            "quoteTokenDeposited": float(
+                Decimal(landed.held_by(quote_token, pro.POOL_AUTHORITY)).scaleb(-mints[quote_token].decimals)
+            ),
+        }
+        if intent.action == "open":
+            data["levels"] = [
+                {"tick": tick, "price": float(price)}
+                for (tick, _), price in zip(quote.details["legs"], quote.details["prices"])
+            ]
+        return {**answer, "data": data}
+
     async def _prepare_fitting(self, intent: Intent, quote: Quote) -> Any:
         """``quote`` prepared; one whose transaction is too large is quoted
         again by its adapter (a router within its next tighter route budget, a
@@ -1183,6 +1479,20 @@ class _Landed:
                     int(row["uiTokenAmount"]["amount"])
                     for row in rows or []
                     if row["mint"] == mint and (row.get("owner") == self._owner) == mine
+                )
+        return total
+
+    def held_by(self, mint: str, owner: str) -> int:
+        """What the token accounts of ``mint`` that ``owner`` holds moved by,
+        in raw units: a pool's reserves, when ``owner`` is its authority."""
+        total = 0
+        for landed in self._transactions:
+            meta = landed["meta"]
+            for sign, rows in ((1, meta.get("postTokenBalances")), (-1, meta.get("preTokenBalances"))):
+                total += sign * sum(
+                    int(row["uiTokenAmount"]["amount"])
+                    for row in rows or []
+                    if row["mint"] == mint and row.get("owner") == owner
                 )
         return total
 

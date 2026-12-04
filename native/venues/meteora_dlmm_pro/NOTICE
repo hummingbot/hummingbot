@@ -1,0 +1,3 @@
+This crate depends on dlmm-pro-commons from https://github.com/MeteoraAg/dlmm-pro-sdk
+(commit 908b1d8c46c26b86b0b42ad3ce2a6db787a238a8), MIT License, Copyright (c) 2026 Meteora.
+The on-chain DLMM Pro program is not covered by that licence.

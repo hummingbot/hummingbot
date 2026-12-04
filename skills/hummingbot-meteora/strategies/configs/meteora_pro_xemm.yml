@@ -1,0 +1,23 @@
+# DLMM Pro limit-order quotes hedged on another venue. See ../meteora-pro-xemm.md
+id: meteora_pro_xemm
+controller_name: meteora_pro_xemm
+controller_type: generic
+connector_name: solana-mainnet-beta
+trading_pair: SOL-USDC
+pool_address: AdmoAEv4VKu2nUwYt8Ps59SoPnF53yFxQgZD6sFwMZF5
+base_amount: '0.03'
+quote_amount: '3'
+hedge_connector: kucoin_paper_trade   # a paper-trade venue first
+hedge_trading_pair: SOL-USDT
+levels: 3
+spread_pct: '0.15'             # quotes this far either side of the hedge venue's mid
+level_step_pct: '0.05'
+base_per_level: '0.01'
+quote_per_level: '1'
+requote_pct: '0.1'
+max_order_age: 600
+min_hedge_base: '0.001'
+slippage_pct: '1'
+refresh_interval: 15
+stop: false                    # set true (hbot config stop true) to unwind and stop
+dry_run: true

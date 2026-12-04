@@ -3,7 +3,7 @@
     SOLANA_RPC_URL=... python pool.py <POOL_ADDRESS>
     SOLANA_RPC_URL=... python pool.py <POOL_ADDRESS> --lower 68 --upper 72
 
-Works for DLMM and DAMM v2 pools: the program that owns the account decides.
+Works for DLMM, DLMM Pro and DAMM v2 pools: the program that owns the account decides.
 With --lower and --upper (DLMM), reports how many bins the range spans and
 whether the connector can open it.
 """
@@ -21,7 +21,7 @@ async def read(address: str, lower: Decimal | None, upper: Decimal | None) -> di
     from hummingbot.connector.gateway.solana.connectors import POOLS
     from hummingbot.connector.gateway.solana.connectors.meteora_clmm import meteora_clmm_adapter as dlmm
 
-    meteora = {POOLS[name].PROGRAM: name for name in ("meteora_clmm", "meteora_amm")}
+    meteora = {POOLS[name].PROGRAM: name for name in ("meteora_clmm", "meteora_pro_clmm", "meteora_amm")}
     rpc = _common.rpc()
     try:
         _, found = await accounts.read(rpc, [address])
@@ -30,11 +30,17 @@ async def read(address: str, lower: Decimal | None, upper: Decimal | None) -> di
             raise SystemExit(f"{address} does not exist on Solana mainnet-beta")
         if account.owner not in meteora:
             raise SystemExit(
-                f"{address} is owned by {account.owner}: not a Meteora DLMM or DAMM v2 pool, "
+                f"{address} is owned by {account.owner}: not a Meteora DLMM, DLMM Pro or DAMM v2 pool, "
                 "so no Hummingbot Meteora connector trades it"
             )
         connector = meteora[account.owner]
         info = {"connector": connector, **await POOLS[connector].pool_info(rpc, address)}
+        if connector == "meteora_pro_clmm":
+            if lower is not None or upper is not None:
+                raise SystemExit("--lower and --upper apply to DLMM pools; a DLMM Pro range is in ticks (0.01% each)")
+            info["tickSpacing"] = info["binStep"]
+            info["note"] = "DLMM Pro: binStep is the tick spacing and activeBinId the current tick"
+            return info
         if connector != "meteora_clmm":
             if lower is not None or upper is not None:
                 raise SystemExit("--lower and --upper apply to DLMM pools; a DAMM v2 position spans the whole pool")

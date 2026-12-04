@@ -1,4 +1,5 @@
-"""List a wallet's Meteora positions from the chain: DLMM and DAMM v2.
+"""List a wallet's Meteora positions from the chain: DLMM, DLMM Pro (positions and
+limit orders) and DAMM v2.
 
     SOLANA_RPC_URL=... python positions.py <WALLET_ADDRESS>
 
@@ -15,6 +16,7 @@ import _common
 async def read(wallet: str) -> dict:
     from hummingbot.connector.gateway.solana.connectors.meteora_amm import meteora_amm_adapter as damm
     from hummingbot.connector.gateway.solana.connectors.meteora_clmm import meteora_clmm_pools as dlmm
+    from hummingbot.connector.gateway.solana.connectors.meteora_pro_clmm import meteora_pro_clmm_pools as pro
 
     rpc = _common.rpc()
     try:
@@ -25,7 +27,16 @@ async def read(wallet: str) -> dict:
             {"address": position.address, "poolAddress": position.pool.address, **damm.position_view(position)}
             for position in await damm.positions_of(rpc, wallet)
         ]
-        return {"wallet": wallet, "meteora_clmm": dlmm_rows, "meteora_amm": damm_rows}
+        pro_rows = await pro.positions_owned(rpc, wallet)
+        for row in pro_rows:
+            row["inRange"] = any(r["lowerTick"] <= row["activeTick"] < r["upperTick"] for r in row["ranges"])
+        return {
+            "wallet": wallet,
+            "meteora_clmm": dlmm_rows,
+            "meteora_pro_clmm": pro_rows,
+            "meteora_pro_limit_orders": await pro.orders_owned(rpc, wallet),
+            "meteora_amm": damm_rows,
+        }
     finally:
         await rpc.close()
 

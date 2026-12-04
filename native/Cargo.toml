@@ -8,7 +8,7 @@
 # pinned and used. `cargo tree -d` must show no second solana-program or
 # anchor-lang.
 [workspace]
-members = ["condor_tx_core", "condor_tx_py", "venues/raydium", "venues/pump", "venues/meteora_dlmm", "venues/meteora_amm", "venues/orca", "venues/ore"]
+members = ["condor_tx_core", "condor_tx_py", "venues/raydium", "venues/pump", "venues/meteora_dlmm", "venues/meteora_dlmm_pro", "venues/meteora_amm", "venues/orca", "venues/ore"]
 resolver = "2"
 
 [workspace.package]
@@ -35,6 +35,8 @@ borsh = "1"
 solana-address-lookup-table-interface = { version = "3", features = ["bincode"] }
 # Meteora DLMM (venues/meteora_dlmm).
 meteora_dlmm = { path = "venues/meteora_dlmm" }
+# Meteora DLMM Pro (venues/meteora_dlmm_pro), on Meteora's dlmm-pro-commons (MIT, NOTICE).
+meteora_dlmm_pro = { path = "venues/meteora_dlmm_pro" }
 bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
 num-bigint = "0.4"
 num-traits = "0.2"

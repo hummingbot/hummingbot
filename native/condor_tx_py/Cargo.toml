@@ -22,6 +22,7 @@ condor_venue_orca.workspace = true
 condor_venue_ore.workspace = true
 pyo3.workspace = true
 meteora_dlmm.workspace = true
+meteora_dlmm_pro.workspace = true
 anchor-lang.workspace = true
 
 [lints]

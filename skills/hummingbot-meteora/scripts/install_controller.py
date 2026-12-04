@@ -3,6 +3,10 @@
     python install_controller.py --list
     python install_controller.py meteora_reshaper
     python install_controller.py meteora_damm_trending --replace
+    python install_controller.py meteora_pro_ladder
+
+The DLMM Pro samples (``meteora_pro_*``) share ``meteora_pro_base.py``, which is
+installed beside any of them.
 
 Hummingbot loads a controller from ``controllers/<controller_type>/<controller_name>.py``,
 so a sample controller has to be copied there before a config can name it. The samples
@@ -20,8 +24,24 @@ SAMPLES = Path(__file__).resolve().parents[1] / "references" / "controllers"
 DESTINATION = _common.REPO_ROOT / "controllers" / "generic"
 
 
+#: Shared code the DLMM Pro samples import: installed with them, not a controller.
+PRO_BASE = "meteora_pro_base"
+
+
 def samples() -> list[str]:
-    return sorted(path.stem for path in SAMPLES.glob("*.py"))
+    return sorted(path.stem for path in SAMPLES.glob("*.py") if path.stem != PRO_BASE)
+
+
+def install(source: Path, dest: Path, replace: bool) -> None:
+    target = dest / source.name
+    if target.exists():
+        if target.read_bytes() == source.read_bytes():
+            print(f"{target} is already current")
+            return
+        if not replace:
+            raise SystemExit(f"{target} exists and differs from the skill's copy: pass --replace to overwrite it")
+    shutil.copyfile(source, target)
+    print(f"Installed {target}")
 
 
 def main() -> None:
@@ -45,20 +65,14 @@ def main() -> None:
             print(f"{name:<28}{state}")
         return
 
-    source = SAMPLES / f"{args.name}.py"
-    if not source.exists():
+    if args.name not in samples():
         raise SystemExit(f"No sample controller {args.name!r}: the samples are {', '.join(samples())}")
     if not args.dest.is_dir():
         raise SystemExit(f"{args.dest} is not a folder")
-    target = args.dest / source.name
-    if target.exists():
-        if target.read_bytes() == source.read_bytes():
-            print(f"{target} is already current")
-            return
-        if not args.replace:
-            raise SystemExit(f"{target} exists and differs from the skill's copy: pass --replace to overwrite it")
-    shutil.copyfile(source, target)
-    print(f"Installed {target}\nUse it with controller_type: generic and controller_name: {args.name}")
+    if args.name.startswith("meteora_pro_"):
+        install(SAMPLES / f"{PRO_BASE}.py", args.dest, args.replace)
+    install(SAMPLES / f"{args.name}.py", args.dest, args.replace)
+    print(f"Use it with controller_type: generic and controller_name: {args.name}")
 
 
 if __name__ == "__main__":

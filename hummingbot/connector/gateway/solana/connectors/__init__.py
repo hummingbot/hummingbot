@@ -18,6 +18,7 @@ from hummingbot.connector.gateway.solana.connectors.dflow.dflow_router import DF
 from hummingbot.connector.gateway.solana.connectors.jupiter.jupiter_router import Jupiter
 from hummingbot.connector.gateway.solana.connectors.meteora_amm import meteora_amm_pools
 from hummingbot.connector.gateway.solana.connectors.meteora_clmm import meteora_clmm_pools
+from hummingbot.connector.gateway.solana.connectors.meteora_pro_clmm import meteora_pro_clmm_pools
 from hummingbot.connector.gateway.solana.connectors.orca_clmm import orca_clmm_pools
 from hummingbot.connector.gateway.solana.connectors.pool_base import PoolError, PositionNotFound
 from hummingbot.connector.gateway.solana.connectors.raydium_amm import raydium_amm_pools
@@ -33,7 +34,14 @@ ROUTERS: dict[str, Router] = {adapter.name: REGISTRY.register(adapter) for adapt
 #: registers its adapter.
 POOLS: dict[str, ModuleType] = {
     readers.NAME: readers
-    for readers in (meteora_clmm_pools, meteora_amm_pools, orca_clmm_pools, raydium_clmm_pools, raydium_amm_pools)
+    for readers in (
+        meteora_clmm_pools,
+        meteora_pro_clmm_pools,
+        meteora_amm_pools,
+        orca_clmm_pools,
+        raydium_clmm_pools,
+        raydium_amm_pools,
+    )
 }
 
 

@@ -1,0 +1,21 @@
+# Limit-order ladders inside a DLMM Pro pool. See ../meteora-pro-ladder.md
+# dry_run is true: it logs what it would do and sends nothing.
+id: meteora_pro_ladder
+controller_name: meteora_pro_ladder
+controller_type: generic
+connector_name: solana-mainnet-beta
+trading_pair: SOL-USDC
+pool_address: AdmoAEv4VKu2nUwYt8Ps59SoPnF53yFxQgZD6sFwMZF5   # SOL-USDC DLMM Pro, tick spacing 4
+base_amount: '0.05'            # what the ask ladder may rest
+quote_amount: '5'              # what the bid ladder may rest
+levels: 5                      # ticks a side (at most 25)
+base_per_level: '0.01'
+quote_per_level: '1'
+first_level_pct: '0.1'         # first level this far from the price
+level_step_pct: '0.1'          # levels this far apart
+recenter_pct: '0.3'            # cancel and re-place once the price moved this far
+max_order_age: 900             # or once the ladders are this old (returns filled proceeds)
+slippage_pct: '1'
+refresh_interval: 15
+stop: false                    # set true (hbot config stop true) to unwind and stop
+dry_run: true

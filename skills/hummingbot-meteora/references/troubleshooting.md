@@ -33,7 +33,7 @@ These come from the connector's own checks. Nothing was signed and nothing was p
 | Transaction too large | Bin arrays to create, transfer-hook accounts or rewards | The adapter retries with smaller transactions on its own. If it still fails, narrow the range |
 | Blockhash expired, confirmation timeout | Congestion or a slow RPC | Check whether the signature landed, then retry; use a paid RPC |
 | Error code `RATE_LIMITED` on a DAMM v2 action | GeckoTerminal's pool search throttled the pair lookup | Wait a minute and retry |
-| HTTP 429 or slow position reads | Public RPC | Set `solana_rpc_url` in the client config to a paid endpoint |
+| HTTP 429 or slow position reads | Public RPC | Set `solana_rpc_url` under `gateway:` in `conf/conf_client.yml` to a paid endpoint (`hbot config` refuses this key), and `SOLANA_RPC_URL` for the scripts |
 | Executor stuck in `OPENING` | The open failed and is being retried | Read the log for the refusal above; stop the executor, fix the config |
 
 **Known gap, slippage on Meteora.** The LP executor widens its slippage only when a
@@ -54,6 +54,25 @@ repeats. A DLMM close carries no slippage value and is not affected.
   6002 `ExceededSlippage`; confirm each against the program's IDL first).
 - **Your own controller:** set `slippage_pct` on `LPExecutorConfig`.
 
+## DLMM Pro (`meteora_pro_clmm`) and its sample controllers
+
+| Message contains | Cause | Fix |
+|---|---|---|
+| `the installed condor_tx_py predates the DLMM Pro connector` | The Python was updated but the Rust module was not rebuilt | `make install` (or `uv sync --reinstall-package condor-tx-py`) |
+| `the amounts fund no liquidity in this range at the pool's price` | One token offered to a range that holds the price, or the wrong token beside it | A range around the price needs both tokens; above it base only, below it quote only. The Pro samples place one-sided ranges themselves |
+| `InvalidParameters` (6037) on a limit order | Ticks out of order or repeated | The connector sorts them; on a raw call send each tick once, ascending |
+| A limit order refused for its side | The price moved past a level between the read and the send | Asks rest above the pool's tick, bids at or below it; the samples drop such levels and quote again next pass |
+| `... neither holds <mint> nor is its approved delegate` | Wrong wallet, or the delegate was revoked | `scripts/positions.py <OWNER>` shows `delegatePermission` |
+| `is not the owner of position ... and its delegate permissions (...) do not allow ...` | The action needs a permission the owner did not grant | `scripts/pro_owner.py delegate` with the missing permission, from the owner's install |
+| `removing every range of position ... would leave it empty` | `clmm_pro_remove_ranges` on all slots | Close the position instead (owner only) |
+| `No configuration class found` / validation against `MeteoraProConfigBase` | A Pro controller imports the base classes by name | Import the module (`from controllers.generic import meteora_pro_base as pro`); Hummingbot takes the first config class in the module by name |
+| `unknown config key 'stop'` from `hbot config` | The config file has no `stop:` line | Add `stop: false` to the file, or copy the sample config again |
+| `'PaperTradeExchange' object has no attribute '_order_tracker'` | Hummingbot's order executor on a paper venue (xemm's hedge) | The paper order still fills; the executor stays RUNNING. Live connectors have `_order_tracker`, but that path was not run |
+| `exists as v2-script and controller` from `hbot start` | The first start wrote a `conf/scripts/` wrapper of the same name | `hbot start <name>.yml --controller` |
+| `a bot is already running` | One bot per install | `hbot stop` (no name), then start |
+| `hbot` fails importing pandas or NumPy | `hbot` ran with a Python outside the repo's venv | `source .venv/bin/activate` first |
+| `meteora_pro_* pass failed` repeating in the log | A pass raised; the controller retries each `refresh_interval` | Read the first error. Set `stop: true` to unwind |
+
 ## After any failure
 
 1. `scripts/positions.py <WALLET>`: is there a position you did not expect, or one
@@ -63,6 +82,6 @@ repeats. A DLMM close carries no slippage value and is not affected.
 
 ## Not a connector problem
 
-Questions about Meteora's own tools (`pnpm studio ...`, TypeScript SDK errors, DLMM Pro
-error 60xx, config validation) belong to Meteora's skill and its
+Questions about Meteora's own tools (`pnpm studio ...`, TypeScript SDK errors, config
+validation) belong to Meteora's skill and its
 `references/troubleshooting.md`.

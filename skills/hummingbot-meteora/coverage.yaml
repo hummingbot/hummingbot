@@ -4,8 +4,8 @@
 
 skill:
   name: hummingbot-meteora
-  version: 0.3.1
-  updated: 2026-11-30
+  version: 0.5.0
+  updated: 2026-12-04
 
 connector:
   repository: hummingbot/hummingbot
@@ -14,6 +14,7 @@ connector:
   modules:
     meteora_clmm: hummingbot/connector/gateway/solana/connectors/meteora_clmm
     meteora_amm: hummingbot/connector/gateway/solana/connectors/meteora_amm
+    meteora_pro_clmm: hummingbot/connector/gateway/solana/connectors/meteora_pro_clmm   # branch feat/meteora-dlmm-pro, not yet committed
   network: solana-mainnet-beta
 
 upstream:
@@ -33,6 +34,7 @@ protocols:
     connector: meteora_clmm
     program: LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo
     actions: [swap, open, add, remove, collect, close]
+    distributions: {spot: 0, curve: 1, bid_ask: 2}   # checked against @meteora-ag/dlmm 1.9.14 on 2026-11-30
     sdk_ported: "@meteora-ag/dlmm 1.7.5"
     sdk_upstream_pinned: "@meteora-ag/dlmm 1.9.14"
     gaps:
@@ -51,10 +53,29 @@ protocols:
       - lock, vest and split position
       - farming reward claims
   dlmm_pro:
-    status: planned
+    status: supported
+    connector: meteora_pro_clmm
     program: dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n
+    actions: [swap, open, add, remove, collect, close, add_ranges, deposit_slots, withdraw_slots, remove_ranges,
+              open_limit_order, cancel_limit_order, set_delegate]
     sdk_upstream_pinned: "@meteora-ag/dlmm-pro-sdk 0.1.4"
-    note: Beta upstream. Tick-based, multi-range NFT positions and native limit orders.
+    note: >-
+      Beta upstream. Tick-based, multi-range NFT positions and native limit orders. Adds a fourth distribution,
+      Wave (dlmm-pro-sdk 0.1.4); the connector builds shapes from ranges instead. On 2026-12-04 the program
+      accepted transactions from a freshly made wallet on a mainnet fork: the waitlist appears to gate Meteora's
+      app, not the program. An observation on that date, not a guarantee.
+    tested: >-
+      2026-12-04 on a surfpool mainnet fork with throwaway wallets, not yet on mainnet. In a fresh install of the
+      branch, through the sample controllers and scripts: swap, multi-range open, add ranges, slot withdrawal,
+      range removal, delegate grant, delegate withdrawal and claim, revoke, close, limit-order place, fill and
+      cancel. Slot deposit (clmm_pro_deposit) ran only in the development checkout's fork script.
+    gaps:
+      - add_liquidity_imbalance and add_liquidity_by_weight
+      - locks (permanent and vesting) and reward claims
+      - launch-pool and pool creation
+      - transfer-hook mints (refused)
+      - exact-out swaps
+      - limit-order fills are inferred from the price until a cancel reports them
   dbc:
     status: planned
     program: dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN
@@ -82,6 +103,35 @@ controllers:
     origin: new; calls the Solana client directly
     tested: scan and entry plan run live in dry run; no transaction sent
 
+  meteora_pro_ladder: &pro_tested
+    protocol: dlmm_pro
+    origin: new; shares meteora_pro_base.py; calls the Solana client directly
+    tested: >-
+      2026-12-04, fresh install on a surfpool mainnet fork with a throwaway wallet, through hbot start,
+      the price moved with swaps: every trigger in its guide's Tested section ran; no mainnet transaction
+  meteora_pro_wings: *pro_tested
+  meteora_pro_reshaper: *pro_tested
+  meteora_pro_xemm:
+    protocol: dlmm_pro
+    origin: new; shares meteora_pro_base.py; hedges with an OrderExecutor
+    tested: >-
+      2026-12-04, fork as above, hedging on kucoin_paper_trade: quotes, fill, hedge sent and filled on paper,
+      true-up, stop. Hummingbot's OrderExecutor raises on PaperTradeExchange (no _order_tracker), so the paper
+      hedge executor never completes. Not run against a live exchange account
+  meteora_pro_launch:
+    protocol: dlmm_pro
+    origin: new; shares meteora_pro_base.py
+    tested: 2026-12-04, fork as above, on the main SOL-USDC pool with a low entry fee threshold; not run on a launch pool
+  meteora_pro_keeper: *pro_tested
+  meteora_pro_volatility: *pro_tested
+
 strategies:
   - {file: strategies/meteora-reshaper.md, controller: meteora_reshaper, config: meteora_reshaper.yml}
   - {file: strategies/meteora-damm-trending.md, controller: meteora_damm_trending, config: meteora_damm_trending.yml}
+  - {file: strategies/meteora-pro-ladder.md, controller: meteora_pro_ladder, config: meteora_pro_ladder.yml}
+  - {file: strategies/meteora-pro-wings.md, controller: meteora_pro_wings, config: meteora_pro_wings.yml}
+  - {file: strategies/meteora-pro-reshaper.md, controller: meteora_pro_reshaper, config: meteora_pro_reshaper.yml}
+  - {file: strategies/meteora-pro-xemm.md, controller: meteora_pro_xemm, config: meteora_pro_xemm.yml}
+  - {file: strategies/meteora-pro-launch.md, controller: meteora_pro_launch, config: meteora_pro_launch.yml}
+  - {file: strategies/meteora-pro-keeper.md, controller: meteora_pro_keeper, config: meteora_pro_keeper.yml}
+  - {file: strategies/meteora-pro-volatility.md, controller: meteora_pro_volatility, config: meteora_pro_volatility.yml}

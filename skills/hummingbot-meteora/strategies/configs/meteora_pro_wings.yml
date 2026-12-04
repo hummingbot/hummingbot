@@ -1,0 +1,19 @@
+# A DLMM Pro range for fees with limit-order wings outside it. See ../meteora-pro-wings.md
+id: meteora_pro_wings
+controller_name: meteora_pro_wings
+controller_type: generic
+connector_name: solana-mainnet-beta
+trading_pair: SOL-USDC
+pool_address: AdmoAEv4VKu2nUwYt8Ps59SoPnF53yFxQgZD6sFwMZF5
+base_amount: '0.05'
+quote_amount: '3'
+core_width_pct: '1'            # the core spans the price ±1%
+core_share_pct: '70'           # of what is held; the rest rests in the wings
+wing_levels: 3
+wing_gap_pct: '0.2'            # first wing level this far beyond the core's edge
+wing_step_pct: '0.3'
+out_of_range_pct: '0.2'        # rebuild once the price is this far outside the core
+slippage_pct: '1'
+refresh_interval: 15
+stop: false                    # set true (hbot config stop true) to unwind and stop
+dry_run: true
