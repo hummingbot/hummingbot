@@ -1,6 +1,7 @@
 import asyncio
 import threading
 from decimal import Decimal, InvalidOperation
+from time import monotonic
 from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
 
 import pandas as pd
@@ -24,6 +25,8 @@ OPTIONS = [
 
 
 class BalanceCommand:
+    MAX_EXCHANGE_CANDIDATES_PER_TOKEN = 6
+
     def balance(self,  # type: HummingbotApplication
                 option: str = None,
                 args: List[str] = None
@@ -234,71 +237,82 @@ class BalanceCommand:
             pairs_by_base.setdefault(base.upper(), []).append(hb_pair)
             reverse_pairs_by_quote.setdefault(quote.upper(), []).append(hb_pair)
 
-        selected_pairs: List[str] = []
+        candidates_by_token: Dict[str, List[str]] = {}
         for token in unique_tokens:
             if token == quote_upper:
                 resolved[token] = Decimal("1")
                 listed_tokens.add(token)
                 continue
-            candidates = pairs_by_base.get(token, [])
-            if candidates:
+            direct_candidates = sorted(
+                pairs_by_base.get(token, []),
+                key=lambda p: (
+                    preferred_quotes.index(split_hb_trading_pair(p)[1].upper())
+                    if split_hb_trading_pair(p)[1].upper() in preferred_quotes
+                    else len(preferred_quotes)
+                ),
+            )
+            rev_candidates = [
+                p for p in reverse_pairs_by_quote.get(token, [])
+                if split_hb_trading_pair(p)[0].upper() in (quote_upper, norm_quote)
+            ]
+            ranked = list(dict.fromkeys(direct_candidates + rev_candidates))
+            if ranked:
                 listed_tokens.add(token)
-                best = min(
-                    candidates,
-                    key=lambda p: (
-                        preferred_quotes.index(split_hb_trading_pair(p)[1].upper())
-                        if split_hb_trading_pair(p)[1].upper() in preferred_quotes
-                        else len(preferred_quotes)
-                    ),
-                )
-                if best not in selected_pairs:
-                    selected_pairs.append(best)
-            else:
-                rev_candidates = [
-                    p for p in reverse_pairs_by_quote.get(token, [])
-                    if split_hb_trading_pair(p)[0].upper() in (quote_upper, norm_quote)
-                ]
-                if rev_candidates:
-                    listed_tokens.add(token)
-                    if rev_candidates[0] not in selected_pairs:
-                        selected_pairs.append(rev_candidates[0])
+                candidates_by_token[token] = ranked[: self.MAX_EXCHANGE_CANDIDATES_PER_TOKEN]
 
-        if not selected_pairs:
+        if not candidates_by_token:
             return resolved, listed_tokens
 
-        batch_timeout = max(0.5, timeout * 0.6)
-        retry_timeout = max(0.5, timeout - batch_timeout)
         raw_prices: Dict[str, object] = {}
-        try:
-            fetched = await asyncio.wait_for(
-                last_prices_fn(trading_pairs=selected_pairs), timeout=batch_timeout
-            )
-            raw_prices = dict(fetched or {})
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            self.logger().warning(
-                f"Batch price fetch failed on {exchange} ({exc!r}); retrying pairs concurrently"
-            )
+        deadline = monotonic() + max(0.5, float(timeout))
 
-            async def _fetch_single_pair(pair: str) -> Optional[Dict[str, object]]:
-                return await asyncio.wait_for(
-                    last_prices_fn(trading_pairs=[pair]), timeout=retry_timeout
+        async def _probe_wave(wave_pairs: List[str]) -> None:
+            rem = deadline - monotonic()
+            if rem <= 0.05:
+                return
+            batch_to = rem if len(wave_pairs) == 1 else max(0.05, rem * 0.6)
+            try:
+                fetched = await asyncio.wait_for(last_prices_fn(trading_pairs=wave_pairs), timeout=batch_to)
+                raw_prices.update(fetched or {})
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if len(wave_pairs) == 1:
+                    self.logger().debug(f"Failed to fetch price for {wave_pairs[0]} on {exchange}: {exc!r}")
+                    return
+                self.logger().warning(
+                    f"Batch price fetch failed on {exchange} ({exc!r}); retrying pairs concurrently"
                 )
+                retry_rem = deadline - monotonic()
+                if retry_rem <= 0.05:
+                    return
+                results = await asyncio.gather(
+                    *(asyncio.wait_for(last_prices_fn(trading_pairs=[p]), timeout=retry_rem) for p in wave_pairs),
+                    return_exceptions=True,
+                )
+                for pair, item in zip(wave_pairs, results):
+                    if isinstance(item, asyncio.CancelledError):
+                        raise item
+                    if isinstance(item, Exception):
+                        self.logger().debug(f"Failed to fetch price for {pair} on {exchange}: {item!r}")
+                    elif item:
+                        raw_prices.update(item)
 
-            results = await asyncio.gather(
-                *(_fetch_single_pair(p) for p in selected_pairs),
-                return_exceptions=True,
-            )
-            for pair, item in zip(selected_pairs, results):
-                if isinstance(item, asyncio.CancelledError):
-                    raise item
-                if isinstance(item, Exception):
-                    self.logger().debug(
-                        f"Failed to fetch price for {pair} on {exchange}: {item!r}"
-                    )
-                elif item:
-                    raw_prices.update(item)
+        for rank_idx in range(self.MAX_EXCHANGE_CANDIDATES_PER_TOKEN):
+            if monotonic() >= deadline - 0.05:
+                break
+            wave_pairs: List[str] = []
+            for cand_list in candidates_by_token.values():
+                if rank_idx >= len(cand_list):
+                    continue
+                if any(self._safe_positive_decimal(raw_prices.get(p)) is not None for p in cand_list[:rank_idx]):
+                    continue
+                cand_pair = cand_list[rank_idx]
+                if cand_pair not in wave_pairs:
+                    wave_pairs.append(cand_pair)
+            if not wave_pairs:
+                break
+            await _probe_wave(wave_pairs)
 
         exchange_prices: Dict[str, Decimal] = {}
         valid_raw_prices: Dict[str, Decimal] = {}
@@ -327,7 +341,10 @@ class BalanceCommand:
             if normalize_token_symbol(token) == norm_quote:
                 direct = exchange_prices.get(target_pair)
                 if direct is None:
-                    for pair, dec_px in valid_raw_prices.items():
+                    for pair in candidates_by_token.get(token, ()):
+                        dec_px = valid_raw_prices.get(pair)
+                        if dec_px is None:
+                            continue
                         p_b, p_q = split_hb_trading_pair(pair)
                         if p_b.upper() == token and normalize_token_symbol(p_q.upper()) == norm_quote:
                             direct = dec_px
@@ -337,7 +354,10 @@ class BalanceCommand:
             if direct is not None and direct > Decimal("0"):
                 resolved[token] = direct
                 continue
-            for pair, dec_px in valid_raw_prices.items():
+            for pair in candidates_by_token.get(token, ()):
+                dec_px = valid_raw_prices.get(pair)
+                if dec_px is None:
+                    continue
                 base, pair_quote = split_hb_trading_pair(pair)
                 if base.upper() != token:
                     continue
