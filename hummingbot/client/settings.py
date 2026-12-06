@@ -414,7 +414,7 @@ class AllConnectorSettings:
 
 def gateway_connector_trading_pairs(connector: str) -> List[str]:
     """
-    Returns trading pair used by specified gateway connnector.
+    Returns trading pair used by specified gateway connector.
     """
     ret_val = []
     for conn, t_pair in requried_connector_trading_pairs.items():
