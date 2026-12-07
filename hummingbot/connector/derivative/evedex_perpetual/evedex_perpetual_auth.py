@@ -18,28 +18,28 @@ EIP712_TYPES = {
         {"name": "chainId", "type": "uint256"},
         {"name": "salt", "type": "bytes32"},
     ],
-    "New limit order": [
+    "new_limit_order": [
         {"name": "id", "type": "string"},
         {"name": "instrument", "type": "string"},
         {"name": "side", "type": "string"},
-        {"name": "leverage", "type": "uint8"},
+        {"name": "leverage", "type": "uint32"},
         {"name": "quantity", "type": "uint96"},
         {"name": "limitPrice", "type": "uint80"},
         {"name": "chainId", "type": "uint256"},
     ],
-    "New market order": [
+    "new_market_order": [
         {"name": "id", "type": "string"},
         {"name": "instrument", "type": "string"},
         {"name": "side", "type": "string"},
         {"name": "timeInForce", "type": "string"},
-        {"name": "leverage", "type": "uint8"},
+        {"name": "leverage", "type": "uint32"},
         {"name": "cashQuantity", "type": "uint96"},
         {"name": "chainId", "type": "uint256"},
     ],
-    "Position close order": [
+    "position_close_order": [
         {"name": "id", "type": "string"},
         {"name": "instrument", "type": "string"},
-        {"name": "leverage", "type": "uint8"},
+        {"name": "leverage", "type": "uint32"},
         {"name": "quantity", "type": "uint96"},
         {"name": "chainId", "type": "uint256"},
     ],
@@ -194,9 +194,9 @@ class EvedexPerpetualAuth(AuthBase):
         typed_data = {
             "types": {
                 "EIP712Domain": EIP712_TYPES["EIP712Domain"],
-                "New limit order": EIP712_TYPES["New limit order"],
+                "new_limit_order": EIP712_TYPES["new_limit_order"],
             },
-            "primaryType": "New limit order",
+            "primaryType": "new_limit_order",
             "domain": self._get_domain_data(chain_id),
             "message": message,
         }
@@ -244,9 +244,9 @@ class EvedexPerpetualAuth(AuthBase):
         typed_data = {
             "types": {
                 "EIP712Domain": EIP712_TYPES["EIP712Domain"],
-                "New market order": EIP712_TYPES["New market order"],
+                "new_market_order": EIP712_TYPES["new_market_order"],
             },
-            "primaryType": "New market order",
+            "primaryType": "new_market_order",
             "domain": self._get_domain_data(chain_id),
             "message": message,
         }
@@ -288,9 +288,9 @@ class EvedexPerpetualAuth(AuthBase):
         typed_data = {
             "types": {
                 "EIP712Domain": EIP712_TYPES["EIP712Domain"],
-                "Position close order": EIP712_TYPES["Position close order"],
+                "position_close_order": EIP712_TYPES["position_close_order"],
             },
-            "primaryType": "Position close order",
+            "primaryType": "position_close_order",
             "domain": self._get_domain_data(chain_id),
             "message": message,
         }
