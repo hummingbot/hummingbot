@@ -24,7 +24,7 @@ The Hummingbot codebase is free and publicly available under the Apache 2.0 open
 
 ### Condor (AI harness)
 
-**[Condor](https://github.com/hummingbot/condor)** is the AI harness for building and running agentic strategies and bot instances. It connects LLM-powered decision-making to deterministic trade execution via the Hummingbot API, controlled through Telegram or its web dashboard. See **[condor.hummingbot.org](https://condor.hummingbot.org/)** to get started.
+**[Condor](https://github.com/hummingbot/condor)** is the AI harness for building and running agentic strategies and bot instances. It connects LLM-powered decision-making to deterministic trade execution via the Hummingbot API, controlled through Telegram or its web dashboard. See **[condor.hummingbot.org](https://condor.hummingbot.org/)** to get started. For live DeFi liquidity and stablecoin context in agent workflows, you can pair it with the free zero-key [DefiLlama TVL and Stablecoins MCP](https://mcpstamp.com/free-servers/defillama-tvl-stablecoins-mcp/) ([source](https://github.com/theluckystrike/defillama-tvl-stablecoins-mcp)).
 
 ### `hbot` CLI
 
