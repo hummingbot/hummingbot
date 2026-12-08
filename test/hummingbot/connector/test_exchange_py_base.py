@@ -1,0 +1,274 @@
+import asyncio
+import unittest
+from decimal import Decimal
+from typing import Any, Awaitable, Dict, List, Optional, Tuple
+from unittest.mock import MagicMock
+
+import aiohttp
+
+from hummingbot.connector.exchange_py_base import ExchangePyBase
+from hummingbot.core.data_type.common import OrderType, TradeType
+from hummingbot.core.data_type.in_flight_order import InFlightOrder, OrderState, TradeUpdate
+from hummingbot.core.data_type.trade_fee import AddedToCostTradeFee
+from hummingbot.core.web_assistant.web_assistants_factory import WebAssistantsFactory
+
+
+class _NotFoundError(Exception):
+    pass
+
+
+class _TimeSyncError(Exception):
+    pass
+
+
+class MockExchangePyBase(ExchangePyBase):
+    """
+    The smallest concrete ExchangePyBase: every abstract hook is a trivial stub, so base-class
+    error-classification logic (not a real connector's behavior) is what's under test.
+    """
+
+    place_cancel_exception: Optional[Exception] = None
+
+    @property
+    def name(self) -> str:
+        return "mock_exchange"
+
+    @property
+    def authenticator(self):
+        return None
+
+    @property
+    def rate_limits_rules(self) -> List:
+        return []
+
+    @property
+    def domain(self) -> str:
+        return "mock"
+
+    @property
+    def client_order_id_max_length(self) -> int:
+        return 32
+
+    @property
+    def client_order_id_prefix(self) -> str:
+        return ""
+
+    @property
+    def trading_rules_request_path(self) -> str:
+        return ""
+
+    @property
+    def trading_pairs_request_path(self) -> str:
+        return ""
+
+    @property
+    def check_network_request_path(self) -> str:
+        return ""
+
+    @property
+    def trading_pairs(self) -> List[str]:
+        return ["COINALPHA-HBOT"]
+
+    @property
+    def is_cancel_request_in_exchange_synchronous(self) -> bool:
+        return True
+
+    @property
+    def is_trading_required(self) -> bool:
+        return False
+
+    def supported_order_types(self) -> List[OrderType]:
+        return [OrderType.LIMIT]
+
+    def _is_request_exception_related_to_time_synchronizer(self, request_exception: Exception) -> bool:
+        return isinstance(request_exception, _TimeSyncError)
+
+    def _is_order_not_found_during_status_update_error(self, status_update_exception: Exception) -> bool:
+        return isinstance(status_update_exception, _NotFoundError)
+
+    def _is_order_not_found_during_cancelation_error(self, cancelation_exception: Exception) -> bool:
+        return isinstance(cancelation_exception, _NotFoundError)
+
+    async def _place_cancel(self, order_id: str, tracked_order: InFlightOrder):
+        if self.place_cancel_exception is not None:
+            raise self.place_cancel_exception
+        return True
+
+    async def _place_order(
+        self, order_id: str, trading_pair: str, amount: Decimal, trade_type: TradeType,
+        order_type: OrderType, price: Decimal, **kwargs,
+    ) -> Tuple[str, float]:
+        raise NotImplementedError
+
+    def _get_fee(
+        self, base_currency: str, quote_currency: str, order_type: OrderType, order_side: TradeType,
+        amount: Decimal, price: Decimal = Decimal("NaN"), is_maker: Optional[bool] = None,
+    ) -> AddedToCostTradeFee:
+        raise NotImplementedError
+
+    async def _update_trading_fees(self):
+        raise NotImplementedError
+
+    async def _user_stream_event_listener(self):
+        raise NotImplementedError
+
+    async def _format_trading_rules(self, exchange_info_dict: Dict[str, Any]) -> List:
+        raise NotImplementedError
+
+    async def _update_balances(self):
+        raise NotImplementedError
+
+    async def _all_trade_updates_for_order(self, order: InFlightOrder) -> List[TradeUpdate]:
+        return []
+
+    async def _request_order_status(self, tracked_order: InFlightOrder):
+        raise NotImplementedError
+
+    def _create_web_assistants_factory(self) -> WebAssistantsFactory:
+        return MagicMock()
+
+    def _create_order_book_data_source(self):
+        return MagicMock()
+
+    def _create_user_stream_data_source(self):
+        return MagicMock()
+
+    def _initialize_trading_pair_symbols_from_exchange_info(self, exchange_info: Dict[str, Any]):
+        pass
+
+
+class ExchangePyBaseTransientErrorTest(unittest.TestCase):
+    level = 0
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.ev_loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(cls.ev_loop)
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.log_records = []
+        self.exchange = MockExchangePyBase()
+        self.exchange._set_current_timestamp(1640000000.0)
+        self.exchange.logger().setLevel(1)
+        self.exchange.logger().addHandler(self)
+
+    def handle(self, record):
+        self.log_records.append(record)
+
+    def async_run_with_timeout(self, coroutine: Awaitable, timeout: float = 1):
+        return self.ev_loop.run_until_complete(asyncio.wait_for(coroutine, timeout))
+
+    def _track_order(self, exchange_order_id: Optional[str] = "someExchangeOrderId") -> InFlightOrder:
+        order = InFlightOrder(
+            client_order_id="someClientOrderId",
+            exchange_order_id=exchange_order_id,
+            trading_pair="COINALPHA-HBOT",
+            order_type=OrderType.LIMIT,
+            trade_type=TradeType.BUY,
+            amount=Decimal("1000.0"),
+            creation_timestamp=1640001112.0,
+            price=Decimal("1.0"),
+            initial_state=OrderState.OPEN,
+        )
+        self.exchange._order_tracker.start_tracking_order(order)
+        return order
+
+    def _not_found_count(self, order: InFlightOrder) -> int:
+        return self.exchange._order_tracker._order_not_found_records.get(order.client_order_id, 0)
+
+    # === _is_transient_request_error / _is_status_update_error_counted_as_not_found ===
+
+    def test_classified_not_found_counts_even_when_transient(self):
+        order = self._track_order()
+        error = _NotFoundError("exchange says this order does not exist")
+        self.assertTrue(self.exchange._is_status_update_error_counted_as_not_found(order=order, error=error))
+
+    def test_missing_exchange_order_id_counts_even_on_timeout(self):
+        order = self._track_order(exchange_order_id=None)
+        self.assertTrue(
+            self.exchange._is_status_update_error_counted_as_not_found(order=order, error=asyncio.TimeoutError())
+        )
+
+    def test_connection_error_does_not_count(self):
+        order = self._track_order()
+        error = aiohttp.ClientConnectorError(connection_key=MagicMock(), os_error=OSError())
+        self.assertFalse(self.exchange._is_status_update_error_counted_as_not_found(order=order, error=error))
+
+    def test_timeout_with_exchange_id_does_not_count(self):
+        order = self._track_order()
+        self.assertFalse(
+            self.exchange._is_status_update_error_counted_as_not_found(order=order, error=asyncio.TimeoutError())
+        )
+
+    def test_http_5xx_does_not_count(self):
+        order = self._track_order()
+        error = IOError("Error executing request GET ... HTTP status is 502. Error: Bad Gateway")
+        self.assertFalse(self.exchange._is_status_update_error_counted_as_not_found(order=order, error=error))
+
+    def test_http_429_does_not_count(self):
+        order = self._track_order()
+        error = IOError("Error executing request GET ... HTTP status is 429. Error: Too Many Requests")
+        self.assertFalse(self.exchange._is_status_update_error_counted_as_not_found(order=order, error=error))
+
+    def test_time_sync_error_does_not_count(self):
+        order = self._track_order()
+        self.assertFalse(
+            self.exchange._is_status_update_error_counted_as_not_found(order=order, error=_TimeSyncError())
+        )
+
+    def test_http_401_counts(self):
+        order = self._track_order()
+        error = IOError("Error executing request GET ... HTTP status is 401. Error: Unauthorized")
+        self.assertTrue(self.exchange._is_status_update_error_counted_as_not_found(order=order, error=error))
+
+    def test_http_404_counts(self):
+        order = self._track_order()
+        error = IOError("Error executing request GET ... HTTP status is 404. Error: Not Found")
+        self.assertTrue(self.exchange._is_status_update_error_counted_as_not_found(order=order, error=error))
+
+    def test_plain_unclassified_error_counts(self):
+        order = self._track_order()
+        self.assertTrue(
+            self.exchange._is_status_update_error_counted_as_not_found(order=order, error=ValueError("boom"))
+        )
+
+    # === _handle_update_error_for_active_order ===
+
+    def test_handle_update_error_for_active_order_transient_does_not_count(self):
+        order = self._track_order()
+        self.async_run_with_timeout(
+            self.exchange._handle_update_error_for_active_order(order=order, error=asyncio.TimeoutError())
+        )
+        self.assertEqual(0, self._not_found_count(order))
+        self.assertIn(order.client_order_id, self.exchange.in_flight_orders)
+
+    def test_handle_update_error_for_active_order_unclassified_counts(self):
+        order = self._track_order()
+        self.async_run_with_timeout(
+            self.exchange._handle_update_error_for_active_order(order=order, error=ValueError("boom"))
+        )
+        self.assertEqual(1, self._not_found_count(order))
+
+    def test_handle_update_error_for_active_order_no_exchange_id_counts_on_timeout(self):
+        order = self._track_order(exchange_order_id=None)
+        self.async_run_with_timeout(
+            self.exchange._handle_update_error_for_active_order(order=order, error=asyncio.TimeoutError())
+        )
+        self.assertEqual(1, self._not_found_count(order))
+
+    # === _execute_order_cancel ===
+
+    def test_execute_order_cancel_timeout_with_exchange_id_does_not_count(self):
+        order = self._track_order()
+        self.exchange.place_cancel_exception = asyncio.TimeoutError()
+        self.async_run_with_timeout(self.exchange._execute_order_cancel(order=order))
+        self.assertEqual(0, self._not_found_count(order))
+        self.assertIn(order.client_order_id, self.exchange.in_flight_orders)
+
+    def test_execute_order_cancel_timeout_without_exchange_id_counts(self):
+        order = self._track_order(exchange_order_id=None)
+        self.exchange.place_cancel_exception = asyncio.TimeoutError()
+        self.async_run_with_timeout(self.exchange._execute_order_cancel(order=order))
+        self.assertEqual(1, self._not_found_count(order))

@@ -2145,6 +2145,12 @@ class KucoinExchangeTests(unittest.TestCase):
         regex_url_fills = re.compile(f"^{url_fills}".replace(".", r"\.").replace("?", r"\?"))
 
         mock_api.get(regex_url_fills, status=404)
+        # _update_orders_fills() swallows its own errors and never counts towards the not-found limit; the order
+        # status request (made right after, by _update_orders()) is what has to fail for the assertion below, so
+        # it needs its own mock too, instead of falling through to a real, unmocked connection.
+        url_order_status = web_utils.private_rest_url(f"{CONSTANTS.ORDERS_PATH_URL}/{orders[0].exchange_order_id}")
+        regex_url_order_status = re.compile(f"^{url_order_status}".replace(".", r"\.").replace("?", r"\?"))
+        mock_api.get(regex_url_order_status, status=404)
 
         self.async_run_with_timeout(self.exchange._update_order_status())
 
