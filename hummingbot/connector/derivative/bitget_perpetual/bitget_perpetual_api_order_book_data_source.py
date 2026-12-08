@@ -127,12 +127,16 @@ class BitgetPerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
         next_funding_time = funding_info_response.get(
             "nextFundingTime", funding_info_response.get("nextUpdate")
         )
+        # The funding interval is per contract and can be 1h, 2h, 4h or 8h, so it must come from the
+        # exchange instead of being assumed to be 8 hours.
+        funding_interval = funding_info_response.get("fundingRateInterval")
         funding_info = FundingInfo(
             trading_pair=trading_pair,
             index_price=Decimal(funding_info_response["indexPrice"]),
             mark_price=Decimal(funding_info_response["markPrice"]),
             next_funding_utc_timestamp=int(int(next_funding_time) * 1e-3),
             rate=Decimal(funding_info_response["fundingRate"]),
+            funding_interval_hours=int(Decimal(str(funding_interval))) if funding_interval is not None else None,
         )
 
         return funding_info

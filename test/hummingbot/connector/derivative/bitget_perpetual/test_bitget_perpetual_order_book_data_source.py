@@ -245,6 +245,7 @@ class BitgetPerpetualAPIOrderBookDataSourceTests(IsolatedAsyncioWrapperTestCase)
                 "indexPrice": "35000",
                 "nextUpdate": "1627311600000",
                 "fundingRate": "0.0002",
+                "fundingRateInterval": "8",
                 "markPrice": "35000",
             }],
         }
@@ -906,6 +907,7 @@ class BitgetPerpetualAPIOrderBookDataSourceTests(IsolatedAsyncioWrapperTestCase)
             funding_info.next_funding_utc_timestamp
         )
         self.assertEqual(Decimal(str(msg_result["fundingRate"])), funding_info.rate)
+        self.assertEqual(int(msg_result["fundingRateInterval"]), funding_info.funding_interval_hours)
 
     @aioresponses()
     async def test_get_funding_info_accepts_next_funding_time_field(self, mock_api) -> None:
