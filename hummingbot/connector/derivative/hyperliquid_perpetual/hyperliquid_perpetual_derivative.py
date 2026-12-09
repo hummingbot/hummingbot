@@ -933,7 +933,7 @@ class HyperliquidPerpetualDerivative(PerpetualDerivativePyBase):
             tracked_order = _cli_tracked_orders[0]
         trading_pair_base_coin = tracked_order.base_asset
         base = trade["coin"]
-        if base.upper() == trading_pair_base_coin:
+        if base.upper() == trading_pair_base_coin.upper():
             position_action = PositionAction.OPEN if trade["dir"].split(" ")[0] == "Open" else PositionAction.CLOSE
             fee_asset = tracked_order.quote_asset
             fee = TradeFeeBase.new_perpetual_fee(
@@ -1114,11 +1114,11 @@ class HyperliquidPerpetualDerivative(PerpetualDerivativePyBase):
                         quote = CONSTANTS.CURRENCY
                         symbol = f'{deployer.upper()}_{base}'
                         # quote = "USD" if deployer == "xyz" else 'USDH'
-                        trading_pair = combine_to_hb_trading_pair(full_symbol, quote)
+                        trading_pair = combine_to_hb_trading_pair(full_symbol, quote).upper()
                         if trading_pair in mapping.inverse:
                             self._resolve_trading_pair_symbols_duplicate(mapping, full_symbol, full_symbol.upper(), quote)
                         else:
-                            mapping[full_symbol] = trading_pair.upper()
+                            mapping[full_symbol] = trading_pair
 
         self._set_trading_pair_symbol_map(mapping)
 
