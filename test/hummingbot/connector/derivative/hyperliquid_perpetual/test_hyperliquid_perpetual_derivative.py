@@ -3734,6 +3734,60 @@ class HyperliquidPerpetualDerivativeTests(AbstractPerpetualDerivativeTests.Perpe
         # Should still have symbol map
         self.assertTrue(self.exchange.trading_pair_symbol_map_ready())
 
+    def test_initialize_trading_pair_symbols_with_case_colliding_hip3_symbols(self):
+        """Ensure case-colliding HIP-3 symbols (e.g. sqtwr:H100 and sqtwr:h100) do not raise ValueDuplicationError."""
+        self.exchange._dex_markets = [
+            {
+                "name": "sqtwr",
+                "perpMeta": [
+                    {"name": "sqtwr:H100"},
+                    {"name": "sqtwr:h100"},
+                ],
+            }
+        ]
+        mock_response = [
+            {"universe": [{"name": "BTC", "szDecimals": 5}]},
+            [{"markPx": "36733.0"}],
+        ]
+        self.exchange._initialize_trading_pair_symbols_from_exchange_info(mock_response)
+        self.assertTrue(self.exchange.trading_pair_symbol_map_ready())
+
+    def test_process_trade_message_accepts_mixed_case_base_coin(self):
+        """Ensure mixed-case Hyperliquid coins like kPEPE emit fill updates from WebSocket trade messages."""
+        self.exchange._set_current_timestamp(1640780000)
+        self.exchange.start_tracking_order(
+            order_id="OID_KPEPE",
+            exchange_order_id="EOID_KPEPE",
+            trading_pair="kPEPE-USD",
+            order_type=OrderType.LIMIT,
+            trade_type=TradeType.BUY,
+            price=Decimal("0.0085"),
+            amount=Decimal("1000"),
+            position_action=PositionAction.OPEN,
+        )
+        trade_msg = {
+            "coin": "kPEPE",
+            "px": "0.0085",
+            "sz": "1000",
+            "side": "B",
+            "time": 1700819083138,
+            "startPosition": "0.0",
+            "dir": "Open Long",
+            "closedPnl": "0.0",
+            "tid": "999001",
+            "oid": "EOID_KPEPE",
+            "cloid": "OID_KPEPE",
+            "crossed": True,
+            "fee": "0.002975",
+            "liquidationMarkPx": None,
+        }
+        self.async_run_with_timeout(self.exchange._process_trade_message(trade_msg))
+        self.assertEqual(1, len(self.order_filled_logger.event_log))
+        fill_event = self.order_filled_logger.event_log[0]
+        self.assertEqual("kPEPE-USD", fill_event.trading_pair)
+        self.assertEqual(Decimal("1000"), fill_event.amount)
+        self.assertEqual(Decimal("0.0085"), fill_event.price)
+
     def test_format_trading_rules_dex_info_none_in_list(self):
         """Test _format_trading_rules when dex_info is None in _dex_markets list (line 788)."""
         self._simulate_trading_rules_initialized()
