@@ -317,21 +317,22 @@ class GateIoExchange(ExchangePyBase):
     async def _request_order_status(self, tracked_order: InFlightOrder) -> OrderUpdate:
         try:
             exchange_order_id = await tracked_order.get_exchange_order_id()
-            trading_pair = await self.exchange_symbol_associated_to_pair(trading_pair=tracked_order.trading_pair)
-            updated_order_data = await self._api_get(
-                path_url=CONSTANTS.ORDER_STATUS_PATH_URL.format(order_id=exchange_order_id),
-                params={
-                    "currency_pair": trading_pair
-                },
-                is_auth_required=True,
-                limit_id=CONSTANTS.ORDER_STATUS_LIMIT_ID)
-
-            order_update = self._create_order_update_with_order_status_data(
-                order_status=updated_order_data,
-                order=tracked_order)
         except asyncio.TimeoutError:
             raise IOError(f"Skipped order status update for {tracked_order.client_order_id}"
                           f" - waiting for exchange order id.")
+
+        trading_pair = await self.exchange_symbol_associated_to_pair(trading_pair=tracked_order.trading_pair)
+        updated_order_data = await self._api_get(
+            path_url=CONSTANTS.ORDER_STATUS_PATH_URL.format(order_id=exchange_order_id),
+            params={
+                "currency_pair": trading_pair
+            },
+            is_auth_required=True,
+            limit_id=CONSTANTS.ORDER_STATUS_LIMIT_ID)
+
+        order_update = self._create_order_update_with_order_status_data(
+            order_status=updated_order_data,
+            order=tracked_order)
 
         return order_update
 
