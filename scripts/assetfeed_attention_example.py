@@ -30,7 +30,7 @@ import asyncio
 import json
 import os
 import sys
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 import aiohttp
@@ -104,6 +104,7 @@ def detect_attention_spike(
 ) -> Optional[Dict[str, Any]]:
     """
     Compares the last finished UTC day with the average of the days before it.
+    The last finished day has to be yesterday, so a delayed feed never repeats an old spike.
 
     :param coin: coin symbol, used for the result
     :param series: daily points as returned by `AssetFeedClient.fetch_mentions`
@@ -113,8 +114,9 @@ def detect_attention_spike(
     :return: a dict with coin, date, mentions, baseline and ratio, or None when there is no spike
     """
     today = today or datetime.now(timezone.utc).date()
+    yesterday = (today - timedelta(days=1)).isoformat()
     finished = sorted((p for p in series if p["date"] < today.isoformat()), key=lambda p: p["date"])
-    if not finished or finished[-1]["value"] is None:
+    if not finished or finished[-1]["date"] != yesterday or finished[-1]["value"] is None:
         return None
     latest = finished[-1]
     history = [p["value"] for p in finished[:-1] if p["value"] is not None]
@@ -268,8 +270,12 @@ class AssetFeedAttentionExample(StrategyV2Base):
         )
 
     async def on_stop(self):
-        if self._is_listening:
-            ExternalEventFactory.remove_listener(SPIKE_EVENT_NAME, self.on_attention_spike)
+        try:
+            if self._is_listening:
+                ExternalEventFactory.remove_listener(SPIKE_EVENT_NAME, self.on_attention_spike)
+        except Exception as error:
+            self.logger().warning(f"Could not remove the attention spike listener: {error}")
+        await super().on_stop()
 
     def format_status(self) -> str:
         if not self.spikes:
