@@ -8,6 +8,7 @@ from aioresponses import aioresponses
 
 from hummingbot.remote_iface.messages import ExternalEventMessage
 from hummingbot.remote_iface.mqtt import MQTTExternalEvents
+from hummingbot.strategy.strategy_v2_base import StrategyV2Base
 from scripts.assetfeed_attention_example import (
     AssetFeedAttentionExample,
     AssetFeedAttentionExampleConfig,
@@ -69,6 +70,11 @@ class TestDetectAttentionSpike(IsolatedAsyncioWrapperTestCase):
 
     def test_returns_none_when_last_full_day_has_no_value(self):
         series = make_series([100] * 29 + [None])
+
+        self.assertIsNone(detect_attention_spike("BTC", series, today=TODAY))
+
+    def test_returns_none_when_yesterday_is_missing_and_the_newest_point_is_older(self):
+        series = make_series([100] * 29 + [400], end=date(2026, 12, 8))
 
         self.assertIsNone(detect_attention_spike("BTC", series, today=TODAY))
 
@@ -290,9 +296,25 @@ class TestAssetFeedAttentionExample(IsolatedAsyncioWrapperTestCase):
 
     async def test_on_stop_removes_listener(self):
         with patch("scripts.assetfeed_attention_example.ExternalEventFactory") as factory:
-            await self.strategy.on_stop()
+            with patch.object(StrategyV2Base, "on_stop", new_callable=AsyncMock):
+                await self.strategy.on_stop()
 
         factory.remove_listener.assert_called_once_with("attention.spike", self.strategy.on_attention_spike)
+
+    async def test_on_stop_also_runs_the_base_stop(self):
+        with patch("scripts.assetfeed_attention_example.ExternalEventFactory"):
+            with patch.object(StrategyV2Base, "on_stop", new_callable=AsyncMock) as base_stop:
+                await self.strategy.on_stop()
+
+        base_stop.assert_awaited_once()
+
+    async def test_on_stop_runs_the_base_stop_even_when_removing_the_listener_fails(self):
+        with patch("scripts.assetfeed_attention_example.ExternalEventFactory") as factory:
+            factory.remove_listener.side_effect = Exception("MQTTGateway is offline!")
+            with patch.object(StrategyV2Base, "on_stop", new_callable=AsyncMock) as base_stop:
+                await self.strategy.on_stop()
+
+        base_stop.assert_awaited_once()
 
     def test_listener_registration_failure_does_not_crash_the_script(self):
         with patch("scripts.assetfeed_attention_example.ExternalEventFactory") as factory:
@@ -313,7 +335,8 @@ class TestAssetFeedAttentionExample(IsolatedAsyncioWrapperTestCase):
                         strategy = AssetFeedAttentionExample({}, self.config)
             factory.remove_listener.side_effect = Exception("MQTTGateway is offline!")
 
-            await strategy.on_stop()
+            with patch.object(StrategyV2Base, "on_stop", new_callable=AsyncMock):
+                await strategy.on_stop()
 
         factory.remove_listener.assert_not_called()
 
