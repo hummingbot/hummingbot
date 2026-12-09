@@ -212,6 +212,11 @@ class ExchangePyBaseTransientErrorTest(unittest.TestCase):
         error = IOError("Error executing request GET ... HTTP status is 429. Error: Too Many Requests")
         self.assertFalse(self.exchange._is_status_update_error_counted_as_not_found(order=order, error=error))
 
+    def test_http_418_binance_ip_ban_does_not_count(self):
+        order = self._track_order()
+        error = IOError("Error executing request GET ... HTTP status is 418. Error: I'm a teapot")
+        self.assertFalse(self.exchange._is_status_update_error_counted_as_not_found(order=order, error=error))
+
     def test_time_sync_error_does_not_count(self):
         order = self._track_order()
         self.assertFalse(

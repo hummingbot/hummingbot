@@ -237,7 +237,8 @@ class ExchangePyBase(ExchangeBase, ABC):
     def _is_order_not_found_during_cancelation_error(self, cancelation_exception: Exception) -> bool:
         raise NotImplementedError
 
-    TRANSIENT_HTTP_STATUS_PATTERN = re.compile(r"HTTP status is (5\d\d|429)\b")
+    # 429 is a rate limit; 418 is Binance's IP auto-ban for continuing to send requests after a 429.
+    TRANSIENT_HTTP_STATUS_PATTERN = re.compile(r"HTTP status is (5\d\d|429|418)\b")
 
     def _is_transient_request_error(self, request_exception: Exception) -> bool:
         """
