@@ -220,6 +220,14 @@ class KalshiPerpetualDerivative(PerpetualDerivativePyBase):
     def _is_order_not_found_during_status_update_error(self, status_update_exception: Exception) -> bool:
         return self._is_not_found_error(status_update_exception)
 
+    def _is_transient_request_error(self, request_exception: Exception) -> bool:
+        """
+        Kalshi's own not_found match is the only status-update error that means the order is gone; a 5xx, a
+        dropped connection, a timeout, or an API-key auth failure (401/403) says nothing about the exchange's side
+        and is retried instead of counted towards losing the order.
+        """
+        return True
+
     def _is_order_not_found_during_cancelation_error(self, cancelation_exception: Exception) -> bool:
         return self._is_not_found_error(cancelation_exception)
 

@@ -1363,6 +1363,19 @@ class KalshiPerpetualDerivativeTests(AbstractPerpetualDerivativeTests.PerpetualD
             for record in self.log_records))
 
     @aioresponses()
+    async def test_auth_failure_during_status_update_does_not_lose_the_order(self, mock_api):
+        # A 401/403 says nothing about the order's state on the exchange - the API key, not the order, is the
+        # problem - so it must be retried like any other non-not_found error, not counted towards losing the order.
+        order = self._track_open_order()
+        url = self._order_url(order)
+        mock_api.get(url, status=401, body=self._error_body("unauthorized", "invalid api key"))
+
+        await self.exchange._update_orders()
+
+        self.assertTrue(order.is_open)
+        self.assertNotIn(order.client_order_id, self.exchange._order_tracker._order_not_found_records)
+
+    @aioresponses()
     async def test_not_found_during_status_updates_loses_the_order(self, mock_api):
         order = self._track_open_order()
         for _ in range(self.exchange._order_tracker.lost_order_count_limit + 1):
