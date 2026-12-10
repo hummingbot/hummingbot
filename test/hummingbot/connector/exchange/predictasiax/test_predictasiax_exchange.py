@@ -270,6 +270,11 @@ class PredictasiaxExchangeTests(IsolatedAsyncioWrapperTestCase):
         with self.assertRaisesRegex(IOError, "insufficient_balance"):
             await self.exchange._place_order(
                 "PAXB3", YES_PAIR, Decimal("3"), TradeType.BUY, OrderType.LIMIT, Decimal("0.5"))
+        mock_api.post(ORDERS_URL, body=json.dumps({"ok": True, "data": {
+            "ok": True, "status": "REJECTED", "reject_reason": "market_closed"}}))
+        with self.assertRaisesRegex(IOError, "market_closed"):
+            await self.exchange._place_order(
+                "PAXB3", YES_PAIR, Decimal("3"), TradeType.BUY, OrderType.LIMIT, Decimal("0.5"))
 
     @aioresponses()
     async def test_unexpected_placement_responses_raise(self, mock_api):
@@ -282,17 +287,58 @@ class PredictasiaxExchangeTests(IsolatedAsyncioWrapperTestCase):
             await self.exchange._place_order(
                 "PAXB5", YES_PAIR, Decimal("3"), TradeType.BUY, OrderType.LIMIT, Decimal("0.5"))
 
+    @patch.object(CONSTANTS, "DUPLICATE_RESEND_DELAY", 0)
+    @aioresponses()
+    async def test_duplicate_placement_is_resent_until_the_exchange_names_the_order(self, mock_api):
+        mock_api.post(ORDERS_URL, body=json.dumps({"ok": True, "data": {"ok": True, "status": "DUPLICATE", "order_id": None, "duplicate": True}}))
+        mock_api.post(ORDERS_URL, body=json.dumps({"ok": True, "data": {
+            "ok": True, "status": "DUPLICATE", "order_id": EXCHANGE_ORDER_ID, "duplicate": True}}))
+        order_id, _ = await self.exchange._place_order(
+            "PAXB6", YES_PAIR, Decimal("3"), TradeType.BUY, OrderType.LIMIT, Decimal("0.5"))
+        self.assertEqual(EXCHANGE_ORDER_ID, order_id)
+        posts = [c for (m, _), calls in mock_api.requests.items() if m == "POST" for c in calls]
+        self.assertEqual(["PAXB6", "PAXB6"], [c.kwargs["headers"]["Idempotency-Key"] for c in posts])
+        self.assertFalse(any(m == "GET" for m, _ in mock_api.requests))
+
+    @patch.object(CONSTANTS, "DUPLICATE_RESEND_DELAY", 0)
     @aioresponses()
     async def test_duplicate_placement_adopts_the_earlier_order(self, mock_api):
-        mock_api.post(ORDERS_URL, body=json.dumps({"ok": True, "data": {
-            "ok": True, "status": "DUPLICATE", "order_id": None, "duplicate": True}}))
+        mock_api.post(ORDERS_URL, body=json.dumps({"ok": True, "data": {"ok": True, "status": "DUPLICATE", "order_id": None, "duplicate": True}}), repeat=True)
         mock_api.get(ORDERS_URL, body=env({"orders": [
-            {"id": EXCHANGE_ORDER_ID, "side": "YES", "action": "BUY", "size": "3", "status": "OPEN"},
-            {"id": "other", "side": "NO", "action": "BUY", "size": "3", "status": "OPEN"},
+            {"id": EXCHANGE_ORDER_ID, "side": "YES", "action": "BUY", "size": "3", "price": "0.50", "status": "OPEN"},
+            {"id": "other-price", "side": "YES", "action": "BUY", "size": "3", "price": "0.49", "status": "OPEN"},
+            {"id": "other-order", "side": "YES", "action": "BUY", "size": "3", "price": "0.5",
+             "client_order_id": "PAXB5", "status": "OPEN"},
+            {"id": "other", "side": "NO", "action": "BUY", "size": "3", "price": "0.5", "status": "OPEN"},
         ], "next_cursor": None}))
         order_id, _ = await self.exchange._place_order(
             "PAXB6", YES_PAIR, Decimal("3"), TradeType.BUY, OrderType.LIMIT, Decimal("0.5"))
         self.assertEqual(EXCHANGE_ORDER_ID, order_id)
+        self.assertEqual(1 + CONSTANTS.DUPLICATE_RESEND_ATTEMPTS,
+                         sum(len(calls) for (m, _), calls in mock_api.requests.items() if m == "POST"))
+
+    @patch.object(CONSTANTS, "DUPLICATE_RESEND_DELAY", 0)
+    @aioresponses()
+    async def test_duplicate_placement_found_by_client_order_id(self, mock_api):
+        mock_api.post(ORDERS_URL, body=json.dumps({"ok": True, "data": {"ok": True, "status": "DUPLICATE", "order_id": None, "duplicate": True}}), repeat=True)
+        same = {"side": "YES", "action": "BUY", "size": "3", "price": "0.5", "status": "OPEN"}
+        mock_api.get(ORDERS_URL, body=env({"orders": [
+            dict(same, id="first"), dict(same, id=EXCHANGE_ORDER_ID, client_order_id="PAXB6")],
+            "next_cursor": None}))
+        order_id, _ = await self.exchange._place_order(
+            "PAXB6", YES_PAIR, Decimal("3"), TradeType.BUY, OrderType.LIMIT, Decimal("0.5"))
+        self.assertEqual(EXCHANGE_ORDER_ID, order_id)
+
+    @patch.object(CONSTANTS, "DUPLICATE_RESEND_DELAY", 0)
+    @aioresponses()
+    async def test_duplicate_placement_that_stays_ambiguous_raises(self, mock_api):
+        mock_api.post(ORDERS_URL, body=json.dumps({"ok": True, "data": {"ok": True, "status": "DUPLICATE", "order_id": None, "duplicate": True}}), repeat=True)
+        same = {"side": "YES", "action": "BUY", "size": "3", "price": "0.5", "status": "OPEN"}
+        mock_api.get(ORDERS_URL, body=env({"orders": [dict(same, id="a"), dict(same, id="b")],
+                                           "next_cursor": None}))
+        with self.assertRaisesRegex(IOError, "no order id"):
+            await self.exchange._place_order(
+                "PAXB6", YES_PAIR, Decimal("3"), TradeType.BUY, OrderType.LIMIT, Decimal("0.5"))
 
     @aioresponses()
     async def test_created_event_precedes_fills_made_on_arrival(self, mock_api):
@@ -315,10 +361,12 @@ class PredictasiaxExchangeTests(IsolatedAsyncioWrapperTestCase):
         self.exchange._trading_rules[YES_PAIR] = rule
         placed = []
 
-        async def place(order, **kwargs):
-            placed.append((order.client_order_id, order.price))
-            return EXCHANGE_ORDER_ID
-        self.exchange._place_order_and_process_update = place
+        async def place(order_id, trading_pair, amount, trade_type, order_type, price, **kwargs):
+            placed.append((order_id, price))
+            # The relaxed rule never outlives the checks: other orders see the real rule.
+            self.assertIs(rule, self.exchange._trading_rules[YES_PAIR])
+            return EXCHANGE_ORDER_ID, 0.0
+        self.exchange._place_order = place
         # below 1 USDT: refused locally
         await self.exchange._create_order(TradeType.BUY, "PAXB20", YES_PAIR, Decimal("10"), OrderType.LIMIT,
                                           Decimal("0.05"))
@@ -387,12 +435,31 @@ class PredictasiaxExchangeTests(IsolatedAsyncioWrapperTestCase):
         update = await self.exchange._request_order_status(order)
         self.assertEqual(OrderState.PARTIALLY_FILLED, update.new_state)
         self.assertEqual(1796278100.0, update.update_timestamp)
-        trades = await self.exchange._all_trade_updates_for_order(order)  # served from the cache
-        self.assertEqual(1, len(trades))
-        self.assertEqual(f"{EXCHANGE_ORDER_ID}-4", trades[0].trade_id)
-        self.assertEqual((Decimal("4"), Decimal("0.42")), (trades[0].fill_base_amount, trades[0].fill_price))
+        # The order list shows 4 filled: the fills list gives each fill's price, role and fee.
+        maker = {"trade_id": "t_m", "order_id": EXCHANGE_ORDER_ID, "role": "maker", "price": "0.42", "size": "3",
+                 "fee_usdt": "0", "executed_at_ms": 1796278050000}
+        taker = {"trade_id": "t_t", "order_id": EXCHANGE_ORDER_ID, "role": "taker", "price": "0.40", "size": "1",
+                 "fee_usdt": "0.000776", "executed_at_ms": 1796278001000}
+        other = {"trade_id": "t_o", "order_id": "another-order", "role": "taker", "price": "0.4", "size": "1"}
+        empty = {"trade_id": "t_e", "order_id": EXCHANGE_ORDER_ID, "role": "maker", "price": "0.42", "size": "0"}
+        mock_api.get(FILLS_URL, body=env({"fills": [maker, other], "next_cursor": "f2"}))
+        mock_api.get(FILLS_URL, body=env({"fills": [taker, empty], "next_cursor": None}))
+        trades = await self.exchange._all_trade_updates_for_order(order)  # order row served from the cache
+        self.assertEqual(["t_m", "t_t"], [t.trade_id for t in trades])
+        self.assertEqual((Decimal("3"), Decimal("0.42"), 1796278050.0),
+                         (trades[0].fill_base_amount, trades[0].fill_price, trades[0].fill_timestamp))
         self.assertEqual([], trades[0].fee.flat_fees)
-        self.exchange._order_tracker.process_trade_update(trades[0])
+        self.assertEqual((Decimal("1"), Decimal("0.40")), (trades[1].fill_base_amount, trades[1].fill_price))
+        self.assertEqual([("USDT", Decimal("0.000776"))], [(f.token, f.amount) for f in trades[1].fee.flat_fees])
+        fills_params = [c.kwargs["params"] for (m, url), calls in mock_api.requests.items()
+                        if "/v1/fills" in str(url) for c in calls]
+        self.assertEqual([{"order_id": EXCHANGE_ORDER_ID, "limit": CONSTANTS.FILLS_PAGE_LIMIT},
+                          {"order_id": EXCHANGE_ORDER_ID, "limit": CONSTANTS.FILLS_PAGE_LIMIT, "cursor": "f2"}],
+                         fills_params)
+        for trade in trades:
+            self.exchange._order_tracker.process_trade_update(trade)
+        self.assertEqual(Decimal("4"), order.executed_amount_base)
+        # Nothing new filled: the fills list is not read again.
         self.assertEqual([], await self.exchange._all_trade_updates_for_order(order))
         params = list(mock_api.requests.values())[0][0].kwargs["params"]
         self.assertEqual({"market_id": MARKET, "from_ms": 1796278000000 - 120000, "limit": 200}, params)
@@ -582,11 +649,14 @@ class PredictasiaxExchangeTests(IsolatedAsyncioWrapperTestCase):
             await self.exchange._place_order(
                 "PAXB4", YES_PAIR, Decimal("3"), TradeType.BUY, OrderType.LIMIT, Decimal("0.5"))
 
+    @patch.object(CONSTANTS, "DUPLICATE_RESEND_DELAY", 0)
     @aioresponses()
     async def test_ws_duplicate_adopts_the_earlier_order(self, mock_api):
         self._ws(place={"ok": True, "data": {"order_id": None, "status": "DUPLICATE", "filled_size": "0"}})
+        # The repeats go over REST, with the same client order id.
+        mock_api.post(ORDERS_URL, body=json.dumps({"ok": True, "data": {"ok": True, "status": "DUPLICATE", "order_id": None, "duplicate": True}}), repeat=True)
         mock_api.get(ORDERS_URL, body=env({"orders": [
-            {"id": EXCHANGE_ORDER_ID, "side": "YES", "action": "BUY", "size": "3", "status": "OPEN"}],
+            {"id": EXCHANGE_ORDER_ID, "side": "YES", "action": "BUY", "size": "3", "price": "0.5", "status": "OPEN"}],
             "next_cursor": None}))
         order_id, _ = await self.exchange._place_order(
             "PAXB6", YES_PAIR, Decimal("3"), TradeType.BUY, OrderType.LIMIT, Decimal("0.5"))

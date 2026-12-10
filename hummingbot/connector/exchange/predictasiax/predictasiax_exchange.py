@@ -70,6 +70,8 @@ class PredictasiaxExchange(ExchangePyBase):
         self._paf_bps: Tuple[Decimal, Decimal, Decimal] = (
             CONSTANTS.PAF_BASE_BPS, CONSTANTS.PAF_FLOOR_BPS, CONSTANTS.PAF_CEILING_BPS)
         self._placement_reports: Dict[str, Dict[str, Any]] = {}
+        # client order id -> (trading pair, rule, relaxed rule) while a relaxed rule is in place
+        self._relaxed_rules: Dict[str, Tuple[str, TradingRule, TradingRule]] = {}
         super().__init__(balance_asset_limit, rate_limits_share_pct)
         # Orders and cancels go on the signed-in WebSocket when the key may use it (builder
         # accounts), and over REST otherwise; see PredictasiaxOrderEntry.
@@ -267,17 +269,27 @@ class PredictasiaxExchange(ExchangePyBase):
         if (rule is not None and trade_type is TradeType.SELL and rule.min_notional_size > s_decimal_0
                 and self._sells_whole_position(trading_pair, amount)):
             # The platform admits a SELL of the whole sellable position below the minimum
-            # notional; the rule is relaxed for this order's checks only.
+            # notional; the rule is relaxed for this order's checks only. The base class runs those
+            # checks without awaiting anything, and the rule is put back before the order is sent
+            # (in _place_order_and_process_update), so no other order is ever checked against it.
             relaxed = copy.copy(rule)
             relaxed.min_notional_size = s_decimal_0
+            self._relaxed_rules[order_id] = (trading_pair, rule, relaxed)
             self._trading_rules[trading_pair] = relaxed
             try:
                 await super()._create_order(trade_type, order_id, trading_pair, amount, order_type, price, **kwargs)
             finally:
-                if self._trading_rules.get(trading_pair) is relaxed:
-                    self._trading_rules[trading_pair] = rule
+                self._restore_trading_rule(order_id)
             return
         await super()._create_order(trade_type, order_id, trading_pair, amount, order_type, price, **kwargs)
+
+    def _restore_trading_rule(self, order_id: str):
+        entry = self._relaxed_rules.pop(order_id, None)
+        if entry is None:
+            return
+        trading_pair, rule, relaxed = entry
+        if self._trading_rules.get(trading_pair) is relaxed:
+            self._trading_rules[trading_pair] = rule
 
     async def _place_order(
         self,
@@ -312,28 +324,47 @@ class PredictasiaxExchange(ExchangePyBase):
         if ack is not None:
             report = await self._order_ack_report(order_id, ack)
         else:
-            response = await self._api_post(
-                path_url=CONSTANTS.ORDERS_PATH_URL,
-                data=body,
-                is_auth_required=True,
-                limit_id=CONSTANTS.ORDER_CREATE_LIMIT_ID,
-                headers={"Idempotency-Key": order_id},
-            )
-            report = web_utils.response_data(response)
-            if not isinstance(report, dict):
-                raise IOError(f"Error submitting order {order_id}: {response}")
-            if response.get("ok") is False:
-                raise IOError(f"Order {order_id} rejected: {report.get('reject_reason') or report}")
-        status = str(report.get("status") or "").upper()
-        if report.get("ok") is False or status == "REJECTED":
-            raise IOError(f"Order {order_id} rejected: {report.get('reject_reason') or report}")
+            report = await self._post_order(order_id, body)
+        status = self._checked_status(order_id, report)
         exchange_order_id = report.get("order_id")
+        for _ in range(CONSTANTS.DUPLICATE_RESEND_ATTEMPTS):
+            if exchange_order_id or status != "DUPLICATE":
+                break
+            # The order was placed by an earlier attempt, but the exchange did not name it this
+            # time. A repeat with the same client order id never places a second order and is
+            # answered with the order placed for it.
+            await self._sleep(CONSTANTS.DUPLICATE_RESEND_DELAY)
+            report = await self._post_order(order_id, body)
+            status = self._checked_status(order_id, report)
+            exchange_order_id = report.get("order_id")
         if not exchange_order_id and status == "DUPLICATE":
             exchange_order_id = await self._find_order_placed_earlier(market_id, outcome, body)
         if not exchange_order_id:
             raise IOError(f"Error submitting order {order_id}: no order id in {report}")
         self._placement_reports[order_id] = report
         return str(exchange_order_id), self.current_timestamp
+
+    async def _post_order(self, order_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+        response = await self._api_post(
+            path_url=CONSTANTS.ORDERS_PATH_URL,
+            data=body,
+            is_auth_required=True,
+            limit_id=CONSTANTS.ORDER_CREATE_LIMIT_ID,
+            headers={"Idempotency-Key": order_id},
+        )
+        report = web_utils.response_data(response)
+        if not isinstance(report, dict):
+            raise IOError(f"Error submitting order {order_id}: {response}")
+        if response.get("ok") is False:
+            raise IOError(f"Order {order_id} rejected: {report.get('reject_reason') or report}")
+        return report
+
+    @staticmethod
+    def _checked_status(order_id: str, report: Dict[str, Any]) -> str:
+        status = str(report.get("status") or "").upper()
+        if report.get("ok") is False or status == "REJECTED":
+            raise IOError(f"Order {order_id} rejected: {report.get('reject_reason') or report}")
+        return status
 
     async def _order_ack_report(self, order_id: str, ack: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -365,18 +396,12 @@ class PredictasiaxExchange(ExchangePyBase):
             if attempt:
                 await self._sleep(CONSTANTS.FILLS_RETRY_DELAY)
             try:
-                response = await self._api_get(
-                    path_url=CONSTANTS.FILLS_PATH_URL,
-                    params={"order_id": exchange_order_id, "limit": CONSTANTS.FILLS_PAGE_LIMIT},
-                    is_auth_required=True,
-                    limit_id=CONSTANTS.FILLS_PATH_URL,
-                )
+                rows = await self._order_fills(exchange_order_id)
             except asyncio.CancelledError:
                 raise
             except Exception as e:
                 self.logger().warning(f"Fills of order {exchange_order_id} not read ({e}).")
                 continue
-            rows = (web_utils.response_data(response) or {}).get("fills") or []
             fills = [f for f in rows if str(f.get("role") or "").lower() == "taker" and f.get("trade_id")]
             if wanted:
                 fills = [f for f in fills if str(f["trade_id"]) in wanted]
@@ -384,12 +409,36 @@ class PredictasiaxExchange(ExchangePyBase):
                     return fills
             elif sum(Decimal(str(f.get("size") or 0)) for f in fills) >= filled - FILL_EPSILON:
                 return fills
-        # The order list reports the filled size: what is not listed here is taken up from it.
+        # The rest are read from the fills list when the order status shows them (see
+        # _all_trade_updates_for_order).
         self.logger().warning(f"Fills of order {exchange_order_id} not all listed yet "
-                              f"({len(fills)} listed); the rest follow from the order status.")
+                              f"({len(fills)} listed); the rest are read on the next order update.")
+        return fills
+
+    async def _order_fills(self, exchange_order_id: str) -> List[Dict[str, Any]]:
+        """Every fill of one order listed by GET /v1/fills, with its role, price and fee."""
+        fills: List[Dict[str, Any]] = []
+        cursor = None
+        for _ in range(CONSTANTS.MAX_PAGES):
+            params: Dict[str, Any] = {"order_id": exchange_order_id, "limit": CONSTANTS.FILLS_PAGE_LIMIT}
+            if cursor:
+                params["cursor"] = cursor
+            response = await self._api_get(
+                path_url=CONSTANTS.FILLS_PATH_URL,
+                params=params,
+                is_auth_required=True,
+                limit_id=CONSTANTS.FILLS_PATH_URL,
+            )
+            data = web_utils.response_data(response) or {}
+            fills.extend(f for f in data.get("fills") or []
+                         if str(f.get("order_id") or exchange_order_id) == exchange_order_id)
+            cursor = data.get("next_cursor")
+            if not cursor:
+                break
         return fills
 
     async def _place_order_and_process_update(self, order: InFlightOrder, **kwargs) -> str:
+        self._restore_trading_rule(order.client_order_id)
         exchange_order_id, update_timestamp = await self._place_order(
             order_id=order.client_order_id,
             trading_pair=order.trading_pair,
@@ -442,16 +491,26 @@ class PredictasiaxExchange(ExchangePyBase):
             ))
 
     async def _find_order_placed_earlier(self, market_id: str, outcome: str, body: Dict[str, Any]) -> Optional[str]:
-        """An idempotent retry of a placement that already went through: find that order."""
+        """
+        An idempotent retry of a placement that already went through, still not named by the
+        exchange: find that order in the account's recent orders. A row naming the client order id
+        decides; otherwise the one untracked order with the same outcome, action, size and price.
+        """
         since_ms = int(self._time() * 1e3) - ORDER_LOOKBACK_MS
         rows = await self._order_rows(market_id, since_ms, force=True)
+        by_client_id = [r for r in rows if str(r.get("client_order_id") or "") == body["client_order_id"]]
+        if len(by_client_id) == 1:
+            return str(by_client_id[0]["id"])
         tracked = {o.exchange_order_id for o in self._order_tracker.all_orders.values() if o.exchange_order_id}
         size = Decimal(body["size"])
+        price = Decimal(body["price"])
         matches = [
             r for r in rows
             if str(r.get("side") or "").upper() == outcome
             and str(r.get("action") or "").upper() == body["action"].upper()
             and Decimal(str(r.get("size") or 0)) == size
+            and r.get("price") is not None and Decimal(str(r["price"])) == price
+            and not r.get("client_order_id")
             and str(r.get("id")) not in tracked
         ]
         return str(matches[0]["id"]) if len(matches) == 1 else None
@@ -559,32 +618,39 @@ class PredictasiaxExchange(ExchangePyBase):
 
     async def _all_trade_updates_for_order(self, order: InFlightOrder) -> List[TradeUpdate]:
         """
-        Fills made while the order rested on the book. The order list reports the filled size;
-        a resting order is always filled at its own price and pays no fee, so each increase of the
-        filled size is one maker fill. Fills made on arrival come from the placement response.
+        The order's fills as listed by GET /v1/fills, with the price, role and fee of each. The
+        fills list is read only when the order list shows more filled than the tracker has seen;
+        fills already processed are recognized by their trade id.
         """
         row = await self._order_row(order)
         if row is None:
             return []
         filled = Decimal(str(row.get("filled_size") or 0))
-        new_fill = filled - order.executed_amount_base
-        if new_fill <= FILL_EPSILON:
+        if filled - order.executed_amount_base <= FILL_EPSILON:
             return []
-        price = Decimal(str(row.get("price") or order.price))
-        return [self._trade_update(
-            order, order.exchange_order_id, f"{order.exchange_order_id}-{filled.normalize()}",
-            new_fill, price, is_taker=False,
-            timestamp=self._row_timestamp(row, self.current_timestamp))]
+        updates = []
+        for fill in await self._order_fills(order.exchange_order_id):
+            size = Decimal(str(fill.get("size") or 0))
+            price = Decimal(str(fill.get("price") or 0))
+            if size <= 0 or price <= 0 or not fill.get("trade_id"):
+                continue
+            fee = Decimal(str(fill["fee_usdt"])) if fill.get("fee_usdt") is not None else None
+            timestamp = fill.get("executed_at_ms")
+            updates.append(self._trade_update(
+                order, order.exchange_order_id, str(fill["trade_id"]), size, price,
+                is_taker=str(fill.get("role") or "").lower() == "taker", fee_amount=fee,
+                timestamp=timestamp * 1e-3 if isinstance(timestamp, (int, float)) else None))
+        return updates
 
     def _trade_update(self, order: InFlightOrder, exchange_order_id: str, trade_id: str, size: Decimal,
                       price: Decimal, is_taker: bool, timestamp: Optional[float] = None,
                       is_pair_fill: bool = False, fee_amount: Optional[Decimal] = None) -> TradeUpdate:
         quote_amount = size * price
-        flat_fees = []
-        if is_taker:
-            if fee_amount is None:
-                fee_amount = quote_amount * self.taker_fee_rate(price, is_pair_fill=is_pair_fill)
-            flat_fees = [TokenAmount(token=CONSTANTS.QUOTE_ASSET, amount=fee_amount)]
+        if fee_amount is None and is_taker:
+            fee_amount = quote_amount * self.taker_fee_rate(price, is_pair_fill=is_pair_fill)
+        # The fee charged, when the exchange reports it, whatever the role; resting orders pay none.
+        flat_fees = ([TokenAmount(token=CONSTANTS.QUOTE_ASSET, amount=fee_amount)]
+                     if fee_amount is not None and (is_taker or fee_amount > 0) else [])
         fee = TradeFeeBase.new_spot_fee(
             fee_schema=self.trade_fee_schema(),
             trade_type=order.trade_type,

@@ -57,6 +57,10 @@ FILLS_PAGE_LIMIT = 200
 # trail the order reply by a moment.
 FILLS_ATTEMPTS = 4
 FILLS_RETRY_DELAY = 0.5
+# A placement answered DUPLICATE without the order id is sent again (same client order id) this
+# many times; the exchange answers a repeat with the order it placed for that client order id.
+DUPLICATE_RESEND_ATTEMPTS = 2
+DUPLICATE_RESEND_DELAY = 0.5
 
 MARKETS_PAGE_LIMIT = 100
 ORDERS_PAGE_LIMIT = 200
@@ -100,6 +104,8 @@ WS_BOOK_ERROR_EVENT = "book_error"
 WS_BOOK_RESYNC_METHOD = "BOOK_SNAPSHOT"
 # update_id = epoch (ms) x this + seq, so ids keep rising across server restarts.
 BOOK_EPOCH_SCALE = 1_000_000
+# Deltas held per market while its snapshot is awaited; more than this requests a fresh snapshot.
+BOOK_PENDING_DELTAS_MAX = 1_000
 # Every socket starts subscribed to these busy price streams; the connector does not use them.
 WS_DEFAULT_CHANNELS = ["ticker", "fast_tick"]
 # Account events delivered to a socket signed in with an API sign-in token. Their payloads are

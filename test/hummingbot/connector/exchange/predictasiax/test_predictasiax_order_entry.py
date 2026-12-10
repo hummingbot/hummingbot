@@ -243,6 +243,51 @@ class PredictasiaxOrderEntryTests(IsolatedAsyncioWrapperTestCase):
         await asyncio.wait_for(asyncio.shield(reader), timeout=1)
         self.assertTrue(self._is_logged("WARNING", "order entry socket closed (boom)"))
 
+    async def test_request_after_the_socket_was_replaced_is_not_sent(self):
+        old, new = AsyncMock(), AsyncMock()
+        self.entry._ws = new
+        self.entry._reader = asyncio.ensure_future(asyncio.sleep(10))
+        try:
+            with self.assertRaisesRegex(ConnectionError, "closed before the request was sent"):
+                await self.entry._request(old, "PLACE_ORDER", {"order": ORDER})
+            old.send.assert_not_awaited()
+            # Closing on behalf of the old socket leaves the new one open.
+            await self.entry._close(old)
+            self.assertIs(new, self.entry._ws)
+            new.disconnect.assert_not_awaited()
+        finally:
+            self.entry._reader.cancel()
+
+    async def test_send_on_a_disconnected_socket_is_a_connection_error(self):
+        ws = AsyncMock()
+        ws.send.side_effect = RuntimeError("WS is not connected.")
+        self.entry._ws = ws
+        reader = asyncio.ensure_future(asyncio.sleep(10))
+        self.entry._reader = reader
+        try:
+            with self.assertRaisesRegex(ConnectionError, "WS is not connected"):
+                await self.entry._request(ws, "PLACE_ORDER", {"order": ORDER})
+            self.assertEqual({}, self.entry._pending)
+        finally:
+            reader.cancel()
+
+    @aioresponses()
+    @patch("aiohttp.ClientSession.ws_connect", new_callable=AsyncMock)
+    async def test_request_queued_behind_a_closed_socket_goes_on_the_next(self, mock_api, ws_connect_mock):
+        mock_api.post(self.token_url, body=self._token(), repeat=True)
+        ws1, ws2 = self._socket(), self._socket()
+        ws_connect_mock.side_effect = [ws1, ws2]
+        socket1 = await self.entry._socket()
+        # The socket closes while the request waits for an in-flight slot.
+        await self.entry._close()
+        task = asyncio.ensure_future(self.entry._request(socket1, "PLACE_ORDER", {"order": ORDER}))
+        with self.assertRaises(ConnectionError):
+            await task
+        self.assertEqual([], self._requests(ws1, "PLACE_ORDER"))
+        reply = asyncio.ensure_future(self.entry.place(ORDER))
+        await self._reply(ws2, "PLACE_ORDER", 1, {"ok": True, "data": {"order_id": "o1"}})
+        self.assertEqual("o1", (await reply)["data"]["order_id"])
+
     async def test_stop_tolerates_a_failing_disconnect(self):
         ws = AsyncMock()
         ws.disconnect.side_effect = RuntimeError("gone")

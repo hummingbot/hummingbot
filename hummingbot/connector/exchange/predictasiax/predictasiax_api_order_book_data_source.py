@@ -1,5 +1,6 @@
 import asyncio
 import itertools
+from collections import deque
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple
 
@@ -60,8 +61,10 @@ class PredictasiaxAPIOrderBookDataSource(OrderBookTrackerDataSource):
     """
     Order books from the exchange's market data channel. Each market is one consolidated YES book
     kept by sequence number: a snapshot, then deltas with absolute level sizes. A missing sequence
-    number triggers a fresh snapshot; deltas are ignored until it arrives. Both trading pairs of a
-    market (YES and NO) are fed from the same book, the NO pair as its complement.
+    number triggers a fresh snapshot. Snapshots and deltas are parsed by separate tasks, so deltas
+    parsed while a market waits for its snapshot are held and replayed after it, from the snapshot's
+    sequence number on. Both trading pairs of a market (YES and NO) are fed from the same book, the
+    NO pair as its complement.
     """
 
     def __init__(
@@ -78,6 +81,9 @@ class PredictasiaxAPIOrderBookDataSource(OrderBookTrackerDataSource):
         self._ws_assistant: Optional[WSAssistant] = None
         # market id -> (epoch, seq) of the last applied book message; absent = waiting for a snapshot
         self._book_seq: Dict[str, Tuple[int, int]] = {}
+        # market id -> deltas parsed while the market waited for a snapshot, in arrival order
+        self._pending_deltas: Dict[str, deque] = {}
+        self._diff_output_queue: Optional[asyncio.Queue] = None
         self._trade_counter = itertools.count(1)
 
     async def get_last_traded_prices(self, trading_pairs: List[str], domain: Optional[str] = None) -> Dict[str, float]:
@@ -140,6 +146,7 @@ class PredictasiaxAPIOrderBookDataSource(OrderBookTrackerDataSource):
         if market_id in await self._markets_of(self._trading_pairs):
             return True
         self._book_seq.pop(market_id, None)
+        self._pending_deltas.pop(market_id, None)
         try:
             await self._send("UNSUBSCRIBE", [self._topic(market_id)])
         except asyncio.CancelledError:
@@ -158,6 +165,7 @@ class PredictasiaxAPIOrderBookDataSource(OrderBookTrackerDataSource):
         try:
             self._ws_assistant = ws
             self._book_seq.clear()
+            self._pending_deltas.clear()
             await ws.send(WSJSONRequest(payload={"method": "UNSUBSCRIBE", "params": CONSTANTS.WS_DEFAULT_CHANNELS}))
             topics = [self._topic(m) for m in await self._markets_of(self._trading_pairs)]
             if topics:
@@ -172,6 +180,7 @@ class PredictasiaxAPIOrderBookDataSource(OrderBookTrackerDataSource):
     async def _on_order_stream_interruption(self, websocket_assistant: Optional[WSAssistant] = None):
         self._ws_assistant = None
         self._book_seq.clear()
+        self._pending_deltas.clear()
         await super()._on_order_stream_interruption(websocket_assistant)
 
     async def _process_websocket_messages(self, websocket_assistant: WSAssistant):
@@ -256,36 +265,69 @@ class PredictasiaxAPIOrderBookDataSource(OrderBookTrackerDataSource):
         market_id = str(raw_message.get("market") or "")
         if not market_id:
             return
+        pairs = await self._tracked_pairs_of_market(market_id)
+        # From here on there is no await until the held deltas are replayed, so the diff task
+        # cannot see the new sequence number before they are.
         epoch, seq = int(raw_message.get("epoch") or 0), int(raw_message.get("seq") or 0)
         self._book_seq[market_id] = (epoch, seq)
-        for trading_pair, outcome in await self._tracked_pairs_of_market(market_id):
+        for trading_pair, outcome in pairs:
             message_queue.put_nowait(self._book_message(
                 OrderBookMessageType.SNAPSHOT, raw_message, trading_pair, outcome, self._update_id(epoch, seq),
                 raw_message.get("bids"), raw_message.get("asks")))
+        held = self._pending_deltas.pop(market_id, None)
+        diff_queue = self._diff_output_queue
+        if not held or diff_queue is None:
+            return
+        for delta in held:
+            if not self._apply_delta(market_id, delta, pairs, diff_queue):
+                await self._resync(market_id)
+                return
 
     async def _parse_order_book_diff_message(self, raw_message: Dict[str, Any], message_queue: asyncio.Queue):
         market_id = str(raw_message.get("market") or "")
-        state = self._book_seq.get(market_id)
-        if not market_id or state is None:
+        if not market_id:
             return
-        epoch, last_seq = state
+        self._diff_output_queue = message_queue
+        pairs = await self._tracked_pairs_of_market(market_id)
+        if market_id not in self._book_seq:
+            # The snapshot is not applied yet (the other task may still be parsing it): hold the
+            # delta until it is.
+            held = self._pending_deltas.setdefault(market_id, deque())
+            if len(held) >= CONSTANTS.BOOK_PENDING_DELTAS_MAX:
+                held.clear()
+                await self._resync(market_id)
+                return
+            held.append(raw_message)
+            return
+        if not self._apply_delta(market_id, raw_message, pairs, message_queue):
+            await self._resync(market_id)
+
+    def _apply_delta(self, market_id: str, raw_message: Dict[str, Any], pairs: List[Tuple[str, str]],
+                     message_queue: asyncio.Queue) -> bool:
+        """Applies one delta on top of the market's sequence number; False on a sequence gap."""
+        epoch, last_seq = self._book_seq[market_id]
         seq = int(raw_message.get("seq") or 0)
         if seq <= last_seq:
-            return
+            return True
         if seq != last_seq + 1:
             self.logger().info(f"Order book of {market_id} skipped from seq {last_seq} to {seq}; resyncing.")
-            del self._book_seq[market_id]
-            await self._send(CONSTANTS.WS_BOOK_RESYNC_METHOD, [self._topic(market_id)])
-            return
+            return False
         self._book_seq[market_id] = (epoch, seq)
         bids, asks = [], []
         for change in raw_message.get("changes") or []:
             if len(change) >= 3 and change[0] in ("bid", "ask"):
                 (bids if change[0] == "bid" else asks).append(change[1:3])
-        for trading_pair, outcome in await self._tracked_pairs_of_market(market_id):
+        for trading_pair, outcome in pairs:
             message_queue.put_nowait(self._book_message(
                 OrderBookMessageType.DIFF, raw_message, trading_pair, outcome, self._update_id(epoch, seq),
                 bids, asks))
+        return True
+
+    async def _resync(self, market_id: str):
+        """Drops the market's book state and asks for a fresh snapshot; deltas are held until it comes."""
+        self._book_seq.pop(market_id, None)
+        self._pending_deltas.pop(market_id, None)
+        await self._send(CONSTANTS.WS_BOOK_RESYNC_METHOD, [self._topic(market_id)])
 
     # ----- trades
 

@@ -2,6 +2,7 @@ import asyncio
 import gzip
 import json
 import re
+from collections import deque
 from test.isolated_asyncio_wrapper_test_case import IsolatedAsyncioWrapperTestCase
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -309,13 +310,56 @@ class PredictasiaxAPIOrderBookDataSourceTests(IsolatedAsyncioWrapperTestCase):
         self.assertEqual([(0.92, 20.0)], [(r.price, r.amount) for r in no.asks])
         self.assertEqual((EPOCH, 8), self.data_source._book_seq[MARKET])
 
-    async def test_delta_before_snapshot_and_stale_delta_are_ignored(self):
+    async def test_delta_parsed_before_its_snapshot_is_replayed_after_it(self):
+        # Snapshots and deltas are parsed by separate tasks: a delta can be parsed first.
+        snapshots, diffs = asyncio.Queue(), asyncio.Queue()
+        await self.data_source._parse_order_book_diff_message(delta(7, [["bid", "0.07", "1"]]), diffs)
+        await self.data_source._parse_order_book_diff_message(delta(8, [["bid", "0.08", "20"]]), diffs)
+        await self.data_source._parse_order_book_diff_message(delta(9, [["ask", "0.09", "0"]]), diffs)
+        self.assertTrue(diffs.empty())
+        await self.data_source._parse_order_book_snapshot_message(snapshot(seq=7), snapshots)
+        self.assertEqual(2, len(self._drain(snapshots)))
+        replayed = self._drain(diffs)
+        self.assertEqual([EPOCH * CONSTANTS.BOOK_EPOCH_SCALE + s for s in (8, 8, 9, 9)],
+                         [m.update_id for m in replayed])
+        self.assertEqual((EPOCH, 9), self.data_source._book_seq[MARKET])
+        self.assertNotIn(MARKET, self.data_source._pending_deltas)
+        await self.data_source._parse_order_book_diff_message(delta(9, [["bid", "0.08", "20"]]), diffs)
+        self.assertTrue(diffs.empty())
+
+    async def test_held_delta_after_a_gap_requests_a_fresh_snapshot(self):
+        await self.data_source._subscribe_channels(self.ws)
+        self.ws.send.reset_mock()
+        snapshots, diffs = asyncio.Queue(), asyncio.Queue()
+        await self.data_source._parse_order_book_diff_message(delta(9, [["bid", "0.08", "20"]]), diffs)
+        await self.data_source._parse_order_book_snapshot_message(snapshot(seq=7), snapshots)
+        self.assertTrue(diffs.empty())
+        self.assertNotIn(MARKET, self.data_source._book_seq)
+        self.assertEqual([{"method": "BOOK_SNAPSHOT", "params": [f"book:{MARKET}"]}], self._sent())
+
+    @patch.object(CONSTANTS, "BOOK_PENDING_DELTAS_MAX", 2)
+    async def test_too_many_held_deltas_request_a_fresh_snapshot(self):
+        await self.data_source._subscribe_channels(self.ws)
+        self.ws.send.reset_mock()
+        diffs = asyncio.Queue()
+        for seq in (8, 9, 10):
+            await self.data_source._parse_order_book_diff_message(delta(seq, [["bid", "0.08", "1"]]), diffs)
+        self.assertNotIn(MARKET, self.data_source._pending_deltas)
+        self.assertEqual([{"method": "BOOK_SNAPSHOT", "params": [f"book:{MARKET}"]}], self._sent())
+
+    async def test_held_deltas_without_a_diff_queue_are_dropped(self):
+        self.data_source._pending_deltas[MARKET] = deque([delta(8, [])])
+        snapshots = asyncio.Queue()
+        await self.data_source._parse_order_book_snapshot_message(snapshot(seq=7), snapshots)
+        self.assertEqual((EPOCH, 7), self.data_source._book_seq[MARKET])
+
+    async def test_stale_delta_is_ignored(self):
         queue = asyncio.Queue()
-        await self.data_source._parse_order_book_diff_message(delta(8, [["bid", "0.08", "20"]]), queue)
-        self.assertTrue(queue.empty())
         await self.data_source._parse_order_book_snapshot_message(snapshot(seq=7), queue)
         self._drain(queue)
         await self.data_source._parse_order_book_diff_message(delta(7, [["bid", "0.08", "20"]]), queue)
+        self.assertTrue(queue.empty())
+        await self.data_source._parse_order_book_diff_message(dict(delta(8, []), market=""), queue)
         self.assertTrue(queue.empty())
 
     async def test_sequence_gap_requests_a_fresh_snapshot(self):

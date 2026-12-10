@@ -54,8 +54,13 @@ class PredictasiaxAPIUserStreamDataSource(UserStreamTrackerDataSource):
         token = await self._sign_in_token()
         ws: WSAssistant = await self._api_factory.get_ws_assistant()
         await ws.connect(ws_url=web_utils.wss_url(self._domain), ping_timeout=CONSTANTS.WS_PING_INTERVAL)
-        await ws.send(WSJSONRequest(payload={"method": "AUTH", "token": token}))
-        await asyncio.wait_for(self._wait_for_sign_in(ws), timeout=CONSTANTS.WS_AUTH_TIMEOUT)
+        try:
+            await ws.send(WSJSONRequest(payload={"method": "AUTH", "token": token}))
+            await asyncio.wait_for(self._wait_for_sign_in(ws), timeout=CONSTANTS.WS_AUTH_TIMEOUT)
+        except BaseException:
+            # The base class only learns of the socket once it is returned: close it here.
+            await ws.disconnect()
+            raise
         return ws
 
     async def _wait_for_sign_in(self, ws: WSAssistant):

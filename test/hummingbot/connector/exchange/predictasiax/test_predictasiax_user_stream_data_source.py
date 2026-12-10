@@ -85,8 +85,12 @@ class PredictasiaxUserStreamDataSourceTests(IsolatedAsyncioWrapperTestCase):
         ws_connect_mock.return_value = ws
         self.mocking_assistant.add_websocket_aiohttp_message(
             ws, json.dumps({"type": "auth_denied", "code": "invalid_token"}))
-        with self.assertRaises(ConnectionError):
-            await self.data_source._connected_websocket_assistant()
+        with patch("hummingbot.core.web_assistant.ws_assistant.WSAssistant.disconnect",
+                   new_callable=AsyncMock) as disconnect:
+            with self.assertRaises(ConnectionError):
+                await self.data_source._connected_websocket_assistant()
+        # The socket is closed here: the base class never got it.
+        disconnect.assert_awaited_once()
 
     @aioresponses()
     async def test_missing_token_raises(self, mock_api):

@@ -77,7 +77,8 @@ class PredictasiaxOrderEntry:
                     reply = await self._request(ws, method, params)
             except (ConnectionError, asyncio.TimeoutError) as e:
                 self.logger().warning(f"PredictAsiaX order entry: {method} got no reply ({e}); sending it again.")
-                await self._close()
+                # Only the socket this request used: a newer one may already serve other requests.
+                await self._close(ws)
                 continue
             code = str((reply.get("error") or {}).get("code") or "")
             if code in CONSTANTS.WS_ORDER_ENTRY_OFF_CODES:
@@ -100,13 +101,21 @@ class PredictasiaxOrderEntry:
 
     async def _request(self, ws: WSAssistant, method: str, params: Dict[str, Any]) -> Dict[str, Any]:
         async with self._in_flight:
+            # The socket may have closed, or been replaced, while the request waited for a slot.
+            # It is checked and the request registered with no await in between, so the reply is
+            # awaited in the pending map read by this socket's own reader.
+            if ws is not self._ws or self._reader is None or self._reader.done():
+                raise ConnectionError("order entry socket closed before the request was sent")
             req_id = next(self._ids)
             future = asyncio.get_running_loop().create_future()
             # Each socket has its own pending map: closing one fails only its own requests.
             pending = self._pending
             pending[req_id] = future
             try:
-                await ws.send(WSJSONRequest(payload={"method": method, "req_id": req_id, **params}))
+                try:
+                    await ws.send(WSJSONRequest(payload={"method": method, "req_id": req_id, **params}))
+                except RuntimeError as e:  # WSAssistant raises it when the socket is not connected
+                    raise ConnectionError(str(e)) from e
                 return await asyncio.wait_for(future, timeout=CONSTANTS.WS_ORDER_REPLY_TIMEOUT)
             finally:
                 pending.pop(req_id, None)
@@ -213,7 +222,10 @@ class PredictasiaxOrderEntry:
             if not future.done():
                 future.set_exception(ConnectionError("order entry socket closed"))
 
-    async def _close(self):
+    async def _close(self, only: Optional[WSAssistant] = None):
+        """Closes the socket, or nothing when `only` is given and is no longer the current socket."""
+        if only is not None and only is not self._ws:
+            return
         reader, self._reader = self._reader, None
         ws, self._ws = self._ws, None
         if reader is not None and not reader.done():
