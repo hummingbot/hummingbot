@@ -7,6 +7,7 @@ from hummingbot.core.data_type.common import TradeType
 from hummingbot.strategy_v2.executors.arbitrage_executor.data_types import ArbitrageExecutorConfig
 from hummingbot.strategy_v2.executors.dca_executor.data_types import DCAExecutorConfig
 from hummingbot.strategy_v2.executors.grid_executor.data_types import GridExecutorConfig
+from hummingbot.strategy_v2.executors.lp_amm_executor.data_types import LPAmmExecutorConfig
 from hummingbot.strategy_v2.executors.lp_executor.data_types import LPExecutorConfig
 from hummingbot.strategy_v2.executors.order_executor.data_types import OrderExecutorConfig
 from hummingbot.strategy_v2.executors.position_executor.data_types import PositionExecutorConfig
@@ -15,7 +16,7 @@ from hummingbot.strategy_v2.executors.xemm_executor.data_types import XEMMExecut
 from hummingbot.strategy_v2.models.base import RunnableStatus
 from hummingbot.strategy_v2.models.executors import CloseType
 
-AnyExecutorConfig = Union[PositionExecutorConfig, DCAExecutorConfig, GridExecutorConfig, XEMMExecutorConfig, ArbitrageExecutorConfig, OrderExecutorConfig, TWAPExecutorConfig, LPExecutorConfig]
+AnyExecutorConfig = Union[PositionExecutorConfig, DCAExecutorConfig, GridExecutorConfig, XEMMExecutorConfig, ArbitrageExecutorConfig, OrderExecutorConfig, TWAPExecutorConfig, LPExecutorConfig, LPAmmExecutorConfig]
 
 
 class ExecutorInfo(BaseModel):
@@ -28,6 +29,9 @@ class ExecutorInfo(BaseModel):
     net_pnl_quote: Decimal
     cum_fees_quote: Decimal
     filled_amount_quote: Decimal
+    # Trading volume generated, in quote. Defaults to filled_amount_quote, which is the
+    # same number for any executor that places orders. An LP executor overrides it: its
+    # filled amount is the capital it deposited, and a deposit trades nothing.
     is_active: bool
     is_trading: bool
     custom_info: Dict
