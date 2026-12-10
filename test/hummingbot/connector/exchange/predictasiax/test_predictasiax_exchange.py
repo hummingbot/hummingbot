@@ -467,10 +467,37 @@ class PredictasiaxExchangeTests(IsolatedAsyncioWrapperTestCase):
     @aioresponses()
     async def test_order_missing_from_list(self, mock_api):
         order = self._track()
+        order_url = web_utils.private_rest_url(CONSTANTS.ORDER_PATH_URL.format(EXCHANGE_ORDER_ID))
         mock_api.get(ORDERS_URL, body=env({"orders": [], "next_cursor": None}))
+        mock_api.get(order_url, status=404, body=json.dumps({"ok": False, "error": {"code": "NOT_FOUND"}}),
+                     repeat=True)
         with self.assertRaisesRegex(IOError, "ORDER_NOT_FOUND"):
             await self.exchange._request_order_status(order)
         self.assertEqual([], await self.exchange._all_trade_updates_for_order(order))
+
+    @aioresponses()
+    async def test_order_beyond_the_list_is_read_by_id(self, mock_api):
+        # A long-resting order can fall behind more newer orders than the list is read for.
+        order = self._track()
+        order_url = web_utils.private_rest_url(CONSTANTS.ORDER_PATH_URL.format(EXCHANGE_ORDER_ID))
+        mock_api.get(ORDERS_URL, body=env({"orders": [{"id": "newer"}], "next_cursor": None}), repeat=True)
+        mock_api.get(order_url, body=env({"id": EXCHANGE_ORDER_ID, "status": "OPEN", "filled_size": "0",
+                                          "updated_at_ms": 1796278100000}))
+        update = await self.exchange._request_order_status(order)
+        self.assertEqual(OrderState.OPEN, update.new_state)
+        # Any other error is not taken for a missing order.
+        mock_api.get(order_url, status=503, body=json.dumps({"ok": False}))
+        with self.assertRaises(IOError) as error:
+            await self.exchange._request_order_status(order)
+        self.assertFalse(self.exchange._is_order_not_found_during_status_update_error(error.exception))
+        mock_api.get(order_url, body=env({"id": "another"}))
+        self.assertIsNone(await self.exchange._order_row(order))
+
+    def test_balances_count_orders_placed_since_the_last_read(self):
+        self.assertFalse(self.exchange.real_time_balance_update)
+        self.exchange._account_available_balances["USDT"] = Decimal("10")
+        self._track(client_id="PAXB30", price="0.5", amount="4")
+        self.assertEqual(Decimal("8"), self.exchange.get_available_balance("USDT"))
 
     async def test_order_without_exchange_id(self):
         order = self._track(exchange_order_id=None)

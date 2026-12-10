@@ -73,6 +73,8 @@ class PredictasiaxExchange(ExchangePyBase):
         # client order id -> (trading pair, rule, relaxed rule) while a relaxed rule is in place
         self._relaxed_rules: Dict[str, Tuple[str, TradingRule, TradingRule]] = {}
         super().__init__(balance_asset_limit, rate_limits_share_pct)
+        # Balances are read over REST: orders placed since the last read are taken off them.
+        self.real_time_balance_update = False
         # Orders and cancels go on the signed-in WebSocket when the key may use it (builder
         # accounts), and over REST otherwise; see PredictasiaxOrderEntry.
         self._order_entry: Optional[PredictasiaxOrderEntry] = (
@@ -584,6 +586,21 @@ class PredictasiaxExchange(ExchangePyBase):
         for row in await self._order_rows(market_id, since_ms):
             if str(row.get("id")) == order.exchange_order_id:
                 return row
+        # Not among the market's orders read since its creation (the list is read up to MAX_PAGES
+        # pages, newest first, so a long-resting order can fall behind newer ones): read it by id.
+        try:
+            response = await self._api_get(
+                path_url=CONSTANTS.ORDER_PATH_URL.format(order.exchange_order_id),
+                is_auth_required=True,
+                limit_id=CONSTANTS.ORDERS_PATH_URL,
+            )
+        except IOError as e:
+            if "HTTP status is 404" in str(e):
+                return None
+            raise
+        row = web_utils.response_data(response)
+        if isinstance(row, dict) and str(row.get("id")) == order.exchange_order_id:
+            return row
         return None
 
     @staticmethod
