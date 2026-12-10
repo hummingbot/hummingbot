@@ -465,6 +465,36 @@ class PredictasiaxExchangeTests(IsolatedAsyncioWrapperTestCase):
         self.assertEqual({"market_id": MARKET, "from_ms": 1796278000000 - 120000, "limit": 200}, params)
 
     @aioresponses()
+    async def test_lists_are_read_to_the_last_page(self, mock_api):
+        # No page cap: 60 pages of markets are all read.
+        for i in range(59):
+            mock_api.get(MARKETS_URL, body=env({"markets": [{"id": f"m{i}"}], "page": {"next_cursor": f"c{i}"}}))
+        mock_api.get(MARKETS_URL, body=env({"markets": [{"id": "last"}], "page": {"next_cursor": None}}))
+        markets = await self.exchange.fetch_all_markets()
+        self.assertEqual(60, len(markets))
+        self.assertEqual("last", markets[-1]["id"])
+
+    @aioresponses()
+    async def test_a_repeated_cursor_ends_the_read(self, mock_api):
+        mock_api.get(ORDERS_URL, body=env({"orders": [{"id": "a"}], "next_cursor": "same"}), repeat=True)
+        rows = await self.exchange._read_pages(CONSTANTS.ORDERS_PATH_URL, {"limit": 1}, "orders",
+                                               is_auth_required=True)
+        self.assertEqual(2, len(rows))
+        self.assertTrue(self._is_logged("WARNING", "returned cursor same twice"))
+
+    @aioresponses()
+    async def test_fill_recovery_stops_once_the_missing_size_is_listed(self, mock_api):
+        order = self._track()
+        row = {"id": EXCHANGE_ORDER_ID, "price": "0.42", "size": "10", "filled_size": "1", "status": "PARTIAL"}
+        mock_api.get(ORDERS_URL, body=env({"orders": [row], "next_cursor": None}))
+        newest = {"trade_id": "t_new", "order_id": EXCHANGE_ORDER_ID, "role": "maker", "price": "0.42",
+                  "size": "1", "fee_usdt": "0"}
+        mock_api.get(FILLS_URL, body=env({"fills": [newest], "next_cursor": "older"}))
+        trades = await self.exchange._all_trade_updates_for_order(order)
+        self.assertEqual(["t_new"], [t.trade_id for t in trades])
+        self.assertEqual(1, sum(len(c) for (m, url), c in mock_api.requests.items() if "/v1/fills" in str(url)))
+
+    @aioresponses()
     async def test_order_missing_from_list(self, mock_api):
         order = self._track()
         order_url = web_utils.private_rest_url(CONSTANTS.ORDER_PATH_URL.format(EXCHANGE_ORDER_ID))

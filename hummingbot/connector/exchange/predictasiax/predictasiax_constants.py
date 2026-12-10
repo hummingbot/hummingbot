@@ -64,7 +64,6 @@ DUPLICATE_RESEND_DELAY = 0.5
 
 MARKETS_PAGE_LIMIT = 100
 ORDERS_PAGE_LIMIT = 200
-MAX_PAGES = 50
 
 # Order states reported by /v1/orders
 ORDER_STATE = {

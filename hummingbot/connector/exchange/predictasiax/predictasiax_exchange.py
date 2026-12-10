@@ -4,7 +4,7 @@ import math
 import re
 import time
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from bidict import bidict
 
@@ -143,21 +143,38 @@ class PredictasiaxExchange(ExchangePyBase):
         market_id, outcome = symbol.rsplit(CONSTANTS.SYMBOL_SEPARATOR, 1)
         return market_id, outcome
 
-    async def fetch_all_markets(self) -> List[Dict[str, Any]]:
-        markets: List[Dict[str, Any]] = []
+    async def _read_pages(
+        self,
+        path_url: str,
+        params: Dict[str, Any],
+        items_key: str,
+        is_auth_required: bool = False,
+        enough: Optional[Callable[[List[Dict[str, Any]]], bool]] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        Every item of a keyset-paged list: `next_cursor` is passed back as `cursor` until it is
+        null (market list: `page.next_cursor`). Stops early once `enough(items)` is true. A cursor
+        the server already returned ends the read, so a server fault cannot loop it forever.
+        """
+        items: List[Dict[str, Any]] = []
+        seen = set()
         cursor = None
-        for _ in range(CONSTANTS.MAX_PAGES):
-            params = {"limit": CONSTANTS.MARKETS_PAGE_LIMIT}
-            if cursor:
-                params["cursor"] = cursor
-            response = await self._api_get(path_url=CONSTANTS.MARKETS_PATH_URL, params=params,
-                                           limit_id=CONSTANTS.MARKETS_PATH_URL)
+        while True:
+            page_params = dict(params, cursor=cursor) if cursor else dict(params)
+            response = await self._api_get(path_url=path_url, params=page_params,
+                                           is_auth_required=is_auth_required, limit_id=path_url)
             data = web_utils.response_data(response) or {}
-            markets.extend(data.get("markets") or [])
-            cursor = (data.get("page") or {}).get("next_cursor")
-            if not cursor:
-                break
-        return markets
+            items.extend(data.get(items_key) or [])
+            cursor = data.get("next_cursor") or (data.get("page") or {}).get("next_cursor")
+            if not cursor or (enough is not None and enough(items)):
+                return items
+            if cursor in seen:
+                self.logger().warning(f"{path_url} returned cursor {cursor} twice; stopped reading it.")
+                return items
+            seen.add(cursor)
+
+    async def fetch_all_markets(self) -> List[Dict[str, Any]]:
+        return await self._read_pages(CONSTANTS.MARKETS_PATH_URL, {"limit": CONSTANTS.MARKETS_PAGE_LIMIT}, "markets")
 
     async def _make_trading_pairs_request(self) -> Any:
         return {"markets": await self.fetch_all_markets()}
@@ -417,27 +434,14 @@ class PredictasiaxExchange(ExchangePyBase):
                               f"({len(fills)} listed); the rest are read on the next order update.")
         return fills
 
-    async def _order_fills(self, exchange_order_id: str) -> List[Dict[str, Any]]:
-        """Every fill of one order listed by GET /v1/fills, with its role, price and fee."""
-        fills: List[Dict[str, Any]] = []
-        cursor = None
-        for _ in range(CONSTANTS.MAX_PAGES):
-            params: Dict[str, Any] = {"order_id": exchange_order_id, "limit": CONSTANTS.FILLS_PAGE_LIMIT}
-            if cursor:
-                params["cursor"] = cursor
-            response = await self._api_get(
-                path_url=CONSTANTS.FILLS_PATH_URL,
-                params=params,
-                is_auth_required=True,
-                limit_id=CONSTANTS.FILLS_PATH_URL,
-            )
-            data = web_utils.response_data(response) or {}
-            fills.extend(f for f in data.get("fills") or []
-                         if str(f.get("order_id") or exchange_order_id) == exchange_order_id)
-            cursor = data.get("next_cursor")
-            if not cursor:
-                break
-        return fills
+    async def _order_fills(
+        self, exchange_order_id: str, enough: Optional[Callable[[List[Dict[str, Any]]], bool]] = None,
+    ) -> List[Dict[str, Any]]:
+        """The fills of one order listed by GET /v1/fills (newest first), with role, price and fee."""
+        rows = await self._read_pages(
+            CONSTANTS.FILLS_PATH_URL, {"order_id": exchange_order_id, "limit": CONSTANTS.FILLS_PAGE_LIMIT},
+            "fills", is_auth_required=True, enough=enough)
+        return [f for f in rows if str(f.get("order_id") or exchange_order_id) == exchange_order_id]
 
     async def _place_order_and_process_update(self, order: InFlightOrder, **kwargs) -> str:
         self._restore_trading_rule(order.client_order_id)
@@ -558,19 +562,10 @@ class PredictasiaxExchange(ExchangePyBase):
             now = self._time()
             if not force and cached is not None and now - cached[0] < ORDER_ROWS_TTL and cached[1] <= since_ms:
                 return cached[2]
-            rows: List[Dict[str, Any]] = []
-            cursor = None
-            for _ in range(CONSTANTS.MAX_PAGES):
-                params = {"market_id": market_id, "from_ms": since_ms, "limit": CONSTANTS.ORDERS_PAGE_LIMIT}
-                if cursor:
-                    params["cursor"] = cursor
-                response = await self._api_get(path_url=CONSTANTS.ORDERS_PATH_URL, params=params,
-                                               is_auth_required=True, limit_id=CONSTANTS.ORDERS_PATH_URL)
-                data = web_utils.response_data(response) or {}
-                rows.extend(data.get("orders") or [])
-                cursor = data.get("next_cursor")
-                if not cursor:
-                    break
+            rows = await self._read_pages(
+                CONSTANTS.ORDERS_PATH_URL,
+                {"market_id": market_id, "from_ms": since_ms, "limit": CONSTANTS.ORDERS_PAGE_LIMIT},
+                "orders", is_auth_required=True)
             self._order_rows_cache[market_id] = (now, since_ms, rows)
             return rows
 
@@ -586,8 +581,8 @@ class PredictasiaxExchange(ExchangePyBase):
         for row in await self._order_rows(market_id, since_ms):
             if str(row.get("id")) == order.exchange_order_id:
                 return row
-        # Not among the market's orders read since its creation (the list is read up to MAX_PAGES
-        # pages, newest first, so a long-resting order can fall behind newer ones): read it by id.
+        # Not among the market's orders listed since its creation (not listed yet, or no longer):
+        # read it by id.
         try:
             response = await self._api_get(
                 path_url=CONSTANTS.ORDER_PATH_URL.format(order.exchange_order_id),
@@ -645,8 +640,18 @@ class PredictasiaxExchange(ExchangePyBase):
         filled = Decimal(str(row.get("filled_size") or 0))
         if filled - order.executed_amount_base <= FILL_EPSILON:
             return []
+        missing = filled - order.executed_amount_base
+        known = set(order.order_fills)
+
+        def enough(rows: List[Dict[str, Any]]) -> bool:
+            # Fills are listed newest first: stop once the new ones add up to what is missing.
+            new = sum(Decimal(str(r.get("size") or 0)) for r in rows
+                      if r.get("trade_id") and str(r["trade_id"]) not in known
+                      and str(r.get("order_id") or order.exchange_order_id) == order.exchange_order_id)
+            return new >= missing - FILL_EPSILON
+
         updates = []
-        for fill in await self._order_fills(order.exchange_order_id):
+        for fill in await self._order_fills(order.exchange_order_id, enough=enough):
             size = Decimal(str(fill.get("size") or 0))
             price = Decimal(str(fill.get("price") or 0))
             if size <= 0 or price <= 0 or not fill.get("trade_id"):
@@ -754,23 +759,15 @@ class PredictasiaxExchange(ExchangePyBase):
     async def _open_sell_commitments(self) -> Dict[Tuple[str, str], Decimal]:
         """Shares the account has offered in resting sell orders, by (market, outcome)."""
         committed: Dict[Tuple[str, str], Decimal] = {}
-        cursor = None
-        for _ in range(CONSTANTS.MAX_PAGES):
-            params = {"status": CONSTANTS.OPEN_ORDER_STATUSES, "limit": CONSTANTS.ORDERS_PAGE_LIMIT}
-            if cursor:
-                params["cursor"] = cursor
-            response = await self._api_get(path_url=CONSTANTS.ORDERS_PATH_URL, params=params,
-                                           is_auth_required=True, limit_id=CONSTANTS.ORDERS_PATH_URL)
-            data = web_utils.response_data(response) or {}
-            for row in data.get("orders") or []:
-                if str(row.get("action") or "").upper() != "SELL":
-                    continue
-                key = (str(row.get("market_id")), str(row.get("side") or "").upper())
-                remaining = Decimal(str(row.get("size") or 0)) - Decimal(str(row.get("filled_size") or 0))
-                committed[key] = committed.get(key, s_decimal_0) + max(remaining, s_decimal_0)
-            cursor = data.get("next_cursor")
-            if not cursor:
-                break
+        rows = await self._read_pages(
+            CONSTANTS.ORDERS_PATH_URL, {"status": CONSTANTS.OPEN_ORDER_STATUSES, "limit": CONSTANTS.ORDERS_PAGE_LIMIT},
+            "orders", is_auth_required=True)
+        for row in rows:
+            if str(row.get("action") or "").upper() != "SELL":
+                continue
+            key = (str(row.get("market_id")), str(row.get("side") or "").upper())
+            remaining = Decimal(str(row.get("size") or 0)) - Decimal(str(row.get("filled_size") or 0))
+            committed[key] = committed.get(key, s_decimal_0) + max(remaining, s_decimal_0)
         return committed
 
     async def _update_balances(self):
