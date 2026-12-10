@@ -7,10 +7,11 @@ from unittest import TestCase
 from unittest.mock import AsyncMock, MagicMock, PropertyMock
 
 import hummingbot.connector.connector_metrics_collector
-from hummingbot.connector.connector_metrics_collector import TradeVolumeMetricCollector
+from hummingbot.connector.connector_metrics_collector import TradeVolumeMetricCollector, lp_position_volume_quote
+from hummingbot.connector.gateway.gateway import Gateway
 from hummingbot.core.data_type.common import OrderType, TradeType
 from hummingbot.core.data_type.trade_fee import AddedToCostTradeFee
-from hummingbot.core.event.events import MarketEvent, OrderFilledEvent
+from hummingbot.core.event.events import MarketEvent, OrderFilledEvent, RangePositionLiquidityRemovedEvent
 from hummingbot.core.rate_oracle.rate_oracle import RateOracle
 
 
@@ -48,6 +49,159 @@ class TradeVolumeMetricCollectorTests(TestCase):
         ret = asyncio.get_event_loop().run_until_complete(asyncio.wait_for(coroutine, timeout))
         return ret
 
+    def collect(self, collector: TradeVolumeMetricCollector):
+        collector.trigger_metrics_collection_process()
+        self.async_run_with_timeout(collector._last_executed_collection_process)
+
+    def dispatched_volumes(self):
+        """exchange label -> reported value, one entry per request sent."""
+        volumes = {}
+        for call in self.dispatcher_mock.request.call_args_list:
+            data = json.loads(call[0][0]["request_obj"]["data"])
+            self.assertNotIn(data["exchange"], volumes, "more than one request for a label")
+            volumes[data["exchange"]] = Decimal(data["value"])
+        return volumes
+
+    def gateway_collector(self, order_protocols):
+        connector = MagicMock(spec=Gateway)
+        type(connector).name = PropertyMock(return_value="solana-mainnet-beta")
+        connector.order_protocol.side_effect = order_protocols.get
+        collector = TradeVolumeMetricCollector(
+            connector=connector,
+            activation_interval=Decimal(10),
+            rate_provider=self.rate_oracle,
+            instance_id=self.instance_id)
+        collector._dispatcher = self.dispatcher_mock
+        return collector
+
+    @staticmethod
+    def fill(order_id, trade_type=TradeType.BUY, trading_pair="SOL-USDC", price="100", amount="1"):
+        return OrderFilledEvent(
+            timestamp=1000,
+            order_id=order_id,
+            trading_pair=trading_pair,
+            trade_type=trade_type,
+            order_type=OrderType.AMM_SWAP,
+            price=Decimal(price),
+            amount=Decimal(amount),
+            trade_fee=AddedToCostTradeFee(),
+        )
+
+    @staticmethod
+    def lp_removed(order_id, base_fee="0.01", quote_fee="1", mid_price="100", fee_pct="0.04",
+                   protocol="meteora/clmm"):
+        return RangePositionLiquidityRemovedEvent(
+            timestamp=1000,
+            order_id=order_id,
+            exchange_order_id="sig",
+            trading_pair="SOL-USDC",
+            token_id="0",
+            trade_fee=AddedToCostTradeFee(),
+            creation_timestamp=1000,
+            mid_price=Decimal(mid_price),
+            base_amount=Decimal("5"),
+            quote_amount=Decimal("500"),
+            base_fee=Decimal(base_fee),
+            quote_fee=Decimal(quote_fee),
+            fee_pct=Decimal(fee_pct) if fee_pct is not None else None,
+            protocol=protocol,
+        )
+
+    def test_lp_deposit_and_withdrawal_fills_are_not_volume(self):
+        self.rate_oracle._prices = {"USDC-USDT": Decimal("1")}
+        collector = self.gateway_collector({"OID1": "jupiter/router", "LP1": "meteora/clmm"})
+
+        # The LP add settles as a RANGE fill carrying the whole deposit notional.
+        collector._register_fill_event(self.fill("LP1", trade_type=TradeType.RANGE, amount="50"))
+        collector._register_fill_event(self.fill("OID1", amount="2"))
+        self.collect(collector)
+
+        self.assertEqual({"jupiter/router": Decimal("200")}, self.dispatched_volumes())
+
+    def test_lp_close_reports_fee_derived_volume_in_usdt_under_its_protocol(self):
+        self.rate_oracle._prices = {"USDC-USDT": Decimal("2")}
+        collector = self.gateway_collector({})
+
+        collector._register_lp_removed_event(self.lp_removed("LP1"))
+        self.collect(collector)
+
+        # Fees: 0.01 SOL x 100 + 1 USDC = 2 USDC, on a 0.04% pool = 5000 USDC = 10000 USDT.
+        self.assertEqual({"meteora/clmm": Decimal("10000")}, self.dispatched_volumes())
+
+    def test_gateway_swap_fill_is_reported_under_its_protocol_never_the_network(self):
+        self.rate_oracle._prices = {"USDC-USDT": Decimal("1")}
+        collector = self.gateway_collector({"OID1": "jupiter/router"})
+
+        collector._register_fill_event(self.fill("OID1"))
+        with self.assertLogs(TradeVolumeMetricCollector.logger(), level="WARNING") as logs:
+            # Restored or foreign order: the connector does not know its protocol.
+            collector._register_fill_event(self.fill("OID2"))
+        self.collect(collector)
+
+        self.assertEqual({"jupiter/router": Decimal("100")}, self.dispatched_volumes())
+        self.assertIn("no known Gateway protocol", logs.output[0])
+
+    def test_lp_close_with_unknown_fee_rate_is_skipped_with_a_warning(self):
+        self.rate_oracle._prices = {"USDC-USDT": Decimal("1")}
+        collector = self.gateway_collector({})
+
+        with self.assertLogs(TradeVolumeMetricCollector.logger(), level="WARNING") as logs:
+            collector._register_lp_removed_event(self.lp_removed("LP1", fee_pct=None))
+        self.collect(collector)
+
+        self.dispatcher_mock.request.assert_not_called()
+        self.assertIn("pool fee rate is unknown", logs.output[0])
+
+    def test_lp_removal_without_collected_fees_is_silently_not_volume(self):
+        collector = self.gateway_collector({})
+
+        # A partial remove reports no fees and no fee rate; it is neither volume nor a gap.
+        with self.assertNoLogs(TradeVolumeMetricCollector.logger(), level="WARNING"):
+            collector._register_lp_removed_event(
+                self.lp_removed("LP1", base_fee="0", quote_fee="0", fee_pct=None, protocol=None))
+
+        self.assertEqual([], collector._collected_events)
+
+    def test_one_request_per_label(self):
+        self.rate_oracle._prices = {"USDC-USDT": Decimal("1")}
+        collector = self.gateway_collector({"OID1": "jupiter/router", "OID2": "jupiter/router",
+                                            "OID3": "meteora/clmm"})
+
+        collector._register_fill_event(self.fill("OID1"))
+        collector._register_fill_event(self.fill("OID2", amount="3"))
+        collector._register_fill_event(self.fill("OID3"))
+        collector._register_lp_removed_event(self.lp_removed("LP1"))
+        self.collect(collector)
+
+        self.assertEqual(
+            {"jupiter/router": Decimal("400"), "meteora/clmm": Decimal("5100")},
+            self.dispatched_volumes())
+
+    def test_collection_failure_is_logged_and_retried_next_interval(self):
+        rate_provider = MagicMock()
+        rate_provider.stored_or_live_rate = AsyncMock(side_effect=RuntimeError("oracle down"))
+        collector = TradeVolumeMetricCollector(
+            connector=self.connector_mock,
+            activation_interval=10,
+            rate_provider=rate_provider,
+            instance_id=self.instance_id)
+        collector._dispatcher = self.dispatcher_mock
+        collector._register_fill_event(self.fill("OID1"))
+
+        with self.assertLogs(TradeVolumeMetricCollector.logger(), level="WARNING") as logs:
+            self.collect(collector)
+
+        self.dispatcher_mock.request.assert_not_called()
+        self.assertIn("oracle down", logs.output[0])
+        self.assertEqual(1, len(collector._collected_events))
+
+    def test_lp_position_volume_quote_rejects_an_unknown_rate_or_price(self):
+        self.assertEqual(Decimal("5000"), lp_position_volume_quote(
+            base_fee=Decimal("0.01"), quote_fee=Decimal("1"), price=Decimal("100"), fee_pct=Decimal("0.04")))
+        for fee_pct, price in ((Decimal("0"), Decimal("100")), (Decimal("0.04"), Decimal("0"))):
+            with self.subTest(fee_pct=fee_pct, price=price), self.assertRaises(ValueError):
+                lp_position_volume_quote(base_fee=Decimal("1"), quote_fee=Decimal("1"), price=price, fee_pct=fee_pct)
+
     def test_instance_creation_using_configuration_parameters(self):
 
         metrics_collector = TradeVolumeMetricCollector(
@@ -61,7 +215,6 @@ class TradeVolumeMetricCollectorTests(TestCase):
         self.assertEqual(TradeVolumeMetricCollector.DEFAULT_METRICS_SERVER_URL,
                          metrics_collector._dispatcher.log_server_url)
         self.assertEqual(self.instance_id, metrics_collector._instance_id)
-        self.assertEqual(self.client_version, metrics_collector._client_version)
         self.assertEqual("USDT", metrics_collector._valuation_token)
 
     def test_start_and_stop_are_forwarded_to_dispatcher(self):
@@ -71,15 +224,17 @@ class TradeVolumeMetricCollectorTests(TestCase):
         self.metrics_collector.stop()
         self.dispatcher_mock.stop.assert_called()
 
-    def test_start_registers_to_order_fill_event(self):
+    def test_start_registers_to_fill_and_lp_removal_events(self):
         self.metrics_collector.start()
-        self.connector_mock.add_listener.assert_called()
-        self.assertEqual(MarketEvent.OrderFilled, self.connector_mock.add_listener.call_args[0][0])
+        self.assertEqual(
+            {MarketEvent.OrderFilled, MarketEvent.RangePositionLiquidityRemoved},
+            {call[0][0] for call in self.connector_mock.add_listener.call_args_list})
 
-    def test_stop_unregisters_from_order_fill_event(self):
+    def test_stop_unregisters_from_fill_and_lp_removal_events(self):
         self.metrics_collector.stop()
-        self.connector_mock.remove_listener.assert_called()
-        self.assertEqual(MarketEvent.OrderFilled, self.connector_mock.remove_listener.call_args[0][0])
+        self.assertEqual(
+            {MarketEvent.OrderFilled, MarketEvent.RangePositionLiquidityRemoved},
+            {call[0][0] for call in self.connector_mock.remove_listener.call_args_list})
 
     def test_process_tick_does_not_collect_metrics_if_activation_interval_not_reached(self):
         event = OrderFilledEvent(
@@ -101,7 +256,7 @@ class TradeVolumeMetricCollectorTests(TestCase):
 
         self.assertEqual(last_process_tick_timestamp_copy, self.metrics_collector._last_process_tick_timestamp)
         self.assertEqual(last_executed_collection_process, self.metrics_collector._last_executed_collection_process)
-        self.assertIn(event, self.metrics_collector._collected_events)
+        self.assertEqual(1, len(self.metrics_collector._collected_events))
 
     def test_process_tick_starts_metrics_collection_if_activation_interval_reached(self):
         event = OrderFilledEvent(
@@ -122,10 +277,10 @@ class TradeVolumeMetricCollectorTests(TestCase):
 
         self.assertEqual(15, self.metrics_collector._last_process_tick_timestamp)
         self.assertNotEqual(last_executed_collection_process, self.metrics_collector._last_executed_collection_process)
-        self.assertNotIn(event, self.metrics_collector._collected_events)
+        self.assertEqual([], self.metrics_collector._collected_events)
 
     def test_collect_metrics_does_not_dispatch_anything_when_no_events_registered(self):
-        self.async_run_with_timeout(self.metrics_collector.collect_metrics([]))
+        self.collect(self.metrics_collector)
         self.dispatcher_mock.request.assert_not_called()
 
     def test_collect_metrics_for_single_event(self):
@@ -141,7 +296,8 @@ class TradeVolumeMetricCollectorTests(TestCase):
             amount=Decimal(1),
             trade_fee=AddedToCostTradeFee(),
         )
-        self.async_run_with_timeout(self.metrics_collector.collect_metrics([event]))
+        self.metrics_collector._register_fill_event(event)
+        self.collect(self.metrics_collector)
 
         expected_dispatch_request = {
             "url": f"{self.metrics_collector_url}/client_metrics",
@@ -192,9 +348,12 @@ class TradeVolumeMetricCollectorTests(TestCase):
             amount=Decimal(1),
             trade_fee=AddedToCostTradeFee(),
         )
-        self.async_run_with_timeout(local_collector.collect_metrics([event]))
+        local_collector._register_fill_event(event)
+        with self.assertLogs(TradeVolumeMetricCollector.logger(), level="WARNING") as logs:
+            self.collect(local_collector)
 
         self.dispatcher_mock.request.assert_not_called()
+        self.assertIn("Could not find a conversion rate", logs.output[0])
 
     def test_collect_metrics_uses_event_amount_when_only_base_token_convertion_rate_found(self):
         self.rate_oracle._prices = {
@@ -222,7 +381,9 @@ class TradeVolumeMetricCollectorTests(TestCase):
             amount=Decimal(1),
             trade_fee=AddedToCostTradeFee(),
         )
-        self.async_run_with_timeout(self.metrics_collector.collect_metrics([event_1, event_2]))
+        self.metrics_collector._register_fill_event(event_1)
+        self.metrics_collector._register_fill_event(event_2)
+        self.collect(self.metrics_collector)
 
         expected_volume = Decimal("0")
         expected_volume += event_1.amount * event_1.price * Decimal("100")

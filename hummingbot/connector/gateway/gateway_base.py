@@ -992,7 +992,8 @@ class GatewayBase(ConnectorBase):
                              amount: Decimal = s_decimal_0,
                              gas_price: Decimal = s_decimal_0,
                              is_approval: bool = False,
-                             order_type: OrderType = OrderType.AMM_SWAP):
+                             order_type: OrderType = OrderType.AMM_SWAP,
+                             protocol: Optional[str] = None):
         """
         Starts tracking an order by adding it to ClientOrderTracker and emitting OrderCreated event.
         """
@@ -1006,7 +1007,8 @@ class GatewayBase(ConnectorBase):
             amount=amount,
             gas_price=gas_price,
             creation_timestamp=self.current_timestamp,
-            initial_state=OrderState.PENDING_APPROVAL if is_approval else OrderState.PENDING_CREATE
+            initial_state=OrderState.PENDING_APPROVAL if is_approval else OrderState.PENDING_CREATE,
+            protocol=protocol,
         )
         self._order_tracker.start_tracking_order(order)
 
@@ -1016,6 +1018,15 @@ class GatewayBase(ConnectorBase):
             self._order_tracker._trigger_created_event(order)
             # Transition to OPEN state to prevent duplicate OrderCreated from process_order_update
             order.current_state = OrderState.OPEN
+
+    def order_protocol(self, order_id: str) -> Optional[str]:
+        """The "connector/type" protocol an order was sent to, or None when it is unknown.
+
+        Reads the tracker, which still holds a completed order for a while, so this answers
+        for an order whose fill event is being handled right now.
+        """
+        order = self._order_tracker.fetch_order(client_order_id=order_id)
+        return order.protocol if order is not None else None
 
     def stop_tracking_order(self, order_id: str):
         """

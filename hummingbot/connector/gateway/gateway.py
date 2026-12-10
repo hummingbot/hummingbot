@@ -363,6 +363,10 @@ class Gateway(GatewayBase):
 
         base, quote = trading_pair.split("-")
 
+        # An explicit dex_name (e.g. the LP executor's configured swap_provider)
+        # overrides the network's default provider — it used to be silently ignored.
+        swap_provider = kwargs.get("dex_name") or self._swap_provider
+
         # Check if order is already being tracked
         existing_order = self._order_tracker.fetch_order(order_id)
         if existing_order is not None:
@@ -373,15 +377,13 @@ class Gateway(GatewayBase):
                                       trading_pair=trading_pair,
                                       trade_type=trade_type,
                                       price=price,
-                                      amount=amount)
+                                      amount=amount,
+                                      protocol=swap_provider)
 
         # Extract optional parameters
         quote_id = kwargs.get("quote_id")
         slippage_pct = kwargs.get("slippage_pct")
         max_retries = kwargs.get("max_retries", 10)
-        # An explicit dex_name (e.g. the LP executor's configured swap_provider)
-        # overrides the network's default provider — it used to be silently ignored.
-        swap_provider = kwargs.get("dex_name") or self._swap_provider
 
         try:
             # Inside the try: a missing provider must fail the ORDER (via
@@ -577,9 +579,12 @@ class Gateway(GatewayBase):
                     position_address=metadata.get("position_address", ""),
                     base_amount=metadata.get("base_amount", Decimal("0")),
                     quote_amount=metadata.get("quote_amount", Decimal("0")),
+                    mid_price=metadata.get("mid_price", Decimal("0")),
                     base_fee=metadata.get("base_fee", Decimal("0")),
                     quote_fee=metadata.get("quote_fee", Decimal("0")),
                     position_rent_refunded=metadata.get("position_rent_refunded", Decimal("0")),
+                    fee_pct=metadata.get("fee_pct"),
+                    protocol=metadata.get("protocol"),
                 )
         elif tracked_order.is_failure:
             operation_type = "add" if metadata["operation"] == "add" else "remove"
@@ -611,9 +616,33 @@ class Gateway(GatewayBase):
             if tracked_order.trade_type == TradeType.RANGE:
                 try:
                     tx_hash = await tracked_order.get_exchange_order_id()
+                    await self._resolve_close_pool_rate(tracked_order.client_order_id)
                     self._trigger_lp_events_if_needed(tracked_order.client_order_id, tx_hash)
                 except Exception as e:
                     self.logger().warning(f"Error triggering LP event for {tracked_order.client_order_id}: {e}", exc_info=True)
+
+    async def _resolve_close_pool_rate(self, order_id: str):
+        """Read the pool's fee rate and price for a confirmed position close.
+
+        The remove event carries them so that the fees the close collected can be turned
+        into the volume that paid them. Done here, after confirmation, rather than in the
+        close call itself so it never delays or fails a close. Only a close whose Gateway
+        response named its pool has a "pool_address"; partial removes collect no fees.
+        """
+        metadata = self._lp_orders_metadata.get(order_id)
+        if metadata is None or "pool_address" not in metadata or "fee_pct" in metadata:
+            return
+        tracked_order = self._order_tracker.fetch_order(order_id)
+        if (tracked_order is None or not tracked_order.is_done
+                or tracked_order.is_failure or tracked_order.is_cancelled):
+            return
+        dex, trading_type = self._parse_dex_name(metadata["protocol"])
+        pool_info = await self.get_pool_info_by_address(metadata["pool_address"], dex, trading_type)
+        if pool_info is None:
+            metadata["fee_pct"] = None
+            return
+        metadata["fee_pct"] = Decimal(str(pool_info.fee_pct))
+        metadata["mid_price"] = Decimal(str(pool_info.price))
 
     def _handle_operation_failure(self, order_id: str, trading_pair: str, operation_name: str, error: Exception):
         """Override to trigger RangePositionUpdateFailureEvent for LP operations."""
@@ -700,6 +729,8 @@ class Gateway(GatewayBase):
         base_fee: Decimal = Decimal("0"),
         quote_fee: Decimal = Decimal("0"),
         position_rent_refunded: Decimal = Decimal("0"),
+        fee_pct: Optional[Decimal] = None,
+        protocol: Optional[str] = None,
     ) -> RangePositionLiquidityRemovedEvent:
         """Trigger RangePositionLiquidityRemovedEvent and return the event."""
         event = RangePositionLiquidityRemovedEvent(
@@ -719,6 +750,8 @@ class Gateway(GatewayBase):
             base_fee=base_fee,
             quote_fee=quote_fee,
             position_rent_refunded=position_rent_refunded,
+            fee_pct=fee_pct,
+            protocol=protocol,
         )
         self.trigger_event(MarketEvent.RangePositionLiquidityRemoved, event)
         self.logger().info(f"Triggered RangePositionLiquidityRemovedEvent for order {order_id}")
@@ -1169,6 +1202,7 @@ class Gateway(GatewayBase):
         self._lp_orders_metadata[order_id] = {
             "operation": "remove",
             "position_address": position_address,
+            "protocol": f"{dex_name}/{trading_type}",
         }
 
         _dex_name = dex_name
@@ -1226,6 +1260,8 @@ class Gateway(GatewayBase):
                         "position_rent_refunded": Decimal(str(data.get("positionRentRefunded", 0))),
                         "tx_fee": Decimal(str(data.get("fee", 0))),
                     })
+                    if data.get("poolAddress"):
+                        self._lp_orders_metadata[order_id]["pool_address"] = data["poolAddress"]
                 return transaction_hash
             else:
                 raise ValueError("No transaction hash returned from gateway")
