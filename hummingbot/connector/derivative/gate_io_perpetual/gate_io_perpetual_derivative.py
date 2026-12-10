@@ -455,17 +455,18 @@ class GateIoPerpetualDerivative(PerpetualDerivativePyBase):
     async def _request_order_status(self, tracked_order: InFlightOrder) -> OrderUpdate:
         try:
             exchange_order_id = await tracked_order.get_exchange_order_id()
-            updated_order_data = await self._api_get(
-                path_url=CONSTANTS.ORDER_STATUS_PATH_URL.format(id=exchange_order_id),
-                is_auth_required=True,
-                limit_id=CONSTANTS.ORDER_STATUS_LIMIT_ID)
-
-            order_update = self._create_order_update_with_order_status_data(
-                order_status=updated_order_data,
-                order=tracked_order)
         except asyncio.TimeoutError:
             raise IOError(f"Skipped order status update for {tracked_order.client_order_id}"
                           f" - waiting for exchange order id.")
+
+        updated_order_data = await self._api_get(
+            path_url=CONSTANTS.ORDER_STATUS_PATH_URL.format(id=exchange_order_id),
+            is_auth_required=True,
+            limit_id=CONSTANTS.ORDER_STATUS_LIMIT_ID)
+
+        order_update = self._create_order_update_with_order_status_data(
+            order_status=updated_order_data,
+            order=tracked_order)
 
         return order_update
 

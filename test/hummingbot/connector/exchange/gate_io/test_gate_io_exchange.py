@@ -737,6 +737,85 @@ class TestGateIoExchange(IsolatedAsyncioWrapperTestCase):
         self.assertNotIn(order_id, self.exchange.in_flight_orders)
         self.assertEqual(1, len(self.order_failure_logger.event_log))
 
+    @patch("hummingbot.client.hummingbot_application.HummingbotApplication")
+    @aioresponses()
+    async def test_create_order_logs_limit_maker_rejection_as_warning_not_network(self, _, mock_api):
+        self._simulate_trading_rules_initialized()
+        self.exchange._set_current_timestamp(1640780000)
+
+        url = f"{CONSTANTS.REST_URL}/{CONSTANTS.ORDER_CREATE_PATH_URL}"
+        regex_url = re.compile(f"^{url}".replace(".", r"\.").replace("?", r"\?"))
+        resp = self.get_order_create_response_mock(cancelled=True)
+        resp["finish_as"] = "poc"
+        mock_api.post(regex_url, body=json.dumps(resp))
+
+        order_id = "someId"
+        await self.exchange._create_order(
+            trade_type=TradeType.BUY,
+            order_id=order_id,
+            trading_pair=self.trading_pair,
+            amount=Decimal("1"),
+            order_type=OrderType.LIMIT_MAKER,
+            price=Decimal("5.1"))
+        await asyncio.sleep(0.0001)
+
+        self.assertNotIn(order_id, self.exchange.in_flight_orders)
+        self.assertEqual(1, len(self.order_failure_logger.event_log))
+        self.assertFalse(any(record.levelname == "NETWORK" for record in self.log_records))
+        self.assertTrue(any(
+            record.levelname == "WARNING"
+            and "was rejected because it would not have rested as a maker order" in record.getMessage()
+            for record in self.log_records
+        ))
+
+    @patch("hummingbot.client.hummingbot_application.HummingbotApplication")
+    @aioresponses()
+    async def test_create_order_logs_limit_maker_rejection_from_error_response_as_warning_not_network(self, _, mock_api):
+        # Live Gate.io returns the POC rejection as an HTTP error response, not a 200 "cancelled" status body.
+        self._simulate_trading_rules_initialized()
+        self.exchange._set_current_timestamp(1640780000)
+
+        url = f"{CONSTANTS.REST_URL}/{CONSTANTS.ORDER_CREATE_PATH_URL}"
+        regex_url = re.compile(f"^{url}".replace(".", r"\.").replace("?", r"\?"))
+        mock_api.post(
+            regex_url,
+            body=json.dumps({
+                "label": "POC_FILL_IMMEDIATELY",
+                "message": "Order would match and take immediately so its cancelled",
+            }),
+            status=400,
+        )
+
+        order_id = "someId"
+        await self.exchange._create_order(
+            trade_type=TradeType.BUY,
+            order_id=order_id,
+            trading_pair=self.trading_pair,
+            amount=Decimal("1"),
+            order_type=OrderType.LIMIT_MAKER,
+            price=Decimal("5.1"))
+        await asyncio.sleep(0.0001)
+
+        self.assertNotIn(order_id, self.exchange.in_flight_orders)
+        self.assertEqual(1, len(self.order_failure_logger.event_log))
+        self.assertFalse(any(record.levelname == "NETWORK" for record in self.log_records))
+        self.assertTrue(any(
+            record.levelname == "WARNING"
+            and "was rejected because it would not have rested as a maker order" in record.getMessage()
+            for record in self.log_records
+        ))
+
+    def test_is_post_only_rejection_error_recognizes_gate_io_poc_cancel(self):
+        rejection = ValueError(
+            "LIMIT_MAKER order would immediately match and take liquidity. Price 5.1 crosses the spread for "
+            "buy order on COINALPHA-HBOT."
+        )
+        other = IOError({"label": "ORDER_REJECTED", "message": "Order rejected."})
+
+        self.assertTrue(self.exchange._is_post_only_rejection_error(OrderType.LIMIT_MAKER, rejection))
+        self.assertFalse(self.exchange._is_post_only_rejection_error(OrderType.LIMIT, rejection))
+        self.assertFalse(self.exchange._is_post_only_rejection_error(OrderType.LIMIT_MAKER, other))
+
     @aioresponses()
     def test_create_order_request_fails_and_raises_failure_event(self, mock_api):
         self._simulate_trading_rules_initialized()
@@ -1140,6 +1219,38 @@ class TestGateIoExchange(IsolatedAsyncioWrapperTestCase):
         # Simulate the order has been cancelled
         self.async_run_with_timeout(self.exchange._update_order_status())
         self.assertTrue(order.is_open)
+
+    @aioresponses()
+    def test_update_order_status_timeout_does_not_count_towards_losing_the_order(self, mock_api):
+        # A timeout on the order-status GET itself says nothing about the order's state on the exchange,
+        # so it must be retried like any other transient request error, not counted towards losing the order.
+        self.exchange._set_current_timestamp(1640780000)
+
+        self.exchange.start_tracking_order(
+            order_id="OID1",
+            exchange_order_id="EOID1",
+            trading_pair=self.trading_pair,
+            order_type=OrderType.LIMIT,
+            trade_type=TradeType.BUY,
+            price=Decimal("10000"),
+            amount=Decimal("1"),
+        )
+        order: InFlightOrder = self.exchange.in_flight_orders["OID1"]
+
+        order_trade_updates_url = f"{CONSTANTS.REST_URL}/{CONSTANTS.MY_TRADES_PATH_URL}"
+        regex_order_trade_updates_url = re.compile(
+            f"^{order_trade_updates_url}".replace(".", r"\.").replace("?", r"\?"))
+        mock_api.get(regex_order_trade_updates_url, body=json.dumps([]))
+
+        order_status_url = (f"{CONSTANTS.REST_URL}/"
+                            f"{CONSTANTS.ORDER_STATUS_PATH_URL.format(order_id=order.exchange_order_id)}")
+        regex_order_status_url = re.compile(f"^{order_status_url}".replace(".", r"\.").replace("?", r"\?"))
+        mock_api.get(regex_order_status_url, exception=asyncio.TimeoutError())
+
+        self.async_run_with_timeout(self.exchange._update_order_status())
+
+        self.assertTrue(order.is_open)
+        self.assertNotIn(order.client_order_id, self.exchange._order_tracker._order_not_found_records)
 
     @aioresponses()
     def test_update_order_status_registers_order_not_found(self, mock_api):
