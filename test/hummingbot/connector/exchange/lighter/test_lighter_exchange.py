@@ -387,7 +387,9 @@ class LighterExchangeTests(AbstractExchangeConnectorTests.ExchangeConnectorTests
             callback: Optional[Callable] = lambda *args, **kwargs: None) -> str:
         url = self.active_orders_url
         regex_url = re.compile(f"^{url}".replace(".", r"\.").replace("?", r"\?") + ".*")
-        mock_api.get(regex_url, status=500, callback=callback)
+        # A 5xx is now a transient error that doesn't count towards the lost-order limit (base-class rule); use a
+        # 4xx here so this stays a test of the not-found counting itself.
+        mock_api.get(regex_url, status=404, callback=callback)
         return url
 
     def configure_order_not_found_error_order_status_response(
