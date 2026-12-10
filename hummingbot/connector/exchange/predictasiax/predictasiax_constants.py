@@ -61,6 +61,8 @@ FILLS_RETRY_DELAY = 0.5
 # many times; the exchange answers a repeat with the order it placed for that client order id.
 DUPLICATE_RESEND_ATTEMPTS = 2
 DUPLICATE_RESEND_DELAY = 0.5
+# Reads of GET /v1/orders?client_order_id= for an order still not named after the repeats.
+DUPLICATE_LOOKUP_ATTEMPTS = 3
 
 MARKETS_PAGE_LIMIT = 100
 ORDERS_PAGE_LIMIT = 200

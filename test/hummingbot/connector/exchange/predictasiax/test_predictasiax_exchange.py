@@ -302,43 +302,35 @@ class PredictasiaxExchangeTests(IsolatedAsyncioWrapperTestCase):
 
     @patch.object(CONSTANTS, "DUPLICATE_RESEND_DELAY", 0)
     @aioresponses()
-    async def test_duplicate_placement_adopts_the_earlier_order(self, mock_api):
+    async def test_duplicate_placement_found_by_client_order_id(self, mock_api):
         mock_api.post(ORDERS_URL, body=json.dumps({"ok": True, "data": {"ok": True, "status": "DUPLICATE", "order_id": None, "duplicate": True}}), repeat=True)
-        mock_api.get(ORDERS_URL, body=env({"orders": [
-            {"id": EXCHANGE_ORDER_ID, "side": "YES", "action": "BUY", "size": "3", "price": "0.50", "status": "OPEN"},
-            {"id": "other-price", "side": "YES", "action": "BUY", "size": "3", "price": "0.49", "status": "OPEN"},
-            {"id": "other-order", "side": "YES", "action": "BUY", "size": "3", "price": "0.5",
-             "client_order_id": "PAXB5", "status": "OPEN"},
-            {"id": "other", "side": "NO", "action": "BUY", "size": "3", "price": "0.5", "status": "OPEN"},
-        ], "next_cursor": None}))
+        same = {"side": "YES", "action": "BUY", "size": "3", "price": "0.5", "status": "OPEN"}
+        # Not listed on the first read; the row naming the client order id decides, never a guess.
+        mock_api.get(ORDERS_URL, body=env({"orders": [], "next_cursor": None}))
+        mock_api.get(ORDERS_URL, body=env({"orders": [dict(same, id=EXCHANGE_ORDER_ID, client_order_id="PAXB6")],
+                                           "next_cursor": None}))
         order_id, _ = await self.exchange._place_order(
             "PAXB6", YES_PAIR, Decimal("3"), TradeType.BUY, OrderType.LIMIT, Decimal("0.5"))
         self.assertEqual(EXCHANGE_ORDER_ID, order_id)
         self.assertEqual(1 + CONSTANTS.DUPLICATE_RESEND_ATTEMPTS,
                          sum(len(calls) for (m, _), calls in mock_api.requests.items() if m == "POST"))
+        gets = [c.kwargs["params"] for (m, _), calls in mock_api.requests.items() if m == "GET" for c in calls]
+        self.assertEqual([{"client_order_id": "PAXB6", "limit": CONSTANTS.ORDERS_PAGE_LIMIT}] * 2, gets)
 
     @patch.object(CONSTANTS, "DUPLICATE_RESEND_DELAY", 0)
     @aioresponses()
-    async def test_duplicate_placement_found_by_client_order_id(self, mock_api):
+    async def test_duplicate_placement_never_guessed_from_other_orders(self, mock_api):
+        # Rows without this client order id (another order with the same values, or a server that
+        # ignored the filter) are never taken for the order.
         mock_api.post(ORDERS_URL, body=json.dumps({"ok": True, "data": {"ok": True, "status": "DUPLICATE", "order_id": None, "duplicate": True}}), repeat=True)
         same = {"side": "YES", "action": "BUY", "size": "3", "price": "0.5", "status": "OPEN"}
-        mock_api.get(ORDERS_URL, body=env({"orders": [
-            dict(same, id="first"), dict(same, id=EXCHANGE_ORDER_ID, client_order_id="PAXB6")],
-            "next_cursor": None}))
-        order_id, _ = await self.exchange._place_order(
-            "PAXB6", YES_PAIR, Decimal("3"), TradeType.BUY, OrderType.LIMIT, Decimal("0.5"))
-        self.assertEqual(EXCHANGE_ORDER_ID, order_id)
-
-    @patch.object(CONSTANTS, "DUPLICATE_RESEND_DELAY", 0)
-    @aioresponses()
-    async def test_duplicate_placement_that_stays_ambiguous_raises(self, mock_api):
-        mock_api.post(ORDERS_URL, body=json.dumps({"ok": True, "data": {"ok": True, "status": "DUPLICATE", "order_id": None, "duplicate": True}}), repeat=True)
-        same = {"side": "YES", "action": "BUY", "size": "3", "price": "0.5", "status": "OPEN"}
-        mock_api.get(ORDERS_URL, body=env({"orders": [dict(same, id="a"), dict(same, id="b")],
-                                           "next_cursor": None}))
+        mock_api.get(ORDERS_URL, body=env({"orders": [dict(same, id="a"), dict(same, id="b", client_order_id="PAXB5")],
+                                           "next_cursor": None}), repeat=True)
         with self.assertRaisesRegex(IOError, "no order id"):
             await self.exchange._place_order(
                 "PAXB6", YES_PAIR, Decimal("3"), TradeType.BUY, OrderType.LIMIT, Decimal("0.5"))
+        self.assertEqual(CONSTANTS.DUPLICATE_LOOKUP_ATTEMPTS,
+                         sum(len(calls) for (m, _), calls in mock_api.requests.items() if m == "GET"))
 
     @aioresponses()
     async def test_created_event_precedes_fills_made_on_arrival(self, mock_api):
@@ -713,7 +705,8 @@ class PredictasiaxExchangeTests(IsolatedAsyncioWrapperTestCase):
         # The repeats go over REST, with the same client order id.
         mock_api.post(ORDERS_URL, body=json.dumps({"ok": True, "data": {"ok": True, "status": "DUPLICATE", "order_id": None, "duplicate": True}}), repeat=True)
         mock_api.get(ORDERS_URL, body=env({"orders": [
-            {"id": EXCHANGE_ORDER_ID, "side": "YES", "action": "BUY", "size": "3", "price": "0.5", "status": "OPEN"}],
+            {"id": EXCHANGE_ORDER_ID, "side": "YES", "action": "BUY", "size": "3", "price": "0.5",
+             "client_order_id": "PAXB6", "status": "OPEN"}],
             "next_cursor": None}))
         order_id, _ = await self.exchange._place_order(
             "PAXB6", YES_PAIR, Decimal("3"), TradeType.BUY, OrderType.LIMIT, Decimal("0.5"))

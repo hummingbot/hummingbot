@@ -357,7 +357,7 @@ class PredictasiaxExchange(ExchangePyBase):
             status = self._checked_status(order_id, report)
             exchange_order_id = report.get("order_id")
         if not exchange_order_id and status == "DUPLICATE":
-            exchange_order_id = await self._find_order_placed_earlier(market_id, outcome, body)
+            exchange_order_id = await self._find_order_placed_earlier(order_id)
         if not exchange_order_id:
             raise IOError(f"Error submitting order {order_id}: no order id in {report}")
         self._placement_reports[order_id] = report
@@ -496,30 +496,24 @@ class PredictasiaxExchange(ExchangePyBase):
                 new_state=new_state,
             ))
 
-    async def _find_order_placed_earlier(self, market_id: str, outcome: str, body: Dict[str, Any]) -> Optional[str]:
+    async def _find_order_placed_earlier(self, client_order_id: str) -> Optional[str]:
         """
-        An idempotent retry of a placement that already went through, still not named by the
-        exchange: find that order in the account's recent orders. A row naming the client order id
-        decides; otherwise the one untracked order with the same outcome, action, size and price.
+        The order an earlier attempt placed with `client_order_id`, read with
+        GET /v1/orders?client_order_id= (an exact lookup of the account's own orders). Only a row
+        naming that client order id is taken; the row may take a moment to be listed.
         """
-        since_ms = int(self._time() * 1e3) - ORDER_LOOKBACK_MS
-        rows = await self._order_rows(market_id, since_ms, force=True)
-        by_client_id = [r for r in rows if str(r.get("client_order_id") or "") == body["client_order_id"]]
-        if len(by_client_id) == 1:
-            return str(by_client_id[0]["id"])
-        tracked = {o.exchange_order_id for o in self._order_tracker.all_orders.values() if o.exchange_order_id}
-        size = Decimal(body["size"])
-        price = Decimal(body["price"])
-        matches = [
-            r for r in rows
-            if str(r.get("side") or "").upper() == outcome
-            and str(r.get("action") or "").upper() == body["action"].upper()
-            and Decimal(str(r.get("size") or 0)) == size
-            and r.get("price") is not None and Decimal(str(r["price"])) == price
-            and not r.get("client_order_id")
-            and str(r.get("id")) not in tracked
-        ]
-        return str(matches[0]["id"]) if len(matches) == 1 else None
+        for attempt in range(CONSTANTS.DUPLICATE_LOOKUP_ATTEMPTS):
+            if attempt:
+                await self._sleep(CONSTANTS.DUPLICATE_RESEND_DELAY)
+            rows = await self._read_pages(
+                CONSTANTS.ORDERS_PATH_URL,
+                {"client_order_id": client_order_id, "limit": CONSTANTS.ORDERS_PAGE_LIMIT},
+                "orders", is_auth_required=True)
+            ids = {str(r["id"]) for r in rows
+                   if r.get("id") and str(r.get("client_order_id") or "") == client_order_id}
+            if len(ids) == 1:
+                return ids.pop()
+        return None
 
     async def _place_cancel(self, order_id: str, tracked_order: InFlightOrder):
         exchange_order_id = await tracked_order.get_exchange_order_id()
