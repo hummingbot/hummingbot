@@ -1512,6 +1512,35 @@ class GateIoPerpetualDerivativeTests(AbstractPerpetualDerivativeTests.PerpetualD
         # order not found during status update (check _is_order_not_found_during_status_update_error)
         pass
 
+    @aioresponses()
+    def test_update_order_status_timeout_does_not_count_towards_losing_the_order(self, mock_api):
+        # A timeout on the order-status GET itself says nothing about the order's state on the exchange,
+        # so it must be retried like any other transient request error, not counted towards losing the order.
+        self.exchange._set_current_timestamp(1640780000)
+
+        self.exchange.start_tracking_order(
+            order_id=self.client_order_id_prefix + "1",
+            exchange_order_id=self.exchange_order_id_prefix + "1",
+            trading_pair=self.trading_pair,
+            order_type=OrderType.LIMIT,
+            trade_type=TradeType.BUY,
+            price=Decimal("10000"),
+            amount=Decimal("1"),
+            position_action=PositionAction.OPEN,
+        )
+        order: InFlightOrder = self.exchange.in_flight_orders[self.client_order_id_prefix + "1"]
+
+        url = web_utils.public_rest_url(
+            endpoint=CONSTANTS.ORDER_STATUS_PATH_URL.format(id=order.exchange_order_id),
+        )
+        regex_url = re.compile(f"^{url}".replace(".", r"\.").replace("?", r"\?") + ".*")
+        mock_api.get(regex_url, exception=asyncio.TimeoutError())
+
+        self.async_run_with_timeout(self.exchange._update_order_status())
+
+        self.assertTrue(order.is_open)
+        self.assertNotIn(order.client_order_id, self.exchange._order_tracker._order_not_found_records)
+
     def _order_cancelation_request_successful_mock_response(self, order: InFlightOrder) -> Any:
         return {
             "id": order.exchange_order_id,

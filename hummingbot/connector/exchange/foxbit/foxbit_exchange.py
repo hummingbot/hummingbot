@@ -741,7 +741,8 @@ class FoxbitExchange(ExchangePyBase):
                     )
                     # Wait until the order not found error have repeated a few times before actually treating
                     # it as failed. See: https://github.com/CoinAlpha/hummingbot/issues/601
-                    await self._order_tracker.process_order_not_found(client_order_id)
+                    if self._is_status_update_error_counted_as_not_found(order=tracked_order, error=order_update):
+                        await self._order_tracker.process_order_not_found(client_order_id)
 
                 else:
                     # Update order execution status
