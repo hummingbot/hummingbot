@@ -108,12 +108,27 @@ class TestAssetFeedDataFeed(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
             datetime_mock.now.return_value.date.return_value = TODAY
             await self.data_feed._refresh()
 
+            self.assertEqual(3.0, self.data_feed.get_spike("btc")["ratio"])
+            self.assertEqual({"BTC", "ETH"}, set(self.data_feed.spikes))
+            self.assertIsNone(self.data_feed.get_spike("doge"))
+
         self.assertTrue(self.data_feed.ready)
         self.assertEqual(30, len(self.data_feed.get_mentions("btc")))
-        self.assertEqual(3.0, self.data_feed.get_spike("btc")["ratio"])
-        self.assertEqual({"BTC", "ETH"}, set(self.data_feed.spikes))
         self.assertEqual([], self.data_feed.get_mentions("doge"))
-        self.assertIsNone(self.data_feed.get_spike("doge"))
+
+    @aioresponses()
+    async def test_spikes_are_hidden_once_their_day_is_no_longer_yesterday(self, mock_api):
+        mock_api.get(mentions_url(), payload=mentions_payload(make_series([100] * 29 + [300])), repeat=True)
+
+        with patch("hummingbot.data_feed.assetfeed_data_feed.assetfeed_data_feed.datetime") as datetime_mock:
+            datetime_mock.now.return_value.date.return_value = TODAY
+            await self.data_feed._refresh()
+            self.assertEqual({"BTC", "ETH"}, set(self.data_feed.spikes))
+
+            datetime_mock.now.return_value.date.return_value = date(2026, 12, 11)
+
+            self.assertEqual({}, self.data_feed.spikes)
+            self.assertIsNone(self.data_feed.get_spike("btc"))
 
     @aioresponses()
     async def test_refresh_sends_key_and_query(self, mock_api):
