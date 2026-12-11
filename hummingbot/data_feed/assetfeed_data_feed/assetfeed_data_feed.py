@@ -181,22 +181,37 @@ class AssetFeedDataFeed(DataFeedBase):
         return series
 
     async def _refresh(self) -> None:
-        for coin in self._coins:
-            try:
-                series = await self._fetch_mentions(coin)
-            except AssetFeedError as error:
-                if error.status in CONSTANTS.SKIPPABLE_STATUSES:
-                    self.logger().debug(f"AssetFeed has no mention data for {coin}, skipping it.")
+        """
+        Updates every coin. A coin the API has no data for is dropped. A coin that fails keeps its last data and
+        does not stop the other coins; its error is raised after the round. A rejected key or a reached request
+        limit stops the round at once, because the next coins would fail the same way.
+        """
+        first_error: Optional[AssetFeedError] = None
+        try:
+            for coin in self._coins:
+                try:
+                    series = await self._fetch_mentions(coin)
+                except AssetFeedError as error:
+                    if error.status in CONSTANTS.SKIPPABLE_STATUSES:
+                        self.logger().debug(f"AssetFeed has no mention data for {coin}, skipping it.")
+                        self._mentions_dict.pop(coin, None)
+                        self._spikes.pop(coin, None)
+                        continue
+                    if error.status in CONSTANTS.UNAUTHORIZED_STATUSES or error.status == CONSTANTS.RATE_LIMITED_STATUS:
+                        raise
+                    first_error = first_error or error
                     continue
-                raise
-            self._mentions_dict[coin] = series
-            spike = detect_attention_spike(coin, series, spike_ratio=self._spike_ratio)
-            if spike is None:
-                self._spikes.pop(coin, None)
-            else:
-                self._spikes[coin] = spike
-        if self._mentions_dict:
-            self._ready_event.set()
+                self._mentions_dict[coin] = series
+                spike = detect_attention_spike(coin, series, spike_ratio=self._spike_ratio)
+                if spike is None:
+                    self._spikes.pop(coin, None)
+                else:
+                    self._spikes[coin] = spike
+        finally:
+            if self._mentions_dict:
+                self._ready_event.set()
+        if first_error is not None:
+            raise first_error
 
     async def _refresh_loop(self) -> None:
         while True:
