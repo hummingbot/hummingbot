@@ -160,8 +160,24 @@ class TestAssetFeedDataFeed(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         self.assertFalse(self.data_feed.ready)
 
     @aioresponses()
+    async def test_refresh_drops_data_and_spike_of_a_coin_the_api_no_longer_knows(self, mock_api):
+        feed = AssetFeedDataFeed(coins=["btc"], api_key="test-key")
+        mock_api.get(mentions_url(), payload=mentions_payload(make_series([100] * 29 + [300])))
+        mock_api.get(mentions_url(), status=404)
+
+        with patch("hummingbot.data_feed.assetfeed_data_feed.assetfeed_data_feed.datetime") as datetime_mock:
+            datetime_mock.now.return_value.date.return_value = TODAY
+            await feed._refresh()
+            self.assertIn("BTC", feed.spikes)
+
+            await feed._refresh()
+
+        self.assertNotIn("BTC", feed.spikes)
+        self.assertEqual([], feed.get_mentions("btc"))
+
+    @aioresponses()
     async def test_refresh_raises_on_unexpected_payload(self, mock_api):
-        mock_api.get(mentions_url(), payload={"success": False})
+        mock_api.get(mentions_url(), payload={"success": False}, repeat=True)
 
         with self.assertRaises(AssetFeedError) as context:
             await self.data_feed._refresh()
@@ -170,12 +186,53 @@ class TestAssetFeedDataFeed(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
 
     @aioresponses()
     async def test_refresh_raises_on_server_error(self, mock_api):
-        mock_api.get(mentions_url(), status=500)
+        mock_api.get(mentions_url(), status=500, repeat=True)
 
         with self.assertRaises(AssetFeedError) as context:
             await self.data_feed._refresh()
 
         self.assertEqual(500, context.exception.status)
+
+    @aioresponses()
+    async def test_refresh_updates_the_other_coins_when_one_coin_fails(self, mock_api):
+        mock_api.get(mentions_url(), status=500)
+        mock_api.get(mentions_url(), payload=mentions_payload(make_series([100] * 30)))
+
+        with self.assertRaises(AssetFeedError) as context:
+            await self.data_feed._refresh()
+
+        self.assertEqual(500, context.exception.status)
+        self.assertEqual([], self.data_feed.get_mentions("btc"))
+        self.assertEqual(30, len(self.data_feed.get_mentions("eth")))
+        self.assertTrue(self.data_feed.ready)
+
+    @aioresponses()
+    async def test_refresh_keeps_the_last_data_of_a_coin_that_failed(self, mock_api):
+        old_series = make_series([100] * 30)
+        self.data_feed._mentions_dict["BTC"] = old_series
+        mock_api.get(mentions_url(), status=500)
+        mock_api.get(mentions_url(), payload=mentions_payload(make_series([200] * 30)))
+
+        with self.assertRaises(AssetFeedError):
+            await self.data_feed._refresh()
+
+        self.assertEqual(old_series, self.data_feed.get_mentions("btc"))
+
+    async def test_refresh_stops_the_round_when_the_key_is_rejected_or_the_limit_is_reached(self):
+        for status in (CONSTANTS.UNAUTHORIZED_STATUSES[0], CONSTANTS.RATE_LIMITED_STATUS):
+            with self.subTest(status=status), aioresponses() as mock_api:
+                feed = AssetFeedDataFeed(coins=["btc", "eth", "sol"], api_key="test-key")
+                mock_api.get(mentions_url(), payload=mentions_payload(make_series([100] * 30)))
+                mock_api.get(mentions_url(), status=status, repeat=True)
+
+                with self.assertRaises(AssetFeedError) as context:
+                    await feed._refresh()
+
+                self.assertEqual(status, context.exception.status)
+                self.assertEqual(2, sum(len(calls) for calls in mock_api.requests.values()))
+                self.assertEqual(30, len(feed.get_mentions("btc")))
+                self.assertEqual([], feed.get_mentions("sol"))
+                self.assertTrue(feed.ready)
 
     @patch("hummingbot.data_feed.assetfeed_data_feed.assetfeed_data_feed.AssetFeedDataFeed._sleep",
            new_callable=AsyncMock)
