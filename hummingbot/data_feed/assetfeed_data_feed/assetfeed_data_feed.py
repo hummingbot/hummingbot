@@ -134,14 +134,19 @@ class AssetFeedDataFeed(DataFeedBase):
 
     @property
     def spikes(self) -> Dict[str, Dict[str, Any]]:
-        """The coins that are mentioned much more than usual, see `detect_attention_spike`."""
-        return self._spikes
+        """
+        The coins that are mentioned much more than usual, see `detect_attention_spike`.
+        A spike is only listed while its day is still the last finished UTC day, so one that was found before
+        midnight disappears when the data could not be updated since.
+        """
+        yesterday = (datetime.now(timezone.utc).date() - timedelta(days=1)).isoformat()
+        return {coin: spike for coin, spike in self._spikes.items() if spike["date"] == yesterday}
 
     def get_mentions(self, coin: str) -> List[Dict[str, Any]]:
         return self._mentions_dict.get(coin.upper(), [])
 
     def get_spike(self, coin: str) -> Optional[Dict[str, Any]]:
-        return self._spikes.get(coin.upper())
+        return self.spikes.get(coin.upper())
 
     async def start_network(self):
         await self.stop_network()
