@@ -11,6 +11,7 @@ from hummingbot.core.event.events import (
     BuyOrderCompletedEvent,
     BuyOrderCreatedEvent,
     MarketOrderFailureEvent,
+    OrderCancelledEvent,
     SellOrderCompletedEvent,
     SellOrderCreatedEvent,
 )
@@ -26,6 +27,8 @@ from hummingbot.strategy_v2.models.executors import CloseType, TrackedOrder
 
 class XEMMExecutor(ExecutorBase):
     _logger = None
+    # How long to wait for a cancel to be confirmed before retrying the request.
+    MAKER_CANCEL_CONFIRMATION_TIMEOUT = 30.0
 
     @classmethod
     def logger(cls) -> HummingbotLogger:
@@ -79,6 +82,11 @@ class XEMMExecutor(ExecutorBase):
         self.maker_order = None
         self.taker_order = None
         self.failed_orders = []
+        # A cancel request is asynchronous. The maker order stays tracked until the
+        # exchange confirms the cancel, so a fill that wins the cancel/fill race is
+        # still seen by process_order_completed_event and hedged.
+        self._maker_order_pending_cancel = False
+        self._maker_cancel_requested_at = 0.0
         super().__init__(strategy=strategy,
                          connectors=[config.buying_market.connector_name, config.selling_market.connector_name],
                          config=config, update_interval=update_interval, max_retries=max_retries)
@@ -208,15 +216,29 @@ class XEMMExecutor(ExecutorBase):
             self.stop()
 
     async def control_update_maker_order(self):
+        if self._maker_order_pending_cancel:
+            elapsed = self._strategy.current_timestamp - self._maker_cancel_requested_at
+            if elapsed < self.MAKER_CANCEL_CONFIRMATION_TIMEOUT:
+                return
+            self.logger().warning(
+                f"Cancel for maker order {self.maker_order.order_id} was not confirmed in "
+                f"{elapsed:.1f}s. Retrying the cancel.")
+            self._maker_order_pending_cancel = False
         await self.update_current_trade_profitability()
-        if self._current_trade_profitability - self._tx_cost_pct < self.config.min_profitability:
-            self.logger().info(f"Order {self.maker_order.order_id} profitability {self._current_trade_profitability - self._tx_cost_pct} is below minimum profitability {self.config.min_profitability}. Cancelling order.")
-            self._strategy.cancel(self.maker_connector, self.maker_trading_pair, self.maker_order.order_id)
-            self.maker_order = None
-        elif self._current_trade_profitability - self._tx_cost_pct > self.config.max_profitability:
-            self.logger().info(f"Order {self.maker_order.order_id} profitability {self._current_trade_profitability - self._tx_cost_pct} is above maximum profitability {self.config.max_profitability}. Cancelling order.")
-            self._strategy.cancel(self.maker_connector, self.maker_trading_pair, self.maker_order.order_id)
-            self.maker_order = None
+        net_profitability = self._current_trade_profitability - self._tx_cost_pct
+        if net_profitability < self.config.min_profitability:
+            self.logger().info(f"Order {self.maker_order.order_id} profitability {net_profitability} is below minimum profitability {self.config.min_profitability}. Cancelling order.")
+            self._cancel_maker_order()
+        elif net_profitability > self.config.max_profitability:
+            self.logger().info(f"Order {self.maker_order.order_id} profitability {net_profitability} is above maximum profitability {self.config.max_profitability}. Cancelling order.")
+            self._cancel_maker_order()
+
+    def _cancel_maker_order(self):
+        # Keep maker_order set until the cancel is confirmed: the exchange may fill the
+        # order first, and a late fill must still trigger the taker hedge.
+        self._maker_order_pending_cancel = True
+        self._maker_cancel_requested_at = self._strategy.current_timestamp
+        self._strategy.cancel(self.maker_connector, self.maker_trading_pair, self.maker_order.order_id)
 
     async def update_current_trade_profitability(self):
         trade_profitability = Decimal("0")
@@ -256,22 +278,41 @@ class XEMMExecutor(ExecutorBase):
                                       event: Union[BuyOrderCompletedEvent, SellOrderCompletedEvent]):
         if self.maker_order and event.order_id == self.maker_order.order_id:
             self.logger().info(f"Maker order {event.order_id} completed. Executing taker order.")
+            self._maker_order_pending_cancel = False
             self.place_taker_order()
             self._status = RunnableStatus.SHUTTING_DOWN
 
-    def place_taker_order(self):
+    def process_order_canceled_event(self, event_tag: int, market: ConnectorBase, event: OrderCancelledEvent):
+        if self.maker_order and event.order_id == self.maker_order.order_id:
+            self._maker_order_pending_cancel = False
+            executed_amount = self.maker_order.executed_amount_base
+            if executed_amount > Decimal("0"):
+                # The cancel and a fill raced and the fill won: hedge what executed
+                # before letting the order go.
+                self.logger().info(
+                    f"Maker order {event.order_id} was cancelled after executing {executed_amount}. "
+                    f"Executing taker order to hedge the executed amount.")
+                self.place_taker_order(amount=executed_amount)
+                self._status = RunnableStatus.SHUTTING_DOWN
+            else:
+                self.logger().info(f"Maker order {event.order_id} cancelled.")
+                self.maker_order = None
+
+    def place_taker_order(self, amount: Decimal = None):
+        amount = self.config.order_amount if amount is None else amount
         taker_order_id = self.place_order(
             connector_name=self.taker_connector,
             trading_pair=self.taker_trading_pair,
             order_type=OrderType.MARKET,
             side=self.taker_order_side,
-            amount=self.config.order_amount)
+            amount=amount)
         self.taker_order = TrackedOrder(order_id=taker_order_id)
 
     def process_order_failed_event(self, _, market, event: MarketOrderFailureEvent):
         if self.maker_order and self.maker_order.order_id == event.order_id:
             self.failed_orders.append(self.maker_order)
             self.maker_order = None
+            self._maker_order_pending_cancel = False
             self._current_retries += 1
         elif self.taker_order and self.taker_order.order_id == event.order_id:
             self.failed_orders.append(self.taker_order)
@@ -301,8 +342,9 @@ class XEMMExecutor(ExecutorBase):
 
     def early_stop(self, keep_position: bool = False):
         if self.maker_order and self.maker_order.order and self.maker_order.order.is_open:
-            self.logger().info(f"Cancelling maker order {self.maker_order.order_id}.")
-            self._strategy.cancel(self.maker_connector, self.maker_trading_pair, self.maker_order.order_id)
+            if not self._maker_order_pending_cancel:
+                self.logger().info(f"Cancelling maker order {self.maker_order.order_id}.")
+                self._strategy.cancel(self.maker_connector, self.maker_trading_pair, self.maker_order.order_id)
         self.close_type = CloseType.POSITION_HOLD if keep_position else CloseType.EARLY_STOP
         self.stop()
 
