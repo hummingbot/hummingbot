@@ -182,10 +182,17 @@ class XEMMMultipleLevels(ControllerBase):
                         f"Insufficient balance rejected {key[0].name} executor {executor.id[:8]} for target "
                         f"{key[1]}: backing off {delay:.0f}s "
                         f"(attempt {retries}/{self.INSUFFICIENT_BALANCE_MAX_RETRIES}).")
-            elif executor.filled_amount_quote != 0:
+            elif self._level_traded(executor):
                 # The level traded, so balances changed: let it retry without delay.
                 self._insufficient_balance_retries.pop(key, None)
                 self._level_backoff_until.pop(key, None)
+
+    @staticmethod
+    def _level_traded(executor) -> bool:
+        # XEMMExecutor does not report filled_amount_quote, so a completed trade
+        # would never reset the backoff if we only checked that. It does report the
+        # fees it paid, which is non-zero for any executed order.
+        return executor.filled_amount_quote != 0 or executor.cum_fees_quote != 0
 
     def _level_in_backoff(self, side: TradeType, target_profitability: Decimal, now: float) -> bool:
         return now < self._level_backoff_until.get(self._level_key(side, target_profitability), 0)
