@@ -1,14 +1,19 @@
 from decimal import Decimal
 from test.isolated_asyncio_wrapper_test_case import IsolatedAsyncioWrapperTestCase
 from test.logger_mixin_for_test import LoggerMixinForTest
-from unittest.mock import MagicMock, Mock, PropertyMock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, PropertyMock, patch
 
 from hummingbot.connector.exchange_py_base import ExchangePyBase
 from hummingbot.connector.trading_rule import TradingRule
 from hummingbot.core.data_type.common import OrderType, TradeType
 from hummingbot.core.data_type.in_flight_order import InFlightOrder, OrderState
 from hummingbot.core.data_type.order_candidate import OrderCandidate
-from hummingbot.core.event.events import BuyOrderCompletedEvent, BuyOrderCreatedEvent, MarketOrderFailureEvent
+from hummingbot.core.event.events import (
+    BuyOrderCompletedEvent,
+    BuyOrderCreatedEvent,
+    MarketOrderFailureEvent,
+    OrderCancelledEvent,
+)
 from hummingbot.strategy.strategy_v2_base import StrategyV2Base
 from hummingbot.strategy_v2.executors.data_types import ConnectorPair
 from hummingbot.strategy_v2.executors.xemm_executor.data_types import XEMMExecutorConfig
@@ -176,8 +181,7 @@ class TestXEMMExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         tx_cost_mock.return_value = Decimal('0.01')
         resulting_price_mock.return_value = Decimal("100")
         self.executor._status = RunnableStatus.RUNNING
-        self.executor.maker_order = Mock(spec=TrackedOrder)
-        self.executor.maker_order.order_id = "OID-BUY-1"
+        self.executor.maker_order = TrackedOrder(order_id="OID-BUY-1")
         self.executor.maker_order.order = InFlightOrder(
             creation_timestamp=1234,
             trading_pair="ETH-USDT",
@@ -190,6 +194,11 @@ class TestXEMMExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         )
         await self.executor.control_task()
         self.assertEqual(self.executor._status, RunnableStatus.RUNNING)
+        # The order stays tracked until the exchange confirms the cancel.
+        self.assertIsNotNone(self.executor.maker_order)
+        self.strategy.cancel.assert_called_once_with("binance", "ETH-USDT", "OID-BUY-1")
+        self.executor.process_order_canceled_event(
+            1, MagicMock(), OrderCancelledEvent(timestamp=1234, order_id="OID-BUY-1"))
         self.assertEqual(self.executor.maker_order, None)
 
     @patch.object(XEMMExecutor, "get_resulting_price_for_amount")
@@ -199,8 +208,7 @@ class TestXEMMExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         tx_cost_mock.return_value = Decimal('0.01')
         resulting_price_mock.return_value = Decimal("103")
         self.executor._status = RunnableStatus.RUNNING
-        self.executor.maker_order = Mock(spec=TrackedOrder)
-        self.executor.maker_order.order_id = "OID-BUY-1"
+        self.executor.maker_order = TrackedOrder(order_id="OID-BUY-1")
         self.executor.maker_order.order = InFlightOrder(
             creation_timestamp=1234,
             trading_pair="ETH-USDT",
@@ -213,6 +221,11 @@ class TestXEMMExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         )
         await self.executor.control_task()
         self.assertEqual(self.executor._status, RunnableStatus.RUNNING)
+        # The order stays tracked until the exchange confirms the cancel.
+        self.assertIsNotNone(self.executor.maker_order)
+        self.strategy.cancel.assert_called_once_with("binance", "ETH-USDT", "OID-BUY-1")
+        self.executor.process_order_canceled_event(
+            1, MagicMock(), OrderCancelledEvent(timestamp=1234, order_id="OID-BUY-1"))
         self.assertEqual(self.executor.maker_order, None)
 
     async def test_control_task_shut_down_process(self):
@@ -291,6 +304,72 @@ class TestXEMMExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         self.executor.process_order_completed_event(1, MagicMock(), buy_order_created_event)
         self.assertEqual(self.executor.status, RunnableStatus.SHUTTING_DOWN)
         self.assertEqual(self.executor.taker_order.order_id, "OID-SELL-1")
+
+    async def _request_maker_cancel(self):
+        self.executor._status = RunnableStatus.RUNNING
+        self.executor.maker_order = TrackedOrder(order_id="OID-BUY-1")
+        self.executor._tx_cost_pct = Decimal("0")
+        self.executor._current_trade_profitability = Decimal("0.03")
+        self.strategy.current_timestamp = 1000.0
+        with patch.object(self.executor, "update_current_trade_profitability", new=AsyncMock()):
+            await self.executor.control_update_maker_order()
+
+    async def test_cancel_request_keeps_maker_order_tracked(self):
+        # The maker order must stay tracked until the exchange confirms the cancel.
+        # Clearing it immediately drops a fill that wins the cancel/fill race.
+        await self._request_maker_cancel()
+        self.strategy.cancel.assert_called_once_with("binance", "ETH-USDT", "OID-BUY-1")
+        self.assertIsNotNone(self.executor.maker_order)
+
+    async def test_fill_after_cancel_request_is_still_hedged(self):
+        await self._request_maker_cancel()
+        completed_event = BuyOrderCompletedEvent(
+            base_asset="ETH",
+            quote_asset="USDT",
+            base_asset_amount=Decimal("100"),
+            quote_asset_amount=Decimal("100"),
+            order_type=OrderType.LIMIT,
+            timestamp=1234,
+            order_id="OID-BUY-1",
+        )
+        self.executor.process_order_completed_event(1, MagicMock(), completed_event)
+        self.assertEqual(self.executor.status, RunnableStatus.SHUTTING_DOWN)
+        self.assertEqual(self.executor.taker_order.order_id, "OID-SELL-1")
+
+    async def test_cancel_confirmation_clears_maker_order(self):
+        await self._request_maker_cancel()
+        cancel_event = OrderCancelledEvent(timestamp=1234, order_id="OID-BUY-1")
+        self.executor.process_order_canceled_event(1, MagicMock(), cancel_event)
+        self.assertIsNone(self.executor.maker_order)
+
+        completed_event = BuyOrderCompletedEvent(
+            base_asset="ETH",
+            quote_asset="USDT",
+            base_asset_amount=Decimal("100"),
+            quote_asset_amount=Decimal("100"),
+            order_type=OrderType.LIMIT,
+            timestamp=1234,
+            order_id="OID-BUY-1",
+        )
+        self.executor.process_order_completed_event(1, MagicMock(), completed_event)
+        self.assertIsNone(self.executor.taker_order)
+
+    async def test_partial_fill_on_cancel_confirmation_is_hedged(self):
+        self.executor._status = RunnableStatus.RUNNING
+        self.executor.maker_order = Mock(spec=TrackedOrder)
+        self.executor.maker_order.order_id = "OID-BUY-1"
+        self.executor.maker_order.executed_amount_base = Decimal("40")
+        self.executor._tx_cost_pct = Decimal("0")
+        self.executor._current_trade_profitability = Decimal("0.03")
+        self.strategy.current_timestamp = 1000.0
+        with patch.object(self.executor, "update_current_trade_profitability", new=AsyncMock()):
+            await self.executor.control_update_maker_order()
+
+        cancel_event = OrderCancelledEvent(timestamp=1234, order_id="OID-BUY-1")
+        self.executor.process_order_canceled_event(1, MagicMock(), cancel_event)
+        self.assertEqual(self.executor.status, RunnableStatus.SHUTTING_DOWN)
+        self.assertEqual(self.executor.taker_order.order_id, "OID-SELL-1")
+        self.assertEqual(self.strategy.sell.call_args.args[2], Decimal("40"))
 
     def test_process_order_failed_event(self):
         self.executor.maker_order = TrackedOrder(order_id="OID-BUY-1")
