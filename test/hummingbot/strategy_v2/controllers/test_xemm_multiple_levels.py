@@ -47,7 +47,8 @@ class TestXEMMMultipleLevelsInsufficientBalanceBackoff(IsolatedAsyncioWrapperTes
 
     def _executor_info(self, executor_id: str, side: TradeType = TradeType.BUY,
                        close_type: CloseType = None,
-                       filled_amount_quote: Decimal = Decimal("0")) -> ExecutorInfo:
+                       filled_amount_quote: Decimal = Decimal("0"),
+                       cum_fees_quote: Decimal = Decimal("0")) -> ExecutorInfo:
         if side == TradeType.BUY:
             buying_market = ConnectorPair(connector_name="hyperliquid", trading_pair="USOL-USDC")
             selling_market = ConnectorPair(connector_name="binance", trading_pair="SOL-USDT")
@@ -74,7 +75,7 @@ class TestXEMMMultipleLevelsInsufficientBalanceBackoff(IsolatedAsyncioWrapperTes
             config=config,
             net_pnl_pct=Decimal("0"),
             net_pnl_quote=Decimal("0"),
-            cum_fees_quote=Decimal("0"),
+            cum_fees_quote=cum_fees_quote,
             filled_amount_quote=filled_amount_quote,
             is_active=False,
             is_trading=False,
@@ -98,6 +99,22 @@ class TestXEMMMultipleLevelsInsufficientBalanceBackoff(IsolatedAsyncioWrapperTes
         self.assertEqual(self._buy_actions(), [])
 
         self.market_data_provider.time.return_value = 1006.0
+        self.assertEqual(len(self._buy_actions()), 1)
+
+    async def test_successful_trade_resets_backoff(self):
+        # A balance failure backs the level off.
+        self.market_data_provider.time.return_value = 1000.0
+        self.controller.executors_info = [
+            self._executor_info("failed-1", close_type=CloseType.INSUFFICIENT_BALANCE)]
+        self.assertEqual(self._buy_actions(), [])
+        self.market_data_provider.time.return_value = 1001.0
+        self.assertEqual(self._buy_actions(), [])
+
+        # A completed trade on the same level paid fees, so balances changed and the
+        # level may retry immediately instead of waiting out the backoff.
+        self.market_data_provider.time.return_value = 1002.0
+        self.controller.executors_info = [
+            self._executor_info("traded-1", cum_fees_quote=Decimal("0.01"))]
         self.assertEqual(len(self._buy_actions()), 1)
 
     async def test_stops_recreating_after_max_retries(self):
