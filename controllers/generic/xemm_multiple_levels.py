@@ -1,6 +1,6 @@
 import time
 from decimal import Decimal
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 import pandas as pd
 from pydantic import Field, field_validator
@@ -12,6 +12,7 @@ from hummingbot.strategy_v2.controllers.controller_base import ControllerBase, C
 from hummingbot.strategy_v2.executors.data_types import ConnectorPair
 from hummingbot.strategy_v2.executors.xemm_executor.data_types import XEMMExecutorConfig
 from hummingbot.strategy_v2.models.executor_actions import CreateExecutorAction, ExecutorAction
+from hummingbot.strategy_v2.models.executors import CloseType
 
 
 class XEMMMultipleLevelsConfig(ControllerConfigBase):
@@ -67,6 +68,12 @@ class XEMMMultipleLevelsConfig(ControllerConfigBase):
 
 class XEMMMultipleLevels(ControllerBase):
 
+    # A level whose executor stopped for lack of balance is recreated after a
+    # growing delay instead of on every tick, and is given up after a few tries.
+    INSUFFICIENT_BALANCE_BACKOFF_BASE = 5.0
+    INSUFFICIENT_BALANCE_BACKOFF_MAX = 60.0
+    INSUFFICIENT_BALANCE_MAX_RETRIES = 5
+
     def __init__(self, config: XEMMMultipleLevelsConfig, *args, **kwargs):
         self.config = config
         self.buy_levels_targets_amount = config.buy_levels_targets_amount
@@ -75,6 +82,9 @@ class XEMMMultipleLevels(ControllerBase):
         self._gas_token_cache = {}
         self._initialize_gas_tokens()
         self.initialize_rate_sources()
+        self._insufficient_balance_retries: Dict[Tuple[TradeType, Decimal], int] = {}
+        self._level_backoff_until: Dict[Tuple[TradeType, Decimal], float] = {}
+        self._processed_insufficient_balance_executors: Set[str] = set()
 
     def initialize_rate_sources(self):
         rates_required = []
@@ -143,8 +153,54 @@ class XEMMMultipleLevels(ControllerBase):
     async def update_processed_data(self):
         pass
 
+    @staticmethod
+    def _level_key(side: TradeType, target_profitability: Decimal) -> Tuple[TradeType, Decimal]:
+        return side, target_profitability
+
+    def _update_insufficient_balance_backoff(self):
+        now = self.market_data_provider.time()
+        for executor in self.executors_info:
+            if not executor.is_done:
+                continue
+            key = self._level_key(executor.config.maker_side, executor.config.target_profitability)
+            if executor.close_type == CloseType.INSUFFICIENT_BALANCE:
+                if executor.id in self._processed_insufficient_balance_executors:
+                    continue
+                self._processed_insufficient_balance_executors.add(executor.id)
+                retries = self._insufficient_balance_retries.get(key, 0) + 1
+                self._insufficient_balance_retries[key] = retries
+                if retries >= self.INSUFFICIENT_BALANCE_MAX_RETRIES:
+                    self._level_backoff_until[key] = float("inf")
+                    self.logger().error(
+                        f"Insufficient balance kept rejecting {key[0].name} executors for target {key[1]}: "
+                        f"giving up after {retries} attempts.")
+                else:
+                    delay = min(self.INSUFFICIENT_BALANCE_BACKOFF_BASE * 2 ** (retries - 1),
+                                self.INSUFFICIENT_BALANCE_BACKOFF_MAX)
+                    self._level_backoff_until[key] = now + delay
+                    self.logger().warning(
+                        f"Insufficient balance rejected {key[0].name} executor {executor.id[:8]} for target "
+                        f"{key[1]}: backing off {delay:.0f}s "
+                        f"(attempt {retries}/{self.INSUFFICIENT_BALANCE_MAX_RETRIES}).")
+            elif self._level_traded(executor):
+                # The level traded, so balances changed: let it retry without delay.
+                self._insufficient_balance_retries.pop(key, None)
+                self._level_backoff_until.pop(key, None)
+
+    @staticmethod
+    def _level_traded(executor) -> bool:
+        # XEMMExecutor does not report filled_amount_quote, so a completed trade
+        # would never reset the backoff if we only checked that. It does report the
+        # fees it paid, which is non-zero for any executed order.
+        return executor.filled_amount_quote != 0 or executor.cum_fees_quote != 0
+
+    def _level_in_backoff(self, side: TradeType, target_profitability: Decimal, now: float) -> bool:
+        return now < self._level_backoff_until.get(self._level_key(side, target_profitability), 0)
+
     def determine_executor_actions(self) -> List[ExecutorAction]:
         executor_actions = []
+        self._update_insufficient_balance_backoff()
+        now = self.market_data_provider.time()
         mid_price = self.market_data_provider.get_price_by_type(self.config.maker_connector, self.config.maker_trading_pair, PriceType.MidPrice)
         active_buy_executors = self.filter_executors(
             executors=self.executors_info,
@@ -173,6 +229,8 @@ class XEMMMultipleLevels(ControllerBase):
         sell_side_quote = self.config.total_amount_quote * Decimal("0.5")
 
         for target_profitability, amount in self.buy_levels_targets_amount:
+            if self._level_in_backoff(TradeType.BUY, target_profitability, now):
+                continue
             active_buy_executors_target = [e.config.target_profitability == target_profitability for e in active_buy_executors]
 
             if len(active_buy_executors_target) == 0 and imbalance < self.config.max_executors_imbalance:
@@ -195,6 +253,8 @@ class XEMMMultipleLevels(ControllerBase):
                 )
                 executor_actions.append(CreateExecutorAction(executor_config=config, controller_id=self.config.id))
         for target_profitability, amount in self.sell_levels_targets_amount:
+            if self._level_in_backoff(TradeType.SELL, target_profitability, now):
+                continue
             active_sell_executors_target = [e.config.target_profitability == target_profitability for e in active_sell_executors]
             if len(active_sell_executors_target) == 0 and imbalance > -self.config.max_executors_imbalance:
                 # Calculate proportional amount: (level_amount / total_side_amount) * (total_quote * 0.5)
