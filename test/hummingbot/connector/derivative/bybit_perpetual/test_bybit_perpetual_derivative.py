@@ -10,6 +10,7 @@ from urllib.parse import urlencode
 
 from aioresponses import aioresponses
 from aioresponses.core import RequestCall
+from bidict import bidict
 
 import hummingbot.connector.derivative.bybit_perpetual.bybit_perpetual_constants as CONSTANTS
 import hummingbot.connector.derivative.bybit_perpetual.bybit_perpetual_web_utils as web_utils
@@ -564,7 +565,7 @@ class BybitPerpetualDerivativeTests(AbstractPerpetualDerivativeTests.PerpetualDe
                         "id": "592324_XRPUSDT_161440249321",
                         "symbol": self.exchange_trading_pair,
                         "side": "Buy",
-                        "funding": self.target_funding_payment_funding_rate,
+                        "funding": str(self.target_funding_payment_payment_amount),
                         "orderLinkId": "",
                         "orderId": "1672128000-8-592324-1-2",
                         "fee": "0.00000000",
@@ -572,9 +573,9 @@ class BybitPerpetualDerivativeTests(AbstractPerpetualDerivativeTests.PerpetualDe
                         "cashFlow": "0",
                         "transactionTime": self.target_funding_payment_timestamp_str,
                         "type": "SETTLEMENT",
-                        "feeRate": "0.0001",
+                        "feeRate": str(self.target_funding_payment_funding_rate),
                         "bonusChange": "",
-                        "size": float(self.target_funding_payment_payment_amount / self.target_funding_payment_funding_rate),
+                        "size": "100",
                         "qty": "100",
                         "cashBalance": "5086.55825002",
                         "currency": "USDT",
@@ -1800,3 +1801,189 @@ class BybitPerpetualDerivativeTests(AbstractPerpetualDerivativeTests.PerpetualDe
                 min_base_amount_increment=Decimal(str(0.000001)),
             ),
         }
+
+    @staticmethod
+    def _settlement_entry(
+        symbol: str,
+        side: str,
+        funding: str,
+        fee_rate: str,
+        transaction_time: str,
+        entry_type: str = "SETTLEMENT",
+        size: str = "100",
+    ) -> Dict[str, Any]:
+        return {
+            "symbol": symbol,
+            "side": side,
+            "funding": funding,
+            "feeRate": fee_rate,
+            "size": size,
+            "transactionTime": transaction_time,
+            "type": entry_type,
+        }
+
+    @aioresponses()
+    def test_fetch_last_fee_payment_filters_by_symbol_and_parses_settlement(self, mock_api):
+        url = self.funding_payment_url
+        other_symbol_entry = self._settlement_entry(
+            symbol="OTHERUSDT",
+            side="Buy",
+            funding="80.0",
+            fee_rate="0.0005",
+            transaction_time="1657120000000",
+        )
+        trade_entry = self._settlement_entry(
+            symbol=self.exchange_trading_pair,
+            side="Buy",
+            funding="99.0",
+            fee_rate="0.0006",
+            transaction_time="1657120000000",
+            entry_type="TRADE",
+        )
+        older_target_entry = self._settlement_entry(
+            symbol=self.exchange_trading_pair,
+            side="Buy",
+            funding="0.15",
+            fee_rate="0.0001",
+            transaction_time="1657100000000",
+        )
+        latest_target_entry = self._settlement_entry(
+            symbol=self.exchange_trading_pair,
+            side="Buy",
+            funding="0.25",
+            fee_rate="0.0002",
+            transaction_time="1657110053000",
+            size="1000",
+        )
+        response = {
+            "retCode": 0,
+            "retMsg": "OK",
+            "result": {"list": [other_symbol_entry, trade_entry, older_target_entry, latest_target_entry]},
+        }
+        mock_api.get(url, body=json.dumps(response))
+
+        timestamp, funding_rate, payment = self.async_run_with_timeout(
+            self.exchange._fetch_last_fee_payment(self.trading_pair)
+        )
+
+        self.assertEqual(1657110053.0, timestamp)
+        self.assertEqual(Decimal("0.0002"), funding_rate)
+        self.assertEqual(Decimal("0.25"), payment)
+
+        executed_req = self._all_executed_requests(mock_api, url)[0]
+        self.assertEqual(
+            {
+                "type": "SETTLEMENT",
+                "baseCoin": self.base_asset,
+                "limit": 50,
+                "category": "linear",
+            },
+            executed_req.kwargs["params"],
+        )
+
+    @aioresponses()
+    def test_fetch_last_fee_payment_normalizes_short_fee_rate_and_preserves_payment_sign(self, mock_api):
+        url = self.funding_payment_url
+        short_received_entry = self._settlement_entry(
+            symbol=self.exchange_trading_pair,
+            side="Sell",
+            funding="1.25",
+            fee_rate="-0.0001",
+            transaction_time="1657110053000",
+        )
+        mock_api.get(
+            url,
+            body=json.dumps({"retCode": 0, "retMsg": "OK", "result": {"list": [short_received_entry]}}),
+        )
+        _, funding_rate, payment = self.async_run_with_timeout(
+            self.exchange._fetch_last_fee_payment(self.trading_pair)
+        )
+        self.assertEqual(Decimal("0.0001"), funding_rate)
+        self.assertEqual(Decimal("1.25"), payment)
+
+        short_paid_entry = self._settlement_entry(
+            symbol=self.exchange_trading_pair,
+            side="Sell",
+            funding="-0.75",
+            fee_rate="0.0002",
+            transaction_time="1657110054000",
+        )
+        mock_api.get(
+            url,
+            body=json.dumps({"retCode": 0, "retMsg": "OK", "result": {"list": [short_paid_entry]}}),
+        )
+        _, funding_rate, payment = self.async_run_with_timeout(
+            self.exchange._fetch_last_fee_payment(self.trading_pair)
+        )
+        self.assertEqual(Decimal("-0.0002"), funding_rate)
+        self.assertEqual(Decimal("-0.75"), payment)
+
+    @aioresponses()
+    def test_fetch_last_fee_payment_returns_sentinel_when_no_matching_settlement(self, mock_api):
+        url = self.funding_payment_url
+        scenarios = [
+            {"retCode": 0, "retMsg": "OK", "result": None},
+            {
+                "retCode": 0,
+                "retMsg": "OK",
+                "result": {
+                    "list": [
+                        self._settlement_entry("OTHERUSDT", "Buy", "10", "0.0001", "1657110053000"),
+                        self._settlement_entry(self.exchange_trading_pair, "Buy", "0", "0.0001", "1657110053000"),
+                        self._settlement_entry(
+                            self.exchange_trading_pair, "Buy", "5", "0.0001", "1657110053000", entry_type="TRADE"
+                        ),
+                    ]
+                },
+            },
+        ]
+        for payload in scenarios:
+            mock_api.get(url, body=json.dumps(payload))
+            result = self.async_run_with_timeout(self.exchange._fetch_last_fee_payment(self.trading_pair))
+            self.assertEqual((0, Decimal("-1"), Decimal("-1")), result)
+
+    @aioresponses()
+    def test_fetch_last_fee_payment_inverse_perpetual_omits_linear_category(self, mock_api):
+        non_linear_connector = BybitPerpetualDerivative(
+            bybit_perpetual_api_key=self.api_key,
+            bybit_perpetual_secret_key=self.api_secret,
+            trading_pairs=[self.non_linear_trading_pair],
+        )
+        non_linear_connector._set_current_timestamp(1640780000)
+        non_linear_symbol = f"{self.base_asset}{self.non_linear_quote_asset}"
+        non_linear_connector._set_trading_pair_symbol_map(bidict({non_linear_symbol: self.non_linear_trading_pair}))
+
+        inverse_url = web_utils.get_rest_url_for_endpoint(
+            endpoint=CONSTANTS.GET_LAST_FUNDING_RATE_PATH_URL, trading_pair=self.non_linear_trading_pair
+        )
+        regex_url = re.compile(f"^{inverse_url}".replace(".", r"\.").replace("?", r"\?") + ".*")
+        inverse_entry = self._settlement_entry(
+            symbol=non_linear_symbol,
+            side="Buy",
+            funding="-0.005",
+            fee_rate="",
+            transaction_time="1657110053000",
+        )
+        mock_api.get(regex_url, body=json.dumps({"retCode": 0, "retMsg": "OK", "result": {"list": [inverse_entry]}}))
+
+        timestamp, funding_rate, payment = self.async_run_with_timeout(
+            non_linear_connector._fetch_last_fee_payment(self.non_linear_trading_pair)
+        )
+
+        self.assertEqual(1657110053.0, timestamp)
+        self.assertEqual(Decimal("-1"), funding_rate)
+        self.assertEqual(Decimal("-0.005"), payment)
+        executed_req = self._all_executed_requests(mock_api, regex_url)[0]
+        self.assertEqual(
+            {"type": "SETTLEMENT", "baseCoin": self.base_asset, "limit": 50},
+            executed_req.kwargs["params"],
+        )
+
+    @aioresponses()
+    def test_fetch_last_fee_payment_raises_on_api_error(self, mock_api):
+        mock_api.get(
+            self.funding_payment_url,
+            body=json.dumps({"retCode": 10001, "retMsg": "Invalid parameter"}),
+        )
+        with self.assertRaises(IOError):
+            self.async_run_with_timeout(self.exchange._fetch_last_fee_payment(self.trading_pair))
