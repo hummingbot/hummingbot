@@ -28,7 +28,7 @@ from hummingbot.connector.trading_rule import TradingRule
 from hummingbot.connector.utils import combine_to_hb_trading_pair, get_new_client_order_id
 from hummingbot.core.api_throttler.data_types import RateLimit
 from hummingbot.core.data_type.common import OrderType, PositionAction, PositionMode, PositionSide, TradeType
-from hummingbot.core.data_type.in_flight_order import InFlightOrder, OrderUpdate, TradeUpdate
+from hummingbot.core.data_type.in_flight_order import InFlightOrder, OrderState, OrderUpdate, TradeUpdate
 from hummingbot.core.data_type.order_book_tracker_data_source import OrderBookTrackerDataSource
 from hummingbot.core.data_type.trade_fee import TokenAmount, TradeFeeBase, TradeFeeSchema
 from hummingbot.core.data_type.user_stream_tracker_data_source import UserStreamTrackerDataSource
@@ -764,6 +764,15 @@ class DerivePerpetualDerivative(PerpetualDerivativePyBase):
             try:
                 price = await self._market_order_price(trading_pair=trading_pair, trade_type=trade_type)
             except asyncio.CancelledError:
+                # The caller already has an order id, but nothing has been sent to Derive.
+                # An explicit cancel during pricing already owns the terminal update.
+                if order_id in self._market_orders_being_priced:
+                    await self._order_tracker.process_order_update(OrderUpdate(
+                        client_order_id=order_id,
+                        trading_pair=trading_pair,
+                        update_timestamp=self.current_timestamp,
+                        new_state=OrderState.CANCELED,
+                    ))
                 raise
             except Exception as ex:
                 if order_id in self._market_orders_being_priced:

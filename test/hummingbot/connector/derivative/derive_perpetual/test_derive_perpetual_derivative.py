@@ -3661,6 +3661,31 @@ class DerivePerpetualDerivativeTests(AbstractPerpetualDerivativeTests.PerpetualD
                 order_type=OrderType.MARKET,
                 position_action=PositionAction.OPEN,
             ))
+        self.exchange._api_post.assert_awaited_once()
+        self.assertEqual(CONSTANTS.TICKER_PRICE_CHANGE_PATH_URL, self.exchange._api_post.await_args.kwargs["path_url"])
+        self.assertNotIn("0x1", self.exchange.in_flight_orders)
+        self.assertNotIn("0x1", self.exchange._market_orders_being_priced)
+        self.assertEqual(["0x1"], [event.order_id for event in self.order_cancelled_logger.event_log])
+        self.assertEqual(0, len(self.order_failure_logger.event_log))
+
+    def test_cancelling_during_market_order_submission_keeps_the_order_tracked(self):
+        # Once the request has gone out the venue may have accepted it, even if the answer never arrives.
+        self._simulate_trading_rules_initialized()
+        self.exchange._api_post = AsyncMock(side_effect=[self._slim_ticker(), asyncio.CancelledError])
+
+        with self.assertRaises(asyncio.CancelledError):
+            self.async_run_with_timeout(self.exchange._create_order(
+                trade_type=TradeType.BUY,
+                order_id="0x1",
+                trading_pair=self.trading_pair,
+                amount=Decimal("1"),
+                order_type=OrderType.MARKET,
+                position_action=PositionAction.OPEN,
+            ))
+        self.assertEqual(CONSTANTS.CREATE_ORDER_URL, self.exchange._api_post.await_args.kwargs["path_url"])
+        self.assertIn("0x1", self.exchange.in_flight_orders)
+        self.assertNotIn("0x1", self.exchange._market_orders_being_priced)
+        self.assertEqual(0, len(self.order_cancelled_logger.event_log))
         self.assertEqual(0, len(self.order_failure_logger.event_log))
 
     def _cancel_while_pricing(self, ticker_result: Any) -> Tuple[str, List[str]]:
@@ -3700,7 +3725,8 @@ class DerivePerpetualDerivativeTests(AbstractPerpetualDerivativeTests.PerpetualD
         return self.async_run_with_timeout(run()), paths
 
     def test_market_orders_cancelled_while_being_priced_are_not_sent(self):
-        for index, ticker in enumerate((self._slim_ticker(), IOError("HTTP status is 500"))):
+        tickers = (self._slim_ticker(), IOError("HTTP status is 500"), asyncio.CancelledError())
+        for index, ticker in enumerate(tickers):
             with self.subTest(ticker=ticker):
                 order_id, paths = self._cancel_while_pricing(ticker)
 
