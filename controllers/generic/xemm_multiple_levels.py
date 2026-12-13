@@ -68,8 +68,9 @@ class XEMMMultipleLevelsConfig(ControllerConfigBase):
 
 class XEMMMultipleLevels(ControllerBase):
 
-    # A level whose executor stopped for lack of balance is recreated after a
-    # growing delay instead of on every tick, and is given up after a few tries.
+    # A level whose executor stopped for lack of balance, or because the exchange
+    # kept rejecting the maker order, is recreated after a growing delay instead of
+    # on every tick, and is given up after a few tries.
     INSUFFICIENT_BALANCE_BACKOFF_BASE = 5.0
     INSUFFICIENT_BALANCE_BACKOFF_MAX = 60.0
     INSUFFICIENT_BALANCE_MAX_RETRIES = 5
@@ -84,7 +85,7 @@ class XEMMMultipleLevels(ControllerBase):
         self.initialize_rate_sources()
         self._insufficient_balance_retries: Dict[Tuple[TradeType, Decimal], int] = {}
         self._level_backoff_until: Dict[Tuple[TradeType, Decimal], float] = {}
-        self._processed_insufficient_balance_executors: Set[str] = set()
+        self._processed_level_executors: Set[str] = set()
 
     def initialize_rate_sources(self):
         rates_required = []
@@ -160,32 +161,39 @@ class XEMMMultipleLevels(ControllerBase):
     def _update_insufficient_balance_backoff(self):
         now = self.market_data_provider.time()
         for executor in self.executors_info:
-            if not executor.is_done:
+            if not executor.is_done or executor.id in self._processed_level_executors:
                 continue
             key = self._level_key(executor.config.maker_side, executor.config.target_profitability)
             if executor.close_type == CloseType.INSUFFICIENT_BALANCE:
-                if executor.id in self._processed_insufficient_balance_executors:
-                    continue
-                self._processed_insufficient_balance_executors.add(executor.id)
-                retries = self._insufficient_balance_retries.get(key, 0) + 1
-                self._insufficient_balance_retries[key] = retries
-                if retries >= self.INSUFFICIENT_BALANCE_MAX_RETRIES:
-                    self._level_backoff_until[key] = float("inf")
-                    self.logger().error(
-                        f"Insufficient balance kept rejecting {key[0].name} executors for target {key[1]}: "
-                        f"giving up after {retries} attempts.")
-                else:
-                    delay = min(self.INSUFFICIENT_BALANCE_BACKOFF_BASE * 2 ** (retries - 1),
-                                self.INSUFFICIENT_BALANCE_BACKOFF_MAX)
-                    self._level_backoff_until[key] = now + delay
-                    self.logger().warning(
-                        f"Insufficient balance rejected {key[0].name} executor {executor.id[:8]} for target "
-                        f"{key[1]}: backing off {delay:.0f}s "
-                        f"(attempt {retries}/{self.INSUFFICIENT_BALANCE_MAX_RETRIES}).")
+                self._processed_level_executors.add(executor.id)
+                self._penalize_level(key, now, "Insufficient balance")
+            elif executor.close_type == CloseType.FAILED and self._no_fill_reported(executor):
+                # The exchange kept rejecting the maker order (insufficient balance,
+                # below the minimum order value, ...). Match on the outcome instead of
+                # the exchange's error text, and treat it like a balance failure.
+                self._processed_level_executors.add(executor.id)
+                self._penalize_level(key, now, "Maker order rejected")
             elif self._level_traded(executor):
                 # The level traded, so balances changed: let it retry without delay.
+                self._processed_level_executors.add(executor.id)
                 self._insufficient_balance_retries.pop(key, None)
                 self._level_backoff_until.pop(key, None)
+
+    def _penalize_level(self, key: Tuple[TradeType, Decimal], now: float, reason: str):
+        retries = self._insufficient_balance_retries.get(key, 0) + 1
+        self._insufficient_balance_retries[key] = retries
+        if retries >= self.INSUFFICIENT_BALANCE_MAX_RETRIES:
+            self._level_backoff_until[key] = float("inf")
+            self.logger().error(
+                f"{reason} kept stopping {key[0].name} executors for target {key[1]}: "
+                f"giving up after {retries} attempts.")
+        else:
+            delay = min(self.INSUFFICIENT_BALANCE_BACKOFF_BASE * 2 ** (retries - 1),
+                        self.INSUFFICIENT_BALANCE_BACKOFF_MAX)
+            self._level_backoff_until[key] = now + delay
+            self.logger().warning(
+                f"{reason} stopped {key[0].name} executor for target {key[1]}: backing off "
+                f"{delay:.0f}s (attempt {retries}/{self.INSUFFICIENT_BALANCE_MAX_RETRIES}).")
 
     @staticmethod
     def _level_traded(executor) -> bool:
@@ -193,6 +201,13 @@ class XEMMMultipleLevels(ControllerBase):
         # would never reset the backoff if we only checked that. It does report the
         # fees it paid, which is non-zero for any executed order.
         return executor.filled_amount_quote != 0 or executor.cum_fees_quote != 0
+
+    @staticmethod
+    def _no_fill_reported(executor) -> bool:
+        # No fills means no order ever executed, so the executor stopped on
+        # submission failures. XEMM reports pnl and fees for executed orders.
+        return (executor.filled_amount_quote == 0 and executor.cum_fees_quote == 0
+                and executor.net_pnl_quote == 0)
 
     def _level_in_backoff(self, side: TradeType, target_profitability: Decimal, now: float) -> bool:
         return now < self._level_backoff_until.get(self._level_key(side, target_profitability), 0)

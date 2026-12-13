@@ -117,6 +117,46 @@ class TestXEMMMultipleLevelsInsufficientBalanceBackoff(IsolatedAsyncioWrapperTes
             self._executor_info("traded-1", cum_fees_quote=Decimal("0.01"))]
         self.assertEqual(len(self._buy_actions()), 1)
 
+    async def test_backs_off_after_rejected_maker_submission(self):
+        # The exchange rejects the maker order and the executor closes FAILED with
+        # no fill. That must back the level off like an insufficient-balance close.
+        self.market_data_provider.time.return_value = 1000.0
+        self.controller.executors_info = [
+            self._executor_info("rejected-1", close_type=CloseType.FAILED)]
+        self.assertEqual(self._buy_actions(), [])
+
+        self.market_data_provider.time.return_value = 1004.0
+        self.assertEqual(self._buy_actions(), [])
+
+        self.market_data_provider.time.return_value = 1006.0
+        self.assertEqual(len(self._buy_actions()), 1)
+
+    async def test_rejected_submissions_disable_level_after_max_retries(self):
+        now = 1000.0
+        for index in range(self.controller.INSUFFICIENT_BALANCE_MAX_RETRIES):
+            self.market_data_provider.time.return_value = now
+            self.controller.executors_info = [
+                self._executor_info(f"rejected-{index}", close_type=CloseType.FAILED)]
+            self._buy_actions()
+            now += self.controller.INSUFFICIENT_BALANCE_BACKOFF_MAX + 1
+
+        self.market_data_provider.time.return_value = now + 3600
+        self.controller.executors_info = []
+        self.assertEqual(self._buy_actions(), [])
+
+    async def test_failed_executor_with_fills_resets_instead_of_penalizing(self):
+        self.market_data_provider.time.return_value = 1000.0
+        self.controller.executors_info = [
+            self._executor_info("rejected-1", close_type=CloseType.FAILED)]
+        self.assertEqual(self._buy_actions(), [])
+
+        # A failure after a real fill paid fees, so it must reset the backoff.
+        self.market_data_provider.time.return_value = 1002.0
+        self.controller.executors_info = [
+            self._executor_info("failed-with-fill", close_type=CloseType.FAILED,
+                                cum_fees_quote=Decimal("0.01"))]
+        self.assertEqual(len(self._buy_actions()), 1)
+
     async def test_stops_recreating_after_max_retries(self):
         now = 1000.0
         for index in range(self.controller.INSUFFICIENT_BALANCE_MAX_RETRIES):
