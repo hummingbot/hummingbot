@@ -1,0 +1,17 @@
+{
+  "x402Version": 2,
+  "resource": {
+    "url": "https://satarb.globalbtc.workers.dev/v1/report",
+    "description": "SATARB same-block two-pool arbitrage report. Estimates only.",
+    "mimeType": "application/json"
+  },
+  "accepts": [{
+    "scheme": "exact",
+    "network": "eip155:8453",
+    "amount": "20000",
+    "asset": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+    "payTo": "0xe103509c233c7304d4f67cf92fa1c37754a7368c",
+    "maxTimeoutSeconds": 120,
+    "extra": {"name": "USD Coin", "version": "2"}
+  }]
+}
