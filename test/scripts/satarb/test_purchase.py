@@ -36,6 +36,29 @@ class Workflow(unittest.TestCase):
         self.assertEqual(pay.reconcile(self.config.order_id), self.result)
         self.assertEqual(len(self.calls), calls)
 
+    def test_p1_stop_after_submission_started(self):
+        stop = pay.PaymentStop()
+        original = self.server
+
+        def stopping_server(body, key, sig):
+            result = original(body, key, sig)
+            if sig is not None:
+                stop.set()
+            return result
+
+        def wallet_approval(typed, **kwargs):
+            return self.wallet(
+                "eth_signTypedData_v4", [PAYER, json.dumps(typed)]
+            )
+
+        with patch.object(pay, "approve", side_effect=wallet_approval):
+            with patch.object(report, "post", side_effect=stopping_server):
+                self.assertEqual(report.run_once(self.config, stop), self.result)
+
+        self.assertTrue(stop.is_set())
+        self.assertEqual(self.signs, 1)
+        self.assertEqual(pay.reconcile(self.config.order_id), self.result)
+
     def test_p1_stop_before_signing(self):
         stop = pay.PaymentStop()
         stop.set()
