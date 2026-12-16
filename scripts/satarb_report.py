@@ -10,7 +10,7 @@ import urllib.request
 from decimal import Decimal
 from http.client import HTTPException
 
-from scripts.satarb_payment import MERCHANT, URL, purchase
+from scripts.satarb_payment import MERCHANT, URL, PaymentStop, purchase
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -64,7 +64,9 @@ def post(body, order, signature):
         return 200, response.headers, result
 
 
-def run_once(config):
+def run_once(config, stop_event=None):
+    if stop_event is not None and stop_event.is_set():
+        return None
     if config.authorize_payment is not True:
         return None
     body = request_body(config.token, config.amount_usdc, config.execution_cost_usdc)
@@ -75,6 +77,7 @@ def run_once(config):
         config.customer_address,
         config.recipient,
         config.lifetime_limit_atomic,
+        stop_event=stop_event,
     )
 
 
@@ -110,17 +113,27 @@ if StrategyV2Base is not None:
             self.config = config
             self._requested = False
             self._task = None
+            self._stop_event = PaymentStop()
 
         def on_tick(self):
-            if self._requested or not self.config.authorize_payment:
+            if self._stop_event.is_set() or self._requested or not self.config.authorize_payment:
                 return
             self._requested = True
             self._task = asyncio.create_task(self._report_once())
 
+        async def on_stop(self):
+            self._stop_event.set()
+            try:
+                if self._task is not None:
+                    await asyncio.shield(self._task)
+            finally:
+                await super().on_stop()
+
         async def _report_once(self):
             try:
-                self.report = await asyncio.to_thread(run_once, self.config)
-                self.logger().info("SATARB report received and settlement finalized.")
+                self.report = await asyncio.to_thread(run_once, self.config, self._stop_event)
+                if self.report is not None:
+                    self.logger().info("SATARB report received and settlement finalized.")
             except Exception as exc:  # noqa: BLE001 - redact wallet and HTTP errors
                 self.logger().warning(
                     "SATARB stopped (%s). Reconcile before any new payment.",

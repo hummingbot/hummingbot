@@ -6,6 +6,7 @@ import json
 import re
 import sqlite3
 import time
+import threading
 from http.client import HTTPSConnection
 from pathlib import Path
 
@@ -98,12 +99,32 @@ def recovered(typed, sig):
     ).lower()
 
 
+class PaymentStop(threading.Event):
+    def __init__(self):
+        super().__init__()
+        self._gate = threading.Lock()
+
+    def set(self):
+        with self._gate:
+            super().set()
+
+    def begin_submission(self):
+        with self._gate:
+            check_running(self)
+
+
+def check_running(stop_event):
+    if stop_event is not None and stop_event.is_set():
+        raise InterruptedError("SATARB payment stopped before submission")
+
+
 class DesktopSigner:
     """Translate the SDK signer protocol to wallet-standard EIP-712 JSON."""
 
-    def __init__(self, payer, recipient):
+    def __init__(self, payer, recipient, stop_event=None):
         self.address = payer
         self.recipient = recipient
+        self.stop_event = stop_event
 
     def sign_typed_data(self, domain, types, primary_type, message):
         require(
@@ -143,18 +164,24 @@ class DesktopSigner:
                 for k, v in message.items()
             },
         }
-        sig = approve(typed)
+        check_running(self.stop_event)
+        if self.stop_event is None:
+            sig = approve(typed)
+        else:
+            sig = approve(typed, stop_event=self.stop_event)
+        check_running(self.stop_event)
         require(re.fullmatch("0x[0-9a-fA-F]{130}", sig))
         require(recovered(typed, sig) == self.address)
         return bytes.fromhex(sig[2:])
 
 
-def signature(headers, item, payer, recipient):
+def signature(headers, item, payer, recipient, stop_event=None):
+    check_running(stop_event)
     required = decode_payment_required_header(headers["PAYMENT-REQUIRED"])
     required.accepts = [PaymentRequirements.model_validate(item)]
     require(not required.extensions)
     client = x402ClientSync()
-    client.register(NETWORK, ExactEvmScheme(DesktopSigner(payer, recipient)))
+    client.register(NETWORK, ExactEvmScheme(DesktopSigner(payer, recipient, stop_event)))
     payload = client.create_payment_payload(required)
     return encode_payment_signature_header(payload), payload.payload["authorization"][
         "nonce"
@@ -195,7 +222,8 @@ def check_finality(height):
         )
 
 
-def purchase(post, body, order, payer, recipient, limit):
+def purchase(post, body, order, payer, recipient, limit, stop_event=None):
+    check_running(stop_event)
     payer, recipient = address(payer), address(recipient)
     require(
         recipient == MERCHANT.lower()
@@ -224,24 +252,34 @@ def purchase(post, body, order, payer, recipient, limit):
                 "INSERT INTO orders VALUES(?,?,?,?,NULL,NULL,NULL)",
                 (order, payer, recipient, None),
             )
+        check_running(stop_event)
         status, headers, _ = post(body, order, None)
+        check_running(stop_event)
         require(status == 402)
         item = parse_challenge(headers, recipient)
         require(rpc("eth_chainId", []) == "0x2105")
-        signed, nonce = signature(headers, item, payer, recipient)
+        check_running(stop_event)
+        signed, nonce = signature(headers, item, payer, recipient, stop_event)
+        check_running(stop_event)
         with db:
             db.execute("UPDATE orders SET nonce=? WHERE id=?", (nonce, order))
+        if isinstance(stop_event, PaymentStop):
+            stop_event.begin_submission()
+        else:
+            check_running(stop_event)
         status, headers, report = post(body, order, signed)
         tx = settled_tx(headers, report, payer)
         with db:
             db.execute("UPDATE orders SET tx=? WHERE id=?", (tx, order))
         require(status == 200 and valid_report(report, payer, tx))
-        height = transfer_height(tx, payer, recipient, nonce)
+        # Persist the validated response before any blockchain RPC.
+        # NULL verified means the report is retained but unverified.
         with db:
             db.execute(
-                "UPDATE orders SET report=? WHERE id=?",
-                (json.dumps(report, allow_nan=False), order),
+                "UPDATE orders SET tx=?, report=?, verified=NULL WHERE id=?",
+                (tx, json.dumps(report, allow_nan=False), order),
             )
+        height = transfer_height(tx, payer, recipient, nonce)
         check_finality(height)
         with db:
             db.execute(

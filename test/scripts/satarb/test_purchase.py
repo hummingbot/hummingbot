@@ -17,10 +17,49 @@ TX = "0x" + "3" * 64
 
 
 class Workflow(unittest.TestCase):
+    def test_p1_report_survives_rpc_failure(self):
+        import sqlite3
+        from contextlib import closing
+        from pathlib import Path
+        with patch.object(pay, "transfer_height", side_effect=TimeoutError):
+            with self.assertRaises(TimeoutError):
+                report.run_once(self.config)
+        with closing(sqlite3.connect(Path.home() / ".satarb" / "orders.sqlite")) as db:
+            tx, verified, raw = db.execute(
+                "SELECT tx, verified, report FROM orders WHERE id=?",
+                (self.config.order_id,),
+            ).fetchone()
+        self.assertEqual(tx, TX)
+        self.assertIsNone(verified)
+        self.assertEqual(json.loads(raw), self.result)
+        calls = len(self.calls)
+        self.assertEqual(pay.reconcile(self.config.order_id), self.result)
+        self.assertEqual(len(self.calls), calls)
+
+    def test_p1_stop_before_signing(self):
+        stop = pay.PaymentStop()
+        stop.set()
+        self.assertIsNone(report.run_once(self.config, stop))
+        self.assertEqual(self.signs, 0)
+        self.assertEqual(len(self.calls), 0)
+
+    def test_p1_stop_during_wallet_approval(self):
+        stop = pay.PaymentStop()
+
+        def late_approval(typed, **kwargs):
+            stop.set()
+            return "0x" + "11" * 65
+
+        with patch.object(pay, "approve", side_effect=late_approval):
+            with self.assertRaises(InterruptedError):
+                report.run_once(self.config, stop)
+        self.assertEqual(len(self.calls), 1)
+
+
     def setUp(self):
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)
-        self.enter_patch(patch.dict(os.environ, HOME=home.name))
+        self.enter_patch(patch.dict(os.environ, HOME=home.name, USERPROFILE=home.name))
         self.enter_patch(
             patch.object(
                 pay,
