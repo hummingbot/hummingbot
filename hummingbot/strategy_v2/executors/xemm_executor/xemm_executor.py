@@ -237,6 +237,11 @@ class XEMMExecutor(ExecutorBase):
             return
         taker_done = self.taker_order is None or self.taker_order.is_done
         if taker_done and self._hedge_in_flight_amount == Decimal("0"):
+            unhedged_amount = self._maker_executed_amount() - self._maker_hedged_amount
+            if unhedged_amount > Decimal("0"):
+                self.logger().warning(
+                    f"Maker fill of {unhedged_amount} is left unhedged: it is below the minimum order on "
+                    f"{self.taker_connector} {self.taker_trading_pair}.")
             self.logger().info("Both orders are done, executor terminated.")
             self.stop()
 
@@ -392,6 +397,14 @@ class XEMMExecutor(ExecutorBase):
         unhedged_amount = self._maker_executed_amount() - self._maker_hedged_amount
         if unhedged_amount <= Decimal("0"):
             return False
+        if not self._is_above_taker_minimum(unhedged_amount):
+            # The taker exchange would reject this order, and retrying the same amount
+            # would use up the retries. Keep it pending: it is hedged together with
+            # the next fill.
+            self.logger().info(
+                f"Unhedged maker fill of {unhedged_amount} is below the minimum order on "
+                f"{self.taker_connector} {self.taker_trading_pair}. Waiting for more fills to hedge it.")
+            return False
         self._maker_hedged_amount += unhedged_amount
         self._hedge_in_flight_amount = unhedged_amount
         taker_order_id = self.place_order(
@@ -402,6 +415,17 @@ class XEMMExecutor(ExecutorBase):
             amount=unhedged_amount)
         self.taker_order = TrackedOrder(order_id=taker_order_id)
         return True
+
+    def _is_above_taker_minimum(self, amount: Decimal) -> bool:
+        """Whether the taker exchange accepts a market order of this amount."""
+        if self.is_amm_connector(exchange=self.taker_connector):
+            return True
+        trading_rule = self.get_trading_rules(self.taker_connector, self.taker_trading_pair)
+        quantized_amount = self.connectors[self.taker_connector].quantize_order_amount(
+            self.taker_trading_pair, amount)
+        return (quantized_amount > Decimal("0")
+                and quantized_amount >= trading_rule.min_order_size
+                and quantized_amount * self._taker_result_price >= trading_rule.min_notional_size)
 
     def process_order_failed_event(self, _, market, event: MarketOrderFailureEvent):
         if self.maker_order and self.maker_order.order_id == event.order_id:
