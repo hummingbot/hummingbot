@@ -86,6 +86,67 @@ class EquivalentTokensTest(TestCase):
         self.assertIsNone(find_rate({"SOL-USDT": Decimal("60")}, "USOL-USDT"))
 
 
+class FindRateWithEquivalentTokensTest(TestCase):
+
+    def setUp(self):
+        patcher = patch.object(rate_oracle_utils, "EQUIVALENT_TOKENS", {"USD": "USDT", "WBTC": "BTC"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_mapped_token_keeps_the_routes_through_its_own_symbol(self):
+        # Only WBTC is priced. Looking for BTC prices alone would find nothing.
+        prices = {"WBTC-USDC": Decimal("100000"), "ALOT-USDC": Decimal("0.5")}
+        self.assertEqual(Decimal("200000"), rate_oracle_utils.find_rate(prices, "WBTC-ALOT"))
+        self.assertEqual(Decimal("0.5") / Decimal("100000"), rate_oracle_utils.find_rate(prices, "ALOT-WBTC"))
+
+    def test_a_mapped_token_uses_the_prices_of_its_asset_when_it_has_none(self):
+        prices = {"BTC-USDC": Decimal("100000"), "ALOT-USDC": Decimal("0.5")}
+        self.assertEqual(Decimal("200000"), rate_oracle_utils.find_rate(prices, "WBTC-ALOT"))
+
+    def test_each_token_of_the_pair_is_resolved_on_its_own(self):
+        # WBTC is priced under its own symbol and USD only through USDT.
+        prices = {"WBTC-USDT": Decimal("100000")}
+        self.assertEqual(Decimal("100000"), rate_oracle_utils.find_rate(prices, "WBTC-USD"))
+
+    def test_tokens_of_the_same_asset_have_a_rate_of_one(self):
+        self.assertEqual(Decimal("1"), rate_oracle_utils.find_rate({"WBTC-USDT": Decimal("99000")}, "WBTC-BTC"))
+
+    def test_no_route_returns_none(self):
+        self.assertIsNone(rate_oracle_utils.find_rate({"ETH-USDT": Decimal("3000")}, "WBTC-ALOT"))
+
+
+class ScopedChainValidationTest(TestCase):
+
+    def test_rejects_a_chain_inside_one_connector_scope(self):
+        with self.assertRaises(ValueError) as error:
+            rate_oracle_utils.validate_equivalent_tokens({"hyperliquid:A": "B", "hyperliquid:B": "C"})
+        self.assertIn("'hyperliquid:A: B' is chained", str(error.exception))
+        self.assertIn("'hyperliquid:B: C'", str(error.exception))
+
+    def test_rejects_a_scoped_entry_whose_target_is_mapped_for_every_connector(self):
+        with self.assertRaises(ValueError) as error:
+            rate_oracle_utils.validate_equivalent_tokens({"hyperliquid:A": "B", "B": "C"})
+        self.assertIn("'hyperliquid:A: B' is chained", str(error.exception))
+
+    def test_rejects_an_unscoped_entry_whose_target_is_mapped_on_one_connector(self):
+        with self.assertRaises(ValueError) as error:
+            rate_oracle_utils.validate_equivalent_tokens({"A": "B", "hyperliquid:B": "C"})
+        self.assertIn("'A: B' is chained", str(error.exception))
+
+    def test_accepts_the_same_token_mapped_differently_on_two_connectors(self):
+        equivalent_tokens = {"A": "B", "hyperliquid:A": "C", "binance:D": "B"}
+        self.assertEqual(equivalent_tokens, rate_oracle_utils.validate_equivalent_tokens(equivalent_tokens))
+
+    def test_a_connector_override_of_the_token_takes_the_unscoped_entry_out_of_the_chain(self):
+        # On hyperliquid A stands for X, so the unscoped A -> B never meets hyperliquid:B there.
+        equivalent_tokens = {"A": "B", "hyperliquid:A": "X", "hyperliquid:B": "C"}
+        self.assertEqual(equivalent_tokens, rate_oracle_utils.validate_equivalent_tokens(equivalent_tokens))
+
+    def test_the_default_map_is_valid(self):
+        defaults = rate_oracle_utils.DEFAULT_EQUIVALENT_TOKENS
+        self.assertEqual(defaults, rate_oracle_utils.validate_equivalent_tokens(defaults))
+
+
 class GlobalTokenConfigEquivalentTokensTest(TestCase):
 
     def test_default_is_the_default_map(self):

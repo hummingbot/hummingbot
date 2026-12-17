@@ -69,10 +69,23 @@ def validate_equivalent_tokens(equivalent_tokens: Dict[str, str]) -> Dict[str, s
         if token == value:
             raise ValueError(f"equivalent_tokens entry '{raw_key}: {raw_value}' maps {token} to itself")
         validated[key] = value
+    scopes = {key.rpartition(EQUIVALENT_TOKEN_SCOPE_DELIMITER)[0] for key in validated} - {""}
     for key, value in validated.items():
-        if value in validated:
-            raise ValueError(f"equivalent_tokens entry '{key}: {value}' is chained: {value} is itself mapped to "
-                             f"{validated[value]}. Map {key} directly to {validated[value]}")
+        scope, _, token = key.rpartition(EQUIVALENT_TOKEN_SCOPE_DELIMITER)
+        # A scoped entry applies on its connector. An unscoped one applies everywhere,
+        # except on a connector that has its own entry for the same token.
+        applies_on = [scope] if scope else [None] + sorted(
+            other for other in scopes if f"{other}{EQUIVALENT_TOKEN_SCOPE_DELIMITER}{token}" not in validated)
+        for connector_name in applies_on:
+            chained_key = value
+            if connector_name is not None:
+                scoped_key = f"{connector_name}{EQUIVALENT_TOKEN_SCOPE_DELIMITER}{value}"
+                chained_key = scoped_key if scoped_key in validated else value
+            if chained_key in validated:
+                raise ValueError(
+                    f"equivalent_tokens entry '{key}: {value}' is chained: {value} is itself mapped to "
+                    f"{validated[chained_key]} by the entry '{chained_key}: {validated[chained_key]}'. "
+                    f"Map {key} directly to {validated[chained_key]}")
     return validated
 
 
@@ -107,21 +120,33 @@ def find_rate(prices: Dict[str, Decimal], pair: str) -> Decimal:
     A rate for HBOT-AAVE will be 100 / 50
     A rate for AAVE-HBOT will be 50 / 100
     A rate for HBOT-GBP will be 100 * 0.75
+
+    Each token is looked up by its own symbol first. The asset it stands for
+    (e.g. HYPE-USD -> HYPE-USDT) is only tried when that finds nothing.
     :param prices: The dictionary of trading pairs and their prices
     :param pair: The trading pair
     '''
     if pair in prices:
         return prices[pair]
     base, quote = split_hb_trading_pair(trading_pair=pair)
-    base = normalize_token_symbol(base)
-    quote = normalize_token_symbol(quote)
-    if base == quote:
+    normalized_base = normalize_token_symbol(base)
+    normalized_quote = normalize_token_symbol(quote)
+    if normalized_base == normalized_quote:
         return Decimal("1")
-    # Re-check the direct pair after normalizing (e.g. HYPE-USD -> HYPE-USDT) before
-    # attempting reverse-pair or path-bridging lookups.
-    normalized_pair = combine_to_hb_trading_pair(base=base, quote=quote)
-    if normalized_pair in prices:
-        return prices[normalized_pair]
+    candidates = [(base, quote), (base, normalized_quote), (normalized_base, quote),
+                  (normalized_base, normalized_quote)]
+    for candidate_base, candidate_quote in dict.fromkeys(candidates):
+        rate = _find_rate_between(prices, candidate_base, candidate_quote)
+        if rate is not None:
+            return rate
+    return None
+
+
+def _find_rate_between(prices: Dict[str, Decimal], base: str, quote: str) -> Optional[Decimal]:
+    """The rate from the direct pair, the reverse pair, or a path through one other token."""
+    direct_pair = combine_to_hb_trading_pair(base=base, quote=quote)
+    if direct_pair in prices:
+        return prices[direct_pair]
     reverse_pair = combine_to_hb_trading_pair(base=quote, quote=base)
     if reverse_pair in prices and prices[reverse_pair] > Decimal("0"):
         return Decimal("1") / prices[reverse_pair]
@@ -134,3 +159,4 @@ def find_rate(prices: Dict[str, Decimal], pair: str) -> Decimal:
         common_denom_pair = combine_to_hb_trading_pair(base=quote, quote=link_quote)
         if common_denom_pair in prices and prices[common_denom_pair] > Decimal("0"):
             return proxy_price / prices[common_denom_pair]
+    return None
