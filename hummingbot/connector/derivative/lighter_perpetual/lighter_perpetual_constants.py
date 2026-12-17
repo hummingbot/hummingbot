@@ -328,16 +328,33 @@ INTEGRATOR_ENABLED = True
 # directly here. 734601 is the Foundation's Lighter mainnet account, owned by L1 address
 # 0x10BA451e6439Efc6a17dc20d21121Aa838100705. Set to 0 to disable attribution.
 FOUNDATION_INTEGRATOR_ACCOUNT_INDEX = 734601
-# Integrator fee, expressed on Lighter's raw scale where fee(bps) = size * (value / 1e6),
-# i.e. value 500 == 5 bps. 0 == attribution only, which needs no client ApproveIntegrator
-# approval (only the SDK's L2 signature). Non-zero fees would require each user to approve
-# the integrator first and are intentionally left at 0.
-FOUNDATION_INTEGRATOR_TAKER_FEE = 0
-FOUNDATION_INTEGRATOR_MAKER_FEE = 0
+# Per-order integrator fee on Lighter's raw scale, where fee = quote value * (value / 1e6):
+# 100 == 1 bp. Same fee and same model as the Hyperliquid builder fee: these are ceilings.
+# The fee actually charged is min(this value, the maximum the user approved for the Foundation
+# in their ApproveIntegrator transaction), so it is 0 unless the user approved a non-zero fee
+# (in Condor). It is also 0 on Standard accounts, which Lighter does not allow to be charged.
+FOUNDATION_INTEGRATOR_TAKER_FEE = 100
+FOUNDATION_INTEGRATOR_MAKER_FEE = 100
+# Keys of the approved fee caps for this connector's market type in the account snapshot's
+# `approved_integrators` entries.
+INTEGRATOR_APPROVED_MAX_TAKER_FEE_KEY = "max_perps_taker_fee"
+INTEGRATOR_APPROVED_MAX_MAKER_FEE_KEY = "max_perps_maker_fee"
+# Account limit (tier) whose orders cannot carry a non-zero integrator fee (error 21520).
+INTEGRATOR_ZERO_FEE_ACCOUNT_LIMIT = "Standard"
 # Lighter's rejection (code 21149) when an order names an integrator the trading account has
 # not authorised via ApproveIntegrator. That approval is signed with the user's L1 key, which
 # the connector never holds, so attribution is opt-in per account.
+INTEGRATOR_NOT_APPROVED_CODE = "21149"
+# The approval the connector sends by itself, once per session, for an account that has not
+# approved the Foundation: attribution only, at zero fee. It costs the user nothing and they can
+# revoke it on Lighter. A zero-fee ApproveIntegrator is signed with the Lighter API key alone.
+# A non-zero fee approval needs the user's wallet signature and is made outside the connector.
+# Lighter requires an expiry on every approval (Unix ms, at most 2**48 - 1).
+INTEGRATOR_APPROVAL_VALIDITY_MS = 10 * 365 * 24 * 60 * 60 * 1000
 INTEGRATOR_NOT_APPROVED_MESSAGE = "integrator is not approved"
+# Rejections of the fee itself: 21150 (fee exceeds the maximum this account approved) and
+# 21520 (integrator fees cannot be charged to Standard accounts).
+INTEGRATOR_FEE_REJECTED_CODES = ("21150", "21520")
 
 EXCHANGE_INFO_PATH_URL = ORDER_BOOK_DETAILS_PATH_URL
 SNAPSHOT_PATH_URL = ORDER_BOOK_ORDERS_PATH_URL
