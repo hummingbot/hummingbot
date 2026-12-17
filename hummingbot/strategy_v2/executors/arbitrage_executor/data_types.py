@@ -25,5 +25,7 @@ class ArbitrageExecutorConfig(ExecutorConfigBase):
         # The asset bought on one venue is the one sold on the other, so both markets have
         # to trade the same underlying asset.
         require_interchangeable_pairs("buying_market.trading_pair", self.buying_market.trading_pair,
-                                      "selling_market.trading_pair", self.selling_market.trading_pair)
+                                      "selling_market.trading_pair", self.selling_market.trading_pair,
+                                      connector_name=self.buying_market.connector_name,
+                                      other_connector_name=self.selling_market.connector_name)
         return self
