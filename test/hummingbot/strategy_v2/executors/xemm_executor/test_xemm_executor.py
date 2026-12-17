@@ -76,6 +76,11 @@ class TestXEMMExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         binance_connector.supported_order_types = MagicMock(return_value=[OrderType.LIMIT, OrderType.MARKET])
         kucoin_connector = MagicMock(spec=ExchangePyBase)
         kucoin_connector.supported_order_types = MagicMock(return_value=[OrderType.LIMIT, OrderType.MARKET])
+        # An order the connector does not track yet is returned as None.
+        binance_connector._order_tracker = MagicMock()
+        binance_connector._order_tracker.fetch_order.return_value = None
+        kucoin_connector._order_tracker = MagicMock()
+        kucoin_connector._order_tracker.fetch_order.return_value = None
         strategy.connectors = {
             "binance": binance_connector,
             "kucoin": kucoin_connector,
@@ -482,6 +487,111 @@ class TestXEMMExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
                 self.strategy.current_timestamp = timestamp
                 await self.executor.control_update_maker_order()
         self.assertEqual(actual_cancels, [1000.0, 1065.0])
+
+    def _in_flight_order(self, order_id: str, trade_type: TradeType, executed: Decimal, price: Decimal,
+                         state: OrderState) -> InFlightOrder:
+        order = InFlightOrder(
+            creation_timestamp=1234,
+            trading_pair="ETH-USDT",
+            client_order_id=order_id,
+            order_type=OrderType.LIMIT,
+            trade_type=trade_type,
+            amount=Decimal("100"),
+            price=price,
+            initial_state=state,
+        )
+        order.executed_amount_base = executed
+        order.executed_amount_quote = executed * price
+        return order
+
+    async def test_late_fill_cancels_the_replacement_maker_order(self):
+        # The first maker order is cancelled with no fills and a replacement is posted.
+        # A late fill of the first order is hedged and shuts the executor down, so the
+        # replacement must be cancelled: nothing reprices it any more.
+        self.strategy.current_timestamp = 1000.0
+        self.executor._status = RunnableStatus.RUNNING
+        self.executor.maker_order = TrackedOrder(order_id="OID-BUY-1")
+        self.executor.process_order_canceled_event(
+            1, MagicMock(), OrderCancelledEvent(timestamp=1234, order_id="OID-BUY-1"))
+        self.assertIsNone(self.executor.maker_order)
+
+        self.executor.maker_order = TrackedOrder(order_id="OID-BUY-2")
+        self.executor.maker_order.order = self._in_flight_order(
+            "OID-BUY-2", TradeType.BUY, Decimal("0"), Decimal("99"), OrderState.OPEN)
+
+        self.executor.process_order_filled_event(1, MagicMock(), self._filled_event("OID-BUY-1", Decimal("40")))
+        self.assertEqual(self.executor.status, RunnableStatus.SHUTTING_DOWN)
+        self.assertEqual(self.strategy.sell.call_args.args[2], Decimal("40"))
+        self.strategy.cancel.assert_called_once_with("binance", "ETH-USDT", "OID-BUY-2")
+
+        # The executor does not terminate while the replacement is still open.
+        await self.executor.control_task()
+        self.assertEqual(self.executor.status, RunnableStatus.SHUTTING_DOWN)
+        self.strategy.cancel.assert_called_once()
+
+        # The replacement filled 10 before its cancel was confirmed: that is hedged too,
+        # once the first hedge is done.
+        self.executor.maker_order.order.executed_amount_base = Decimal("10")
+        self.executor.maker_order.order.current_state = OrderState.CANCELED
+        self.executor.process_order_canceled_event(
+            1, MagicMock(), OrderCancelledEvent(timestamp=1234, order_id="OID-BUY-2"))
+        self.assertEqual(self.strategy.sell.call_count, 1)
+        self.executor.taker_order.order = self._in_flight_order(
+            "OID-SELL-1", TradeType.SELL, Decimal("40"), Decimal("101"), OrderState.FILLED)
+        self.executor.process_order_completed_event(1, MagicMock(), SellOrderCompletedEvent(
+            base_asset="ETH", quote_asset="USDT", base_asset_amount=Decimal("40"),
+            quote_asset_amount=Decimal("4040"), order_type=OrderType.MARKET,
+            timestamp=1234, order_id="OID-SELL-1"))
+        self.assertEqual(self.strategy.sell.call_count, 2)
+        self.assertEqual(self.strategy.sell.call_args.args[2], Decimal("10"))
+
+        self.executor.taker_order.order = self._in_flight_order(
+            "OID-SELL-2", TradeType.SELL, Decimal("10"), Decimal("101"), OrderState.FILLED)
+        self.executor.process_order_completed_event(1, MagicMock(), SellOrderCompletedEvent(
+            base_asset="ETH", quote_asset="USDT", base_asset_amount=Decimal("10"),
+            quote_asset_amount=Decimal("1010"), order_type=OrderType.MARKET,
+            timestamp=1234, order_id="OID-SELL-2"))
+        await self.executor.control_task()
+        self.assertEqual(self.executor.status, RunnableStatus.TERMINATED)
+
+    async def test_shutdown_retries_an_unconfirmed_replacement_cancel(self):
+        self.executor._status = RunnableStatus.SHUTTING_DOWN
+        self.executor.maker_order = TrackedOrder(order_id="OID-BUY-2")
+        self.executor.maker_order.order = self._in_flight_order(
+            "OID-BUY-2", TradeType.BUY, Decimal("0"), Decimal("99"), OrderState.OPEN)
+        for timestamp in (1000.0, 1030.0, 1065.0):
+            self.strategy.current_timestamp = timestamp
+            await self.executor.control_task()
+        self.assertEqual(self.strategy.cancel.call_count, 2)
+        self.assertEqual(self.executor.status, RunnableStatus.SHUTTING_DOWN)
+
+    def test_pnl_and_fees_cover_every_maker_order_and_hedge(self):
+        # A cancelled maker order that ends up filling 70 is hedged in orders of 40 and
+        # 30. Both hedges must count towards PnL and fees.
+        self.executor._status = RunnableStatus.RUNNING
+        maker_order = TrackedOrder(order_id="OID-BUY-1")
+        maker_order.order = self._in_flight_order(
+            "OID-BUY-1", TradeType.BUY, Decimal("0"), Decimal("100"), OrderState.CANCELED)
+        self.executor.maker_order = maker_order
+        self.executor.process_order_canceled_event(
+            1, MagicMock(), OrderCancelledEvent(timestamp=1234, order_id="OID-BUY-1"))
+
+        for hedge_id, late_fill in (("OID-SELL-1", Decimal("40")), ("OID-SELL-2", Decimal("30"))):
+            maker_order.order.executed_amount_base += late_fill
+            maker_order.order.executed_amount_quote += late_fill * Decimal("100")
+            self.executor.process_order_filled_event(1, MagicMock(), self._filled_event("OID-BUY-1", late_fill))
+            self.assertEqual(self.executor.taker_order.order_id, hedge_id)
+            self.executor.taker_order.order = self._in_flight_order(
+                hedge_id, TradeType.SELL, late_fill, Decimal("102"), OrderState.FILLED)
+            self.executor.process_order_completed_event(1, MagicMock(), SellOrderCompletedEvent(
+                base_asset="ETH", quote_asset="USDT", base_asset_amount=late_fill,
+                quote_asset_amount=late_fill * Decimal("102"), order_type=OrderType.MARKET,
+                timestamp=1234, order_id=hedge_id))
+
+        self.executor._status = RunnableStatus.TERMINATED
+        # Sold 70 at 102, bought 70 at 100, no fees on these orders.
+        self.assertEqual(self.executor.get_net_pnl_quote(), Decimal("140"))
+        self.assertEqual(self.executor.get_cum_fees_quote(), Decimal("0"))
 
     def test_get_custom_info(self):
         self.assertEqual(self.executor.get_custom_info(), {'maker_connector': 'binance',

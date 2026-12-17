@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from decimal import Decimal
-from typing import Dict
+from typing import Dict, List
 
 from hummingbot.connector.connector_base import ConnectorBase, Union
 from hummingbot.connector.utils import split_hb_trading_pair
@@ -98,6 +98,10 @@ class XEMMExecutor(ExecutorBase):
         self._maker_filled_from_events: Dict[str, Decimal] = {}
         self._maker_executed_at_close: Dict[str, Decimal] = {}
         self._closed_maker_order_ids = set()
+        # Every maker order that closed and every hedge that completed, so PnL and
+        # fees cover all of them and not only the last maker and taker order.
+        self._closed_maker_orders: List[TrackedOrder] = []
+        self._completed_taker_orders: List[TrackedOrder] = []
         self._maker_hedged_amount = Decimal("0")
         self._hedge_in_flight_amount = Decimal("0")
         super().__init__(strategy=strategy,
@@ -224,11 +228,35 @@ class XEMMExecutor(ExecutorBase):
         self.logger().info(f"Created maker order {order_id} at price {self._maker_target_price}.")
 
     async def control_shutdown_process(self):
-        maker_done = self.maker_order is None or self.maker_order.is_done
+        if self._is_maker_order_live():
+            # A maker order is still resting while the executor shuts down, for example
+            # a replacement posted before a late fill of the previous order arrived.
+            # Nothing reprices it any more, so cancel it. Its fills are hedged when the
+            # cancel is confirmed.
+            self._request_maker_cancel()
+            return
         taker_done = self.taker_order is None or self.taker_order.is_done
-        if maker_done and taker_done:
+        if taker_done and self._hedge_in_flight_amount == Decimal("0"):
             self.logger().info("Both orders are done, executor terminated.")
             self.stop()
+
+    def _is_maker_order_live(self) -> bool:
+        return (self.maker_order is not None
+                and self.maker_order.order_id not in self._closed_maker_order_ids
+                and not self.maker_order.is_done)
+
+    def _request_maker_cancel(self):
+        """Cancel the maker order, or retry a cancel that was not confirmed in time."""
+        if self._maker_order_pending_cancel:
+            elapsed = self._strategy.current_timestamp - self._maker_cancel_requested_at
+            if elapsed < self.MAKER_CANCEL_CONFIRMATION_TIMEOUT:
+                return
+            self.logger().warning(
+                f"Cancel for maker order {self.maker_order.order_id} was not confirmed in "
+                f"{elapsed:.1f}s. Retrying the cancel.")
+        else:
+            self.logger().info(f"Cancelling maker order {self.maker_order.order_id} before shutting down.")
+        self._cancel_maker_order()
 
     async def control_update_maker_order(self):
         if self._maker_order_pending_cancel:
@@ -294,25 +322,26 @@ class XEMMExecutor(ExecutorBase):
         if self.maker_order and event.order_id == self.maker_order.order_id:
             self.logger().info(f"Maker order {event.order_id} completed. Executing taker order.")
             self._maker_order_pending_cancel = False
-            executed_amount = getattr(event, "base_asset_amount", None)
-            if not isinstance(executed_amount, Decimal):
-                executed_amount = self.maker_order.executed_amount_base
-            self._record_maker_order_closed(event.order_id, executed_amount)
+            self._record_maker_order_closed(self.maker_order, event.base_asset_amount)
             self._hedge_unhedged_maker_fills()
             self._status = RunnableStatus.SHUTTING_DOWN
         elif self.taker_order and event.order_id == self.taker_order.order_id:
             # The hedge is done. Hedge any maker fill that arrived while it was in flight.
+            self._completed_taker_orders.append(self.taker_order)
             self._hedge_in_flight_amount = Decimal("0")
             self._hedge_unhedged_maker_fills()
 
     def process_order_canceled_event(self, event_tag: int, market: ConnectorBase, event: OrderCancelledEvent):
         if self.maker_order and event.order_id == self.maker_order.order_id:
             self._maker_order_pending_cancel = False
-            # A REST cancel can confirm CANCELED before the fills are fetched, so the
-            # tracked order may still show zero (or an earlier partial). Refresh it.
-            self._refresh_maker_order_fills()
+            if self.maker_order.order is None:
+                # The created event has not been processed yet: read the order from the
+                # connector so fills that already reached it are counted.
+                self.maker_order.order = self.get_in_flight_order(self.maker_connector, event.order_id)
+            # The cancel can be confirmed before every fill has reached the tracked
+            # order. Fills that arrive later are hedged by process_order_filled_event.
             executed_amount = self.maker_order.executed_amount_base
-            self._record_maker_order_closed(event.order_id, executed_amount)
+            self._record_maker_order_closed(self.maker_order, executed_amount)
             hedged = self._hedge_unhedged_maker_fills()
             if executed_amount > Decimal("0") or hedged or self._hedge_in_flight_amount > Decimal("0"):
                 # The cancel and a fill raced and the fill won: hedge what executed
@@ -336,22 +365,15 @@ class XEMMExecutor(ExecutorBase):
                     f"Late fill of {event.amount} for closed maker order {event.order_id}. Hedging the delta.")
                 self._hedge_unhedged_maker_fills()
                 self._status = RunnableStatus.SHUTTING_DOWN
+                if self._is_maker_order_live():
+                    # A replacement was posted before this fill arrived. The executor
+                    # stops repricing once it shuts down, so cancel it now.
+                    self._request_maker_cancel()
 
-    def _refresh_maker_order_fills(self):
-        """Fetch the final fills for the maker order before choosing the hedge amount."""
-        if not self.maker_order:
-            return
-        try:
-            in_flight_order = self.get_in_flight_order(self.maker_connector, self.maker_order.order_id)
-        except Exception as e:
-            self.logger().debug(f"Could not refresh fills for maker order {self.maker_order.order_id}: {e}")
-            return
-        executed_amount = getattr(in_flight_order, "executed_amount_base", None)
-        if in_flight_order is not None and isinstance(executed_amount, Decimal):
-            if self.maker_order.order is None or executed_amount >= self.maker_order.executed_amount_base:
-                self.maker_order.order = in_flight_order
-
-    def _record_maker_order_closed(self, order_id: str, executed_amount: Decimal):
+    def _record_maker_order_closed(self, maker_order: TrackedOrder, executed_amount: Decimal):
+        order_id = maker_order.order_id
+        if order_id not in self._closed_maker_order_ids:
+            self._closed_maker_orders.append(maker_order)
         self._closed_maker_order_ids.add(order_id)
         self._maker_executed_at_close[order_id] = max(
             executed_amount, self._maker_executed_at_close.get(order_id, Decimal("0")))
@@ -427,16 +449,34 @@ class XEMMExecutor(ExecutorBase):
         self.close_type = CloseType.POSITION_HOLD if keep_position else CloseType.EARLY_STOP
         self.stop()
 
+    def _all_maker_orders(self) -> List[TrackedOrder]:
+        orders = list(self._closed_maker_orders)
+        if self.maker_order is not None and all(order is not self.maker_order for order in orders):
+            orders.append(self.maker_order)
+        return orders
+
+    def _all_taker_orders(self) -> List[TrackedOrder]:
+        orders = list(self._completed_taker_orders)
+        if self.taker_order is not None and all(order is not self.taker_order for order in orders):
+            orders.append(self.taker_order)
+        return orders
+
     def get_cum_fees_quote(self) -> Decimal:
-        if self.is_closed and self.maker_order and self.taker_order:
-            return self.maker_order.cum_fees_quote + self.taker_order.cum_fees_quote
+        maker_orders = self._all_maker_orders()
+        taker_orders = self._all_taker_orders()
+        if self.is_closed and maker_orders and taker_orders:
+            return sum((order.cum_fees_quote for order in maker_orders + taker_orders), Decimal("0"))
         else:
             return Decimal("0")
 
     def get_net_pnl_quote(self) -> Decimal:
-        if self.is_closed and self.maker_order and self.taker_order and self.maker_order.is_done and self.taker_order.is_done:
-            maker_pnl = self.maker_order.executed_amount_base * self.maker_order.average_executed_price
-            taker_pnl = self.taker_order.executed_amount_base * self.taker_order.average_executed_price
+        maker_orders = self._all_maker_orders()
+        taker_orders = self._all_taker_orders()
+        if self.is_closed and maker_orders and taker_orders and all(order.is_done for order in taker_orders):
+            maker_pnl = sum((order.executed_amount_base * order.average_executed_price for order in maker_orders),
+                            Decimal("0"))
+            taker_pnl = sum((order.executed_amount_base * order.average_executed_price for order in taker_orders),
+                            Decimal("0"))
             return taker_pnl - maker_pnl - self.get_cum_fees_quote()
         else:
             return Decimal("0")
