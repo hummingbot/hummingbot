@@ -15,9 +15,17 @@ BUILDER_SUPPORTED = True
 # Foundation builder address (set BUILDER_SUPPORTED = False to omit the builder field entirely).
 FOUNDATION_BUILDER_ADDRESS = "0x10BA451e6439Efc6a17dc20d21121Aa838100705"
 
-# Per-order builder fee, in tenths of a basis point (10 = 1 bp = 0.01%). Only takes effect if the
-# user has approved this builder in Condor; otherwise the effective fee is 0 bps.
+# Per-order builder fee, in tenths of a basis point (10 = 1 bp = 0.01%). It only takes effect once
+# the account has approved this builder for at least that fee; until then the effective fee is 0.
+# When the connector holds the account owner's key (arb_wallet mode) it sends that approval itself.
+# An API (agent) wallet cannot approve a builder fee, so api_wallet connections stay at 0 bps
+# unless the owner approved the builder elsewhere (for example in Condor).
 FOUNDATION_BUILDER_FEE_TENTHS_BPS = 10
+
+# Exchange-endpoint action type that approves a maximum builder fee, and the connection mode whose
+# key (the account owner's) is allowed to sign it.
+APPROVE_BUILDER_FEE_TYPE = "approveBuilderFee"
+BUILDER_FEE_APPROVAL_MODE = "arb_wallet"
 
 # Info-endpoint request type used to query a user's approved max builder fee for a builder.
 MAX_BUILDER_FEE_TYPE = "maxBuilderFee"
