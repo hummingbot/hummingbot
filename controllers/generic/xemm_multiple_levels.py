@@ -184,7 +184,14 @@ class XEMMMultipleLevels(ControllerBase):
     def _penalize_level(self, key: Tuple[TradeType, Decimal], now: float, reason: str):
         failures = self._level_failures.get(key, 0) + 1
         self._level_failures[key] = failures
-        delay = min(self.LEVEL_BACKOFF_BASE * 2 ** (failures - 1), self.LEVEL_BACKOFF_MAX)
+        # Stop doubling once the cap is reached: the exponent would otherwise grow with
+        # every failure and overflow a float after about a thousand of them.
+        delay = self.LEVEL_BACKOFF_BASE
+        for _ in range(failures - 1):
+            if delay >= self.LEVEL_BACKOFF_MAX:
+                break
+            delay *= 2
+        delay = min(delay, self.LEVEL_BACKOFF_MAX)
         self._level_backoff_until[key] = now + delay
         message = (f"{reason} stopped the {key[0].name} executor for target {key[1]} "
                    f"{failures} time(s) in a row: next attempt in {delay:.0f}s.")

@@ -199,3 +199,14 @@ class TestXEMMMultipleLevelsBackoff(IsolatedAsyncioWrapperTestCase):
         self.assertEqual(self._buy_actions(), [])
         self.market_data_provider.time.return_value = 1012.0
         self.assertEqual(self._buy_actions(), [])
+
+    async def test_backoff_survives_thousands_of_failures_in_a_row(self):
+        # An unfunded level can fail for days. The delay stays at the cap however
+        # many failures came before.
+        key = (TradeType.BUY, self.TARGET)
+        self.controller._level_failures[key] = 5000
+        self.market_data_provider.time.return_value = 1000.0
+        self.controller.executors_info = [
+            self._executor_info("failed-5001", close_type=CloseType.INSUFFICIENT_BALANCE)]
+        self.assertEqual(self._buy_actions(), [])
+        self.assertEqual(self.controller._level_backoff_until[key], 1000.0 + self.controller.LEVEL_BACKOFF_MAX)
