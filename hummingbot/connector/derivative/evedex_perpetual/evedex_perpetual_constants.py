@@ -7,8 +7,9 @@ DEFAULT_DOMAIN = "evedex_perpetual"
 HBOT_ORDER_ID_PREFIX = "HBOT"
 MAX_ORDER_ID_LEN = 32
 
-# Chain ID
-CHAIN_ID = "161803"
+# Chain ID used in EIP-712 signing: the EVM chain the exchange runs on (Arbitrum One).
+# The official Evedex SDK signs with the wallet's chain id, not the 161803 exchange id.
+CHAIN_ID = "42161"
 
 # EvedEx EIP-712 Constants
 EVEDEX_DOMAIN_NAME = "EVEDEX"
