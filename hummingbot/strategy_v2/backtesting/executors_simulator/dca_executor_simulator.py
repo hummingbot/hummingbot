@@ -13,9 +13,10 @@ class DCAExecutorSimulator(ExecutorSimulatorBase):
 
     @staticmethod
     def break_even_price_at_index(prices: List[Decimal], amounts: List[Decimal], index: int) -> Decimal:
-        total_amount = sum(amounts[:index + 1])
-        total_quote = sum([amounts[i] * prices[i] for i in range(index + 1)])
-        return total_quote / total_amount
+        # amounts are in quote, so the average entry price is total quote spent over total base bought
+        total_quote = sum(amounts[:index + 1])
+        total_base = sum([amounts[i] / prices[i] for i in range(index + 1)])
+        return total_quote / total_base
 
     def simulate(self, df: pd.DataFrame, config: DCAExecutorConfig, trade_cost: float) -> ExecutorSimulation:
         if config.mode == DCAMode.TAKER:
