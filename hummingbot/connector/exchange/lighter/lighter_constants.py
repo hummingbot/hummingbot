@@ -303,6 +303,48 @@ BROKER_ID = "HBOT"
 MAX_ORDER_ID_LEN = 19
 MARKET_ORDER_SLIPPAGE = Decimal(str(DEFAULT_MARKET_ORDER_SLIPPAGE))
 
+# --- Integrator ("builder code") attribution ---------------------------------
+# Lighter's analogue of a Hyperliquid builder code (see PR #8265): every order can
+# credit an "integrator" account (the Hummingbot Foundation's Lighter account) for
+# volume attribution. The integrator fields are part of the signed order
+# transaction, so they are passed straight to the SDK's create_order /
+# create_market_order. Attribution is applied on mainnet only and is skipped
+# entirely when disabled, on testnet, or while unconfigured (<= 0).
+INTEGRATOR_ENABLED = True
+# The Hummingbot Foundation's Lighter *account index* (an integer). Lighter exposes no
+# address->index lookup for integrators (see the partner-integration docs:
+# https://apidocs.lighter.xyz/docs/partner-integration), so the index is configured
+# directly here. 734601 is the Foundation's Lighter mainnet account, owned by L1 address
+# 0x10BA451e6439Efc6a17dc20d21121Aa838100705. Set to 0 to disable attribution.
+FOUNDATION_INTEGRATOR_ACCOUNT_INDEX = 734601
+# Per-order integrator fee on Lighter's raw scale, where fee = quote value * (value / 1e6):
+# 100 == 1 bp. Same fee and same model as the Hyperliquid builder fee: these are ceilings.
+# The fee actually charged is min(this value, the maximum the user approved for the Foundation
+# in their ApproveIntegrator transaction), so it is 0 unless the user approved a non-zero fee
+# (in Condor). It is also 0 on Standard accounts, which Lighter does not allow to be charged.
+FOUNDATION_INTEGRATOR_TAKER_FEE = 100
+FOUNDATION_INTEGRATOR_MAKER_FEE = 100
+# Keys of the approved fee caps for this connector's market type in the account snapshot's
+# `approved_integrators` entries.
+INTEGRATOR_APPROVED_MAX_TAKER_FEE_KEY = "max_spot_taker_fee"
+INTEGRATOR_APPROVED_MAX_MAKER_FEE_KEY = "max_spot_maker_fee"
+# Account limit (tier) whose orders cannot carry a non-zero integrator fee (error 21520).
+INTEGRATOR_ZERO_FEE_ACCOUNT_LIMIT = "Standard"
+# Lighter's rejection (code 21149) when an order names an integrator the trading account has
+# not authorised via ApproveIntegrator. That approval is signed with the user's L1 key, which
+# the connector never holds, so attribution is opt-in per account.
+INTEGRATOR_NOT_APPROVED_CODE = "21149"
+# The approval the connector sends by itself, once per session, for an account that has not
+# approved the Foundation: attribution only, at zero fee. It costs the user nothing and they can
+# revoke it on Lighter. A zero-fee ApproveIntegrator is signed with the Lighter API key alone.
+# A non-zero fee approval needs the user's wallet signature and is made outside the connector.
+# Lighter requires an expiry on every approval (Unix ms, at most 2**48 - 1).
+INTEGRATOR_APPROVAL_VALIDITY_MS = 10 * 365 * 24 * 60 * 60 * 1000
+INTEGRATOR_NOT_APPROVED_MESSAGE = "integrator is not approved"
+# Rejections of the fee itself: 21150 (fee exceeds the maximum this account approved) and
+# 21520 (integrator fees cannot be charged to Standard accounts).
+INTEGRATOR_FEE_REJECTED_CODES = ("21150", "21520")
+
 EXCHANGE_INFO_PATH_URL = ORDER_BOOK_DETAILS_PATH_URL
 SNAPSHOT_PATH_URL = ORDER_BOOK_ORDERS_PATH_URL
 BALANCE_PATH_URL = ACCOUNT_PATH_URL

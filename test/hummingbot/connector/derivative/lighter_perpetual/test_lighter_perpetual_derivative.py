@@ -1,6 +1,7 @@
 import asyncio
 import json
 import re
+import time
 from decimal import Decimal
 from typing import Any, Callable, List, Optional, Tuple
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -900,6 +901,325 @@ class LighterPerpetualDerivativeTests(AbstractPerpetualDerivativeTests.Perpetual
         create_event: SellOrderCreatedEvent = self.sell_order_created_logger.event_log[0]
         self.assertEqual(order_id, create_event.order_id)
         self.assertEqual(PositionAction.CLOSE.value, create_event.position)
+
+    def _approval_snapshot(self, account_index=None, expires_in=3600) -> dict:
+        index = CONSTANTS.FOUNDATION_INTEGRATOR_ACCOUNT_INDEX if account_index is None else account_index
+        return {
+            "approved_integrators": [{
+                "account_index": index,
+                "approval_expiry": int((time.time() + expires_in) * 1000),
+            }]
+        }
+
+    def test_update_integrator_approval_detects_active_approval(self):
+        self.exchange._update_integrator_approval(self._approval_snapshot())
+        self.assertTrue(self.exchange._integrator_approved)
+
+    def test_update_integrator_approval_ignores_expired_approval(self):
+        self.exchange._integrator_approved = True
+        self.exchange._update_integrator_approval(self._approval_snapshot(expires_in=-3600))
+        self.assertFalse(self.exchange._integrator_approved)
+
+    def test_update_integrator_approval_ignores_other_integrator(self):
+        self.exchange._integrator_approved = True
+        self.exchange._update_integrator_approval(self._approval_snapshot(account_index=111111))
+        self.assertFalse(self.exchange._integrator_approved)
+
+    def test_update_integrator_approval_handles_account_without_approvals(self):
+        self.exchange._integrator_approved = True
+        self.exchange._update_integrator_approval({})
+        self.assertFalse(self.exchange._integrator_approved)
+
+    def test_ensure_integrator_approved_sends_one_zero_fee_approval_signed_by_the_api_key(self):
+        approve = AsyncMock(return_value=(None, {"code": 200}, None))
+        self.exchange._signer_client.approve_integrator = approve
+
+        self.async_run_with_timeout(self.exchange._ensure_integrator_approved())
+        self.async_run_with_timeout(self.exchange._ensure_integrator_approved())
+
+        approve.assert_awaited_once()
+        kwargs = approve.await_args.kwargs
+        self.assertEqual(CONSTANTS.FOUNDATION_INTEGRATOR_ACCOUNT_INDEX, kwargs["integrator_account_index"])
+        for fee in ("max_perps_taker_fee", "max_perps_maker_fee", "max_spot_taker_fee", "max_spot_maker_fee"):
+            self.assertEqual(0, kwargs[fee])
+        self.assertGreater(kwargs["approval_expiry"], time.time() * 1000)
+        self.assertLess(kwargs["approval_expiry"], 2 ** 48)
+        self.assertIsNone(kwargs["eth_private_key"])
+
+    def test_ensure_integrator_approved_does_nothing_when_already_approved(self):
+        approve = AsyncMock(return_value=(None, {"code": 200}, None))
+        self.exchange._signer_client.approve_integrator = approve
+        self.exchange._update_integrator_approval(self._approval_snapshot())
+
+        self.async_run_with_timeout(self.exchange._ensure_integrator_approved())
+
+        approve.assert_not_awaited()
+
+    def test_ensure_integrator_approved_does_nothing_on_testnet(self):
+        approve = AsyncMock(return_value=(None, {"code": 200}, None))
+        self.exchange._signer_client.approve_integrator = approve
+        self.exchange._domain = CONSTANTS.TESTNET_DOMAIN
+
+        self.async_run_with_timeout(self.exchange._ensure_integrator_approved())
+
+        approve.assert_not_awaited()
+
+    def test_ensure_integrator_approved_does_not_raise_when_lighter_rejects_it(self):
+        approve = AsyncMock(return_value=(None, None, "code=21145 message='max approved integrators reached'"))
+        self.exchange._signer_client.approve_integrator = approve
+
+        self.async_run_with_timeout(self.exchange._ensure_integrator_approved())
+        self.async_run_with_timeout(self.exchange._ensure_integrator_approved())
+
+        approve.assert_awaited_once()
+        self.assertFalse(self.exchange._integrator_approved)
+        self.assertEqual({}, self.exchange._integrator_order_params())
+
+    def _fee_approval_snapshot(self, max_taker_fee: int, max_maker_fee: int) -> dict:
+        snapshot = self._approval_snapshot()
+        snapshot["approved_integrators"][0].update({
+            "max_perps_taker_fee": max_taker_fee,
+            "max_perps_maker_fee": max_maker_fee,
+            "max_spot_taker_fee": 900,
+            "max_spot_maker_fee": 900,
+        })
+        return snapshot
+
+    def test_integrator_fee_is_the_approved_maximum_when_below_the_foundation_fee(self):
+        self.exchange._api_account_limit = "Premium"
+        self.exchange._update_integrator_approval(self._fee_approval_snapshot(max_taker_fee=40, max_maker_fee=20))
+        self.assertTrue(self.exchange._integrator_approved)
+        self.assertEqual(40, self.exchange._integrator_taker_fee)
+        self.assertEqual(20, self.exchange._integrator_maker_fee)
+
+    def test_integrator_fee_is_capped_at_the_foundation_fee(self):
+        self.exchange._api_account_limit = "Premium"
+        self.exchange._update_integrator_approval(self._fee_approval_snapshot(max_taker_fee=1000, max_maker_fee=1000))
+        self.assertEqual(CONSTANTS.FOUNDATION_INTEGRATOR_TAKER_FEE, self.exchange._integrator_taker_fee)
+        self.assertEqual(CONSTANTS.FOUNDATION_INTEGRATOR_MAKER_FEE, self.exchange._integrator_maker_fee)
+        self.assertEqual(100, CONSTANTS.FOUNDATION_INTEGRATOR_TAKER_FEE)
+        self.assertEqual(100, CONSTANTS.FOUNDATION_INTEGRATOR_MAKER_FEE)
+
+    def test_integrator_fee_is_zero_for_a_zero_fee_approval(self):
+        self.exchange._api_account_limit = "Premium"
+        self.exchange._update_integrator_approval(self._approval_snapshot())
+        self.assertTrue(self.exchange._integrator_approved)
+        self.assertEqual(0, self.exchange._integrator_taker_fee)
+        self.assertEqual(0, self.exchange._integrator_maker_fee)
+
+    def test_integrator_fee_is_zero_on_a_standard_account(self):
+        self.exchange._api_account_limit = "Standard"
+        self.exchange._update_integrator_approval(self._fee_approval_snapshot(max_taker_fee=1000, max_maker_fee=1000))
+        self.assertTrue(self.exchange._integrator_approved)
+        self.assertEqual(0, self.exchange._integrator_taker_fee)
+        self.assertEqual(0, self.exchange._integrator_maker_fee)
+
+    def test_integrator_fee_resets_when_the_approval_expires(self):
+        self.exchange._api_account_limit = "Premium"
+        self.exchange._update_integrator_approval(self._fee_approval_snapshot(max_taker_fee=1000, max_maker_fee=1000))
+        self.exchange._update_integrator_approval(self._approval_snapshot(expires_in=-3600))
+        self.assertFalse(self.exchange._integrator_approved)
+        self.assertEqual(0, self.exchange._integrator_taker_fee)
+        self.assertEqual(0, self.exchange._integrator_maker_fee)
+
+    def test_place_order_resubmits_without_fee_when_the_fee_is_rejected(self):
+        # A refused fee (21520: Standard account) must not take the order down. The connector
+        # keeps the attribution, drops the fee for the session, and resubmits.
+        self._simulate_trading_rules_initialized()
+        self.exchange._set_current_timestamp(1640780000)
+        self.exchange._api_account_limit = "Premium"
+        self.exchange._update_integrator_approval(self._fee_approval_snapshot(max_taker_fee=1000, max_maker_fee=1000))
+        calls = []
+
+        async def _reject_then_accept(**kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                return (None, None, "HTTP response body: code=21520 message='integrator fees not allowed'")
+            return (None, {"code": 200}, None)
+
+        self.exchange._signer_client.create_order = AsyncMock(side_effect=_reject_then_accept)
+
+        order_id, _ = self.async_run_with_timeout(self.exchange._place_order(
+            order_id="123",
+            trading_pair=self.trading_pair,
+            amount=Decimal("1"),
+            trade_type=TradeType.BUY,
+            order_type=OrderType.LIMIT,
+            price=Decimal("10000"),
+            position_action=PositionAction.OPEN,
+        ))
+
+        self.assertEqual("123", order_id)
+        self.assertEqual(2, len(calls))
+        self.assertEqual(CONSTANTS.FOUNDATION_INTEGRATOR_TAKER_FEE, calls[0]["integrator_taker_fee"])
+        self.assertEqual(CONSTANTS.FOUNDATION_INTEGRATOR_ACCOUNT_INDEX, calls[1]["integrator_account_index"])
+        self.assertEqual(0, calls[1]["integrator_taker_fee"])
+        self.assertEqual(0, calls[1]["integrator_maker_fee"])
+        self.assertTrue(self.exchange._integrator_approved)
+        # A later account snapshot does not bring the fee back in this session.
+        self.exchange._update_integrator_approval(self._fee_approval_snapshot(max_taker_fee=1000, max_maker_fee=1000))
+        self.assertEqual(0, self.exchange._integrator_taker_fee)
+
+    @aioresponses()
+    def test_create_order_injects_integrator_attribution_once_approved(self, mock_api):
+        self._simulate_trading_rules_initialized()
+        request_done = asyncio.Event()
+        self.exchange._set_current_timestamp(1640780000)
+        self.exchange._perpetual_trading.set_leverage(self.trading_pair, 2)
+        self.exchange._integrator_approved = True
+
+        original = self.exchange._signer_client.create_order
+
+        async def _patched(**kwargs):
+            result = await original(**kwargs)
+            request_done.set()
+            return result
+
+        self.exchange._signer_client.create_order = AsyncMock(side_effect=_patched)
+        self.exchange._integrator_taker_fee = 3
+        self.exchange._integrator_maker_fee = 1
+        with patch.object(CONSTANTS, "FOUNDATION_INTEGRATOR_ACCOUNT_INDEX", 987654):
+            self.place_buy_order()
+            self.async_run_with_timeout(request_done.wait())
+            self.async_run_with_timeout(asyncio.sleep(0.1))
+
+        call_kwargs = self.exchange._signer_client.create_order.await_args.kwargs
+        self.assertEqual(987654, call_kwargs["integrator_account_index"])
+        self.assertEqual(3, call_kwargs["integrator_taker_fee"])
+        self.assertEqual(1, call_kwargs["integrator_maker_fee"])
+
+    @aioresponses()
+    def test_create_order_credits_foundation_integrator_once_approved(self, mock_api):
+        # With the account's approval in place, mainnet volume is attributed to the
+        # Foundation's Lighter account at zero fees (attribution only).
+        self._simulate_trading_rules_initialized()
+        request_done = asyncio.Event()
+        self.exchange._set_current_timestamp(1640780000)
+        self.exchange._perpetual_trading.set_leverage(self.trading_pair, 2)
+        self.exchange._integrator_approved = True
+
+        original = self.exchange._signer_client.create_order
+
+        async def _patched(**kwargs):
+            result = await original(**kwargs)
+            request_done.set()
+            return result
+
+        self.exchange._signer_client.create_order = AsyncMock(side_effect=_patched)
+        self.place_buy_order()
+        self.async_run_with_timeout(request_done.wait())
+        self.async_run_with_timeout(asyncio.sleep(0.1))
+
+        call_kwargs = self.exchange._signer_client.create_order.await_args.kwargs
+        self.assertEqual(734601, CONSTANTS.FOUNDATION_INTEGRATOR_ACCOUNT_INDEX)
+        self.assertEqual(734601, call_kwargs["integrator_account_index"])
+        self.assertEqual(0, call_kwargs["integrator_taker_fee"])
+        self.assertEqual(0, call_kwargs["integrator_maker_fee"])
+
+    @aioresponses()
+    def test_create_order_omits_integrator_attribution_when_not_approved(self, mock_api):
+        # Default state: Lighter rejects an unapproved integrator (21149), so nothing is sent.
+        self._simulate_trading_rules_initialized()
+        request_done = asyncio.Event()
+        self.exchange._set_current_timestamp(1640780000)
+        self.exchange._perpetual_trading.set_leverage(self.trading_pair, 2)
+        self.assertFalse(self.exchange._integrator_approved)
+
+        original = self.exchange._signer_client.create_order
+
+        async def _patched(**kwargs):
+            result = await original(**kwargs)
+            request_done.set()
+            return result
+
+        self.exchange._signer_client.create_order = AsyncMock(side_effect=_patched)
+        self.place_buy_order()
+        self.async_run_with_timeout(request_done.wait())
+        self.async_run_with_timeout(asyncio.sleep(0.1))
+
+        call_kwargs = self.exchange._signer_client.create_order.await_args.kwargs
+        self.assertNotIn("integrator_account_index", call_kwargs)
+        self.assertNotIn("integrator_taker_fee", call_kwargs)
+        self.assertNotIn("integrator_maker_fee", call_kwargs)
+
+    @aioresponses()
+    def test_place_order_resubmits_without_integrator_when_rejected(self, mock_api):
+        # A stale approval must never take the order down: on 21149 the connector drops
+        # attribution and resubmits instead of failing the order.
+        self._simulate_trading_rules_initialized()
+        request_done = asyncio.Event()
+        self.exchange._set_current_timestamp(1640780000)
+        self.exchange._perpetual_trading.set_leverage(self.trading_pair, 2)
+        self.exchange._integrator_approved = True
+        calls = []
+
+        async def _reject_then_accept(**kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                return (None, None, "HTTP response body: code=21149 message='integrator is not approved'")
+            request_done.set()
+            return (None, {"code": 200}, None)
+
+        self.exchange._signer_client.create_order = AsyncMock(side_effect=_reject_then_accept)
+        self.place_buy_order()
+        self.async_run_with_timeout(request_done.wait())
+        self.async_run_with_timeout(asyncio.sleep(0.1))
+
+        self.assertEqual(2, len(calls))
+        self.assertIn("integrator_account_index", calls[0])
+        self.assertNotIn("integrator_account_index", calls[1])
+        self.assertFalse(self.exchange._integrator_approved)
+
+    @aioresponses()
+    def test_create_order_omits_integrator_attribution_when_unconfigured(self, mock_api):
+        # An unset (0) integrator index disables attribution -> no integrator kwargs.
+        self._simulate_trading_rules_initialized()
+        request_done = asyncio.Event()
+        self.exchange._set_current_timestamp(1640780000)
+        self.exchange._perpetual_trading.set_leverage(self.trading_pair, 2)
+        self.exchange._integrator_approved = True
+
+        original = self.exchange._signer_client.create_order
+
+        async def _patched(**kwargs):
+            result = await original(**kwargs)
+            request_done.set()
+            return result
+
+        self.exchange._signer_client.create_order = AsyncMock(side_effect=_patched)
+        with patch.object(CONSTANTS, "FOUNDATION_INTEGRATOR_ACCOUNT_INDEX", 0):
+            self.place_buy_order()
+            self.async_run_with_timeout(request_done.wait())
+            self.async_run_with_timeout(asyncio.sleep(0.1))
+
+        call_kwargs = self.exchange._signer_client.create_order.await_args.kwargs
+        self.assertNotIn("integrator_account_index", call_kwargs)
+        self.assertNotIn("integrator_taker_fee", call_kwargs)
+        self.assertNotIn("integrator_maker_fee", call_kwargs)
+
+    @aioresponses()
+    def test_create_order_omits_integrator_attribution_on_testnet(self, mock_api):
+        self._simulate_trading_rules_initialized()
+        request_done = asyncio.Event()
+        self.exchange._set_current_timestamp(1640780000)
+        self.exchange._perpetual_trading.set_leverage(self.trading_pair, 2)
+        self.exchange._domain = CONSTANTS.TESTNET_DOMAIN
+
+        original = self.exchange._signer_client.create_order
+
+        async def _patched(**kwargs):
+            result = await original(**kwargs)
+            request_done.set()
+            return result
+
+        self.exchange._signer_client.create_order = AsyncMock(side_effect=_patched)
+        with patch.object(CONSTANTS, "FOUNDATION_INTEGRATOR_ACCOUNT_INDEX", 987654):
+            self.place_buy_order()
+            self.async_run_with_timeout(request_done.wait())
+            self.async_run_with_timeout(asyncio.sleep(0.1))
+
+        call_kwargs = self.exchange._signer_client.create_order.await_args.kwargs
+        self.assertNotIn("integrator_account_index", call_kwargs)
 
     @aioresponses()
     def test_create_order_fails_and_raises_failure_event(self, mock_api):
