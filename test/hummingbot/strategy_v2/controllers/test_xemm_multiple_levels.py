@@ -13,7 +13,7 @@ from hummingbot.strategy_v2.models.executors import CloseType
 from hummingbot.strategy_v2.models.executors_info import ExecutorInfo
 
 
-class TestXEMMMultipleLevelsInsufficientBalanceBackoff(IsolatedAsyncioWrapperTestCase):
+class TestXEMMMultipleLevelsBackoff(IsolatedAsyncioWrapperTestCase):
 
     TARGET = Decimal("0.0001")
 
@@ -131,19 +131,6 @@ class TestXEMMMultipleLevelsInsufficientBalanceBackoff(IsolatedAsyncioWrapperTes
         self.market_data_provider.time.return_value = 1006.0
         self.assertEqual(len(self._buy_actions()), 1)
 
-    async def test_rejected_submissions_disable_level_after_max_retries(self):
-        now = 1000.0
-        for index in range(self.controller.INSUFFICIENT_BALANCE_MAX_RETRIES):
-            self.market_data_provider.time.return_value = now
-            self.controller.executors_info = [
-                self._executor_info(f"rejected-{index}", close_type=CloseType.FAILED)]
-            self._buy_actions()
-            now += self.controller.INSUFFICIENT_BALANCE_BACKOFF_MAX + 1
-
-        self.market_data_provider.time.return_value = now + 3600
-        self.controller.executors_info = []
-        self.assertEqual(self._buy_actions(), [])
-
     async def test_failed_executor_with_fills_resets_instead_of_penalizing(self):
         self.market_data_provider.time.return_value = 1000.0
         self.controller.executors_info = [
@@ -157,15 +144,58 @@ class TestXEMMMultipleLevelsInsufficientBalanceBackoff(IsolatedAsyncioWrapperTes
                                 cum_fees_quote=Decimal("0.01"))]
         self.assertEqual(len(self._buy_actions()), 1)
 
-    async def test_stops_recreating_after_max_retries(self):
+    async def test_backoff_is_capped_and_the_level_keeps_retrying(self):
+        # Repeated failures never switch the level off: the delay grows to the cap
+        # and the level is tried again after it, however many failures came before.
         now = 1000.0
-        for index in range(self.controller.INSUFFICIENT_BALANCE_MAX_RETRIES):
+        for index in range(self.controller.LEVEL_BACKOFF_ERROR_AFTER + 3):
+            self.market_data_provider.time.return_value = now
+            self.controller.executors_info = [
+                self._executor_info(f"failed-{index}", close_type=CloseType.FAILED)]
+            self.assertEqual(self._buy_actions(), [])
+            now += self.controller.LEVEL_BACKOFF_MAX + 1
+
+        self.market_data_provider.time.return_value = now
+        self.controller.executors_info = []
+        self.assertEqual(len(self._buy_actions()), 1)
+
+    async def test_backoff_delay_doubles_up_to_the_cap(self):
+        delays = []
+        now = 1000.0
+        for index in range(6):
             self.market_data_provider.time.return_value = now
             self.controller.executors_info = [
                 self._executor_info(f"failed-{index}", close_type=CloseType.INSUFFICIENT_BALANCE)]
             self._buy_actions()
-            now += self.controller.INSUFFICIENT_BALANCE_BACKOFF_MAX + 1
+            delays.append(self.controller._level_backoff_until[(TradeType.BUY, self.TARGET)] - now)
+            now += 100
+        self.assertEqual(delays, [5.0, 10.0, 20.0, 40.0, 60.0, 60.0])
 
-        self.market_data_provider.time.return_value = now + 3600
-        self.controller.executors_info = []
+    async def test_fill_on_the_other_side_resets_the_backoff(self):
+        # The buy level ran out of quote balance. A sell fill brings quote balance
+        # back, so the buy level may retry at once.
+        self.market_data_provider.time.return_value = 1000.0
+        self.controller.executors_info = [
+            self._executor_info("buy-failed", close_type=CloseType.INSUFFICIENT_BALANCE)]
+        self.assertEqual(self._buy_actions(), [])
+
+        self.market_data_provider.time.return_value = 1001.0
+        self.controller.executors_info = [
+            self._executor_info("buy-failed", close_type=CloseType.INSUFFICIENT_BALANCE),
+            self._executor_info("sell-traded", side=TradeType.SELL, cum_fees_quote=Decimal("0.01"))]
+        self.assertEqual(len(self._buy_actions()), 1)
+
+    async def test_an_old_trade_does_not_clear_a_newer_failure(self):
+        # Completed executors stay in executors_info. A trade is applied once, so it
+        # cannot clear a failure that happened after it.
+        traded = self._executor_info("traded-1", cum_fees_quote=Decimal("0.01"))
+        self.market_data_provider.time.return_value = 1000.0
+        self.controller.executors_info = [traded]
+        self._buy_actions()
+
+        self.market_data_provider.time.return_value = 1010.0
+        self.controller.executors_info = [
+            traded, self._executor_info("failed-1", close_type=CloseType.INSUFFICIENT_BALANCE)]
+        self.assertEqual(self._buy_actions(), [])
+        self.market_data_provider.time.return_value = 1012.0
         self.assertEqual(self._buy_actions(), [])
