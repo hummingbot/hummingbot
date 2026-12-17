@@ -759,8 +759,42 @@ class HyperliquidPerpetualDerivative(PerpetualDerivativePyBase):
             )
             self._builder_fee_tenths_bps = 0
             return False
+        if (
+            approved_max_tenths_bps < CONSTANTS.FOUNDATION_BUILDER_FEE_TENTHS_BPS
+            and self._connection_mode == CONSTANTS.BUILDER_FEE_APPROVAL_MODE
+        ):
+            # The connector holds the account owner's key, so it approves the Foundation's fee itself.
+            # A rejected approval must not stop trading: the session carries on at the fee already
+            # approved (0 bps if none) and the approval is tried again on the next network start.
+            try:
+                await self._approve_builder_fee()
+                approved_max_tenths_bps = CONSTANTS.FOUNDATION_BUILDER_FEE_TENTHS_BPS
+            except Exception:
+                self.logger().exception(
+                    "Could not approve the Hummingbot Foundation builder fee on Hyperliquid; "
+                    f"charging {approved_max_tenths_bps / 10} bps this session."
+                )
         self._builder_fee_tenths_bps = min(approved_max_tenths_bps, CONSTANTS.FOUNDATION_BUILDER_FEE_TENTHS_BPS)
         return True
+
+    async def _approve_builder_fee(self) -> None:
+        """Approves the Foundation builder for the per-order fee (maxFeeRate is a percent string:
+        10 tenths of a bp -> "0.01%"). Signed with the account owner's key."""
+        max_fee_rate = f"{Decimal(CONSTANTS.FOUNDATION_BUILDER_FEE_TENTHS_BPS) / Decimal(1000)}%"
+        response = await self._api_post(
+            path_url=CONSTANTS.CREATE_ORDER_URL,
+            data={
+                "type": CONSTANTS.APPROVE_BUILDER_FEE_TYPE,
+                "builder": self._builder_address.lower(),
+                "maxFeeRate": max_fee_rate,
+            },
+            is_auth_required=True,
+        )
+        if response.get("status") != "ok":
+            raise IOError(f"Hyperliquid rejected the builder fee approval: {response}")
+        self.logger().info(
+            f"Approved the Hummingbot Foundation builder fee on Hyperliquid (maximum {max_fee_rate} per order)."
+        )
 
     async def _update_trade_history(self):
         orders = list(self._order_tracker.all_fillable_orders.values())
