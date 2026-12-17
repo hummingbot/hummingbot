@@ -743,6 +743,21 @@ class GatewayBaseWalletBindingTest(unittest.TestCase):
     def test_assert_wallet_binding_accepts_matching_wallet(self):
         assert_wallet_binding("0xAbCd", "0xabcd")
 
+    def test_assert_wallet_binding_accepts_case_difference_on_evm(self):
+        assert_wallet_binding("0xAbCd", "0xabcd", chain="binance-smart-chain")
+
+    def test_assert_wallet_binding_accepts_matching_solana_wallet(self):
+        wallet = "So11111111111111111111111111111111111111112"
+        assert_wallet_binding(wallet, wallet, chain="solana")
+
+    def test_assert_wallet_binding_rejects_case_difference_on_solana(self):
+        with self.assertRaises(ValueError):
+            assert_wallet_binding(
+                "So11111111111111111111111111111111111111112",
+                "so11111111111111111111111111111111111111112",
+                chain="solana",
+            )
+
     def test_assert_wallet_binding_ignores_unpinned_wallet(self):
         assert_wallet_binding(None, "0xdefault")
         assert_wallet_binding("", "0xdefault")

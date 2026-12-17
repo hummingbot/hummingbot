@@ -33,13 +33,31 @@ s_decimal_0 = Decimal("0")
 T = TypeVar('T')
 
 
-def assert_wallet_binding(expected_wallet: Optional[str], resolved_wallet: Optional[str]) -> None:
+def assert_wallet_binding(
+    expected_wallet: Optional[str],
+    resolved_wallet: Optional[str],
+    chain: Optional[str] = None,
+) -> None:
     """Refuse to trade when a pinned wallet did not reach the connector.
 
     A configured wallet is an invariant, not a hint: silently falling back to the
     chain's default wallet would place positions and approvals on the wrong address.
+
+    Comparison is chain-aware: EVM addresses are hex and case-insensitive, while
+    Solana addresses are case-sensitive base58 and must match exactly.
     """
-    if expected_wallet and (resolved_wallet or "").lower() != expected_wallet.lower():
+    if not expected_wallet:
+        return
+    resolved = resolved_wallet or ""
+    if chain is not None:
+        case_sensitive = chain.lower() == "solana"
+    else:
+        # Without chain context, only 0x-prefixed addresses are known to be hex (EVM).
+        case_sensitive = not expected_wallet.lower().startswith("0x")
+    matches = (resolved == expected_wallet) if case_sensitive else (
+        resolved.lower() == expected_wallet.lower()
+    )
+    if not matches:
         raise ValueError(
             f"Gateway connector wallet mismatch: config pins {expected_wallet}, "
             f"connector resolved {resolved_wallet}. Refusing to trade."
@@ -410,7 +428,9 @@ class GatewayBase(ConnectorBase):
 
         # Fail loudly if a pinned wallet did not make it through the connector config.
         assert_wallet_binding(
-            getattr(self._gateway_config, "gateway_wallet_address", None), self._wallet_address
+            getattr(self._gateway_config, "gateway_wallet_address", None),
+            self._wallet_address,
+            chain=self._chain,
         )
         if self._wallet_address:
             self.logger().info(f"Gateway connector bound to wallet {self._wallet_address}")
