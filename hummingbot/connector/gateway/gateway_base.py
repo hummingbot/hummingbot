@@ -33,6 +33,19 @@ s_decimal_0 = Decimal("0")
 T = TypeVar('T')
 
 
+def assert_wallet_binding(expected_wallet: Optional[str], resolved_wallet: Optional[str]) -> None:
+    """Refuse to trade when a pinned wallet did not reach the connector.
+
+    A configured wallet is an invariant, not a hint: silently falling back to the
+    chain's default wallet would place positions and approvals on the wrong address.
+    """
+    if expected_wallet and (resolved_wallet or "").lower() != expected_wallet.lower():
+        raise ValueError(
+            f"Gateway connector wallet mismatch: config pins {expected_wallet}, "
+            f"connector resolved {resolved_wallet}. Refusing to trade."
+        )
+
+
 class RetryAction(Enum):
     """Action returned by retry logic to guide caller behavior."""
     RETRY = "RETRY"           # Timeout error, retry operation (increment counter)
@@ -394,6 +407,13 @@ class GatewayBase(ConnectorBase):
             if error:
                 raise ValueError(f"Failed to get default wallet: {error}")
             self._wallet_address = wallet_address
+
+        # Fail loudly if a pinned wallet did not make it through the connector config.
+        assert_wallet_binding(
+            getattr(self._gateway_config, "gateway_wallet_address", None), self._wallet_address
+        )
+        if self._wallet_address:
+            self.logger().info(f"Gateway connector bound to wallet {self._wallet_address}")
 
         # Fetch network config to get swap provider
         try:
