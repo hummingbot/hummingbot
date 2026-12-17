@@ -82,6 +82,10 @@ class TestXEMMExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         binance_connector._order_tracker.fetch_order.return_value = None
         kucoin_connector._order_tracker = MagicMock()
         kucoin_connector._order_tracker.fetch_order.return_value = None
+        for connector in (binance_connector, kucoin_connector):
+            connector.trading_rules = {"ETH-USDT": TradingRule(
+                trading_pair="ETH-USDT", min_order_size=Decimal("1"), min_notional_size=Decimal("10"))}
+            connector.quantize_order_amount.side_effect = lambda trading_pair, amount: amount
         strategy.connectors = {
             "binance": binance_connector,
             "kucoin": kucoin_connector,
@@ -620,6 +624,40 @@ class TestXEMMExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         # Sold 70 at 102, bought 70 at 100, no fees on these orders.
         self.assertEqual(self.executor.get_net_pnl_quote(), Decimal("140"))
         self.assertEqual(self.executor.get_cum_fees_quote(), Decimal("0"))
+
+    async def test_fill_below_the_taker_minimum_waits_for_more_fills(self):
+        # A late fill of 0.5 is below the taker minimum order size of 1. It is not sent
+        # (the exchange would reject it and the retries would run out) and is hedged
+        # together with the next fill.
+        self.executor._status = RunnableStatus.RUNNING
+        self.executor._taker_result_price = Decimal("100")
+        self.executor.maker_order = TrackedOrder(order_id="OID-BUY-1")
+        self.executor.process_order_canceled_event(
+            1, MagicMock(), OrderCancelledEvent(timestamp=1234, order_id="OID-BUY-1"))
+
+        self.executor.process_order_filled_event(1, MagicMock(), self._filled_event("OID-BUY-1", Decimal("0.5")))
+        self.strategy.sell.assert_not_called()
+        self.assertEqual(self.executor._current_retries, 0)
+
+        self.executor.process_order_filled_event(1, MagicMock(), self._filled_event("OID-BUY-1", Decimal("0.7")))
+        self.assertEqual(self.strategy.sell.call_count, 1)
+        self.assertEqual(self.strategy.sell.call_args.args[2], Decimal("1.2"))
+
+    async def test_fill_below_the_taker_minimum_notional_is_not_sent(self):
+        self.executor._status = RunnableStatus.RUNNING
+        self.executor._taker_result_price = Decimal("5")
+        self.executor.maker_order = TrackedOrder(order_id="OID-BUY-1")
+        self.executor.process_order_canceled_event(
+            1, MagicMock(), OrderCancelledEvent(timestamp=1234, order_id="OID-BUY-1"))
+        # 1.5 is above the minimum size of 1, but 1.5 * 5 is below the minimum notional of 10.
+        self.executor.process_order_filled_event(1, MagicMock(), self._filled_event("OID-BUY-1", Decimal("1.5")))
+        self.strategy.sell.assert_not_called()
+
+        # With nothing else to wait for, the executor terminates and reports the remainder.
+        await self.executor.control_task()
+        self.assertEqual(self.executor.status, RunnableStatus.TERMINATED)
+        self.assertTrue(self.is_logged("WARNING", "Maker fill of 1.5 is left unhedged: it is below the minimum "
+                                                  "order on kucoin ETH-USDT."))
 
     def test_get_custom_info(self):
         self.assertEqual(self.executor.get_custom_info(), {'maker_connector': 'binance',
