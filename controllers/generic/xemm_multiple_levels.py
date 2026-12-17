@@ -1,6 +1,6 @@
 import time
 from decimal import Decimal
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 import pandas as pd
 from pydantic import Field, field_validator
@@ -12,6 +12,7 @@ from hummingbot.strategy_v2.controllers.controller_base import ControllerBase, C
 from hummingbot.strategy_v2.executors.data_types import ConnectorPair
 from hummingbot.strategy_v2.executors.xemm_executor.data_types import XEMMExecutorConfig
 from hummingbot.strategy_v2.models.executor_actions import CreateExecutorAction, ExecutorAction
+from hummingbot.strategy_v2.models.executors import CloseType
 
 
 class XEMMMultipleLevelsConfig(ControllerConfigBase):
@@ -67,6 +68,16 @@ class XEMMMultipleLevelsConfig(ControllerConfigBase):
 
 class XEMMMultipleLevels(ControllerBase):
 
+    # A level whose executor stopped for lack of balance, or because its maker order
+    # kept failing, is recreated after a growing delay instead of on every tick. The
+    # delay is capped and the level keeps retrying: the cause can be temporary (a
+    # connection error, a request quota) or can clear on its own (a deposit, a fill
+    # on the other side).
+    LEVEL_BACKOFF_BASE = 5.0
+    LEVEL_BACKOFF_MAX = 60.0
+    # Failures in a row after which the level is reported as an error instead of a warning.
+    LEVEL_BACKOFF_ERROR_AFTER = 5
+
     def __init__(self, config: XEMMMultipleLevelsConfig, *args, **kwargs):
         self.config = config
         self.buy_levels_targets_amount = config.buy_levels_targets_amount
@@ -75,6 +86,9 @@ class XEMMMultipleLevels(ControllerBase):
         self._gas_token_cache = {}
         self._initialize_gas_tokens()
         self.initialize_rate_sources()
+        self._level_failures: Dict[Tuple[TradeType, Decimal], int] = {}
+        self._level_backoff_until: Dict[Tuple[TradeType, Decimal], float] = {}
+        self._processed_level_executors: Set[str] = set()
 
     def initialize_rate_sources(self):
         rates_required = []
@@ -143,8 +157,63 @@ class XEMMMultipleLevels(ControllerBase):
     async def update_processed_data(self):
         pass
 
+    @staticmethod
+    def _level_key(side: TradeType, target_profitability: Decimal) -> Tuple[TradeType, Decimal]:
+        return side, target_profitability
+
+    def _update_level_backoff(self):
+        now = self.market_data_provider.time()
+        for executor in self.executors_info:
+            if not executor.is_done or executor.id in self._processed_level_executors:
+                continue
+            self._processed_level_executors.add(executor.id)
+            key = self._level_key(executor.config.maker_side, executor.config.target_profitability)
+            if executor.close_type == CloseType.INSUFFICIENT_BALANCE:
+                self._penalize_level(key, now, "Insufficient balance")
+            elif executor.close_type == CloseType.FAILED and self._no_fill_reported(executor):
+                # The maker order kept failing (insufficient balance, below the minimum
+                # order value, a connection error, ...). Match on the outcome instead
+                # of the exchange's error text.
+                self._penalize_level(key, now, "Maker order failures")
+            elif self._level_traded(executor):
+                # A trade moves balances on both venues, and a fill on one side funds
+                # the other side, so every level may retry without delay.
+                self._level_failures.clear()
+                self._level_backoff_until.clear()
+
+    def _penalize_level(self, key: Tuple[TradeType, Decimal], now: float, reason: str):
+        failures = self._level_failures.get(key, 0) + 1
+        self._level_failures[key] = failures
+        delay = min(self.LEVEL_BACKOFF_BASE * 2 ** (failures - 1), self.LEVEL_BACKOFF_MAX)
+        self._level_backoff_until[key] = now + delay
+        message = (f"{reason} stopped the {key[0].name} executor for target {key[1]} "
+                   f"{failures} time(s) in a row: next attempt in {delay:.0f}s.")
+        if failures >= self.LEVEL_BACKOFF_ERROR_AFTER:
+            self.logger().error(message)
+        else:
+            self.logger().warning(message)
+
+    @staticmethod
+    def _level_traded(executor) -> bool:
+        # XEMMExecutor does not report filled_amount_quote, so a completed trade
+        # would never reset the backoff if we only checked that. It does report the
+        # fees it paid, which is non-zero for any executed order.
+        return executor.filled_amount_quote != 0 or executor.cum_fees_quote != 0
+
+    @staticmethod
+    def _no_fill_reported(executor) -> bool:
+        # No fills means no order ever executed, so the executor stopped on
+        # submission failures. XEMM reports pnl and fees for executed orders.
+        return (executor.filled_amount_quote == 0 and executor.cum_fees_quote == 0
+                and executor.net_pnl_quote == 0)
+
+    def _level_in_backoff(self, side: TradeType, target_profitability: Decimal, now: float) -> bool:
+        return now < self._level_backoff_until.get(self._level_key(side, target_profitability), 0)
+
     def determine_executor_actions(self) -> List[ExecutorAction]:
         executor_actions = []
+        self._update_level_backoff()
+        now = self.market_data_provider.time()
         mid_price = self.market_data_provider.get_price_by_type(self.config.maker_connector, self.config.maker_trading_pair, PriceType.MidPrice)
         active_buy_executors = self.filter_executors(
             executors=self.executors_info,
@@ -173,6 +242,8 @@ class XEMMMultipleLevels(ControllerBase):
         sell_side_quote = self.config.total_amount_quote * Decimal("0.5")
 
         for target_profitability, amount in self.buy_levels_targets_amount:
+            if self._level_in_backoff(TradeType.BUY, target_profitability, now):
+                continue
             active_buy_executors_target = [e.config.target_profitability == target_profitability for e in active_buy_executors]
 
             if len(active_buy_executors_target) == 0 and imbalance < self.config.max_executors_imbalance:
@@ -195,6 +266,8 @@ class XEMMMultipleLevels(ControllerBase):
                 )
                 executor_actions.append(CreateExecutorAction(executor_config=config, controller_id=self.config.id))
         for target_profitability, amount in self.sell_levels_targets_amount:
+            if self._level_in_backoff(TradeType.SELL, target_profitability, now):
+                continue
             active_sell_executors_target = [e.config.target_profitability == target_profitability for e in active_sell_executors]
             if len(active_sell_executors_target) == 0 and imbalance > -self.config.max_executors_imbalance:
                 # Calculate proportional amount: (level_amount / total_side_amount) * (total_quote * 0.5)
