@@ -665,6 +665,7 @@ class KucoinPerpetualAPIOrderBookDataSourceTests(IsolatedAsyncioWrapperTestCase)
                 "status": "Open",
                 "fundingFeeRate": 0.0001,
                 "predictedFundingFeeRate": 0.0001,
+                "fundingRateGranularity": 28800000,
                 "openInterest": "2487402",
                 "turnoverOf24h": 3166644.36115288,
                 "volumeOf24h": 32299.4,
@@ -697,6 +698,7 @@ class KucoinPerpetualAPIOrderBookDataSourceTests(IsolatedAsyncioWrapperTestCase)
         self.assertEqual(self.trading_pair, funding_info.trading_pair)
         self.assertEqual(Decimal(str(future_info_response["data"]["indexPrice"])), funding_info.index_price)
         self.assertEqual(Decimal(str(future_info_response["data"]["markPrice"])), funding_info.mark_price)
+        self.assertEqual(8, funding_info.funding_interval_hours)
 
     def _simulate_trading_rules_initialized(self):
         self.connector._trading_rules = {
