@@ -43,7 +43,10 @@ services:
    container_name: gateway
    image: hummingbot/gateway:latest
    ports:
-     - "15888:15888"
+     # Loopback only: Gateway binds 0.0.0.0 in the container, so the
+     # publish address governs exposure. The hummingbot service uses
+     # network_mode: host and reaches Gateway via host loopback.
+     - "127.0.0.1:15888:15888"
    volumes:
      - "./gateway-files/conf:/home/gateway/conf"
      - "./gateway-files/logs:/home/gateway/logs"
