@@ -476,7 +476,8 @@ class OKXPerpetualAPIOrderBookDataSourceTests(IsolatedAsyncioWrapperTestCase):
         self.assertEqual(self.trading_pair, funding_info.trading_pair)
         self.assertEqual(Decimal(index_price_resp["data"][0]["idxPx"]), funding_info.index_price)
         self.assertEqual(Decimal(mark_price_resp["data"][0]["markPx"]), funding_info.mark_price)
-        self.assertEqual(int(float(funding_info_resp["data"][0]["nextFundingTime"]) * 1e-3), funding_info.next_funding_utc_timestamp)
+        self.assertEqual(int(float(funding_info_resp["data"][0]["fundingTime"]) * 1e-3),
+                         funding_info.next_funding_utc_timestamp)
         self.assertEqual(Decimal(funding_info_resp["data"][0]["fundingRate"]), funding_info.rate)
 
     @patch("aiohttp.ClientSession.ws_connect", new_callable=AsyncMock)
@@ -851,19 +852,13 @@ class OKXPerpetualAPIOrderBookDataSourceTests(IsolatedAsyncioWrapperTestCase):
         self.listening_task = self.local_event_loop.create_task(self.data_source.listen_for_mark_price_info(msg_queue))
 
         mark_price_update = Decimal(mark_price_event["data"][0]["markPx"])
-        expected_last_index_price = -1
-        expected_last_next_funding_utc_timestamp = -1
-        expected_last_rate = -1
-        self.data_source._last_index_price = expected_last_index_price
-        self.data_source._last_next_funding_utc_timestamp = expected_last_next_funding_utc_timestamp
-        self.data_source._last_rate = expected_last_rate
         msg: FundingInfoUpdate = await msg_queue.get()
 
         self.assertEqual(self.trading_pair, msg.trading_pair)
         self.assertEqual(mark_price_update, msg.mark_price)
-        self.assertEqual(expected_last_next_funding_utc_timestamp, msg.next_funding_utc_timestamp)
-        self.assertEqual(expected_last_rate, msg.rate)
-        self.assertEqual(expected_last_index_price, msg.index_price)
+        self.assertIsNone(msg.next_funding_utc_timestamp)
+        self.assertIsNone(msg.rate)
+        self.assertIsNone(msg.index_price)
 
     async def test_listen_for_index_price_cancelled_when_listening(self):
         mock_queue = MagicMock()
@@ -905,20 +900,13 @@ class OKXPerpetualAPIOrderBookDataSourceTests(IsolatedAsyncioWrapperTestCase):
         self.listening_task = self.local_event_loop.create_task(self.data_source.listen_for_index_price_info(msg_queue))
 
         index_price_update = Decimal(index_price_event["data"][0]["idxPx"])
-        expected_last_mark_price = -2
-        expected_last_next_funding_utc_timestamp = -2
-        expected_last_rate = -2
-
-        self.data_source._last_mark_price = expected_last_mark_price
-        self.data_source._last_next_funding_utc_timestamp = expected_last_next_funding_utc_timestamp
-        self.data_source._last_rate = expected_last_rate
         msg: FundingInfoUpdate = await msg_queue.get()
 
         self.assertEqual(self.trading_pair, msg.trading_pair)
         self.assertEqual(index_price_update, msg.index_price)
-        self.assertEqual(expected_last_next_funding_utc_timestamp, msg.next_funding_utc_timestamp)
-        self.assertEqual(expected_last_rate, msg.rate)
-        self.assertEqual(expected_last_mark_price, msg.mark_price)
+        self.assertIsNone(msg.next_funding_utc_timestamp)
+        self.assertIsNone(msg.rate)
+        self.assertIsNone(msg.mark_price)
 
     async def test_listen_for_funding_info_cancelled_when_listening(self):
         mock_queue = MagicMock()
@@ -959,20 +947,40 @@ class OKXPerpetualAPIOrderBookDataSourceTests(IsolatedAsyncioWrapperTestCase):
 
         self.listening_task = self.local_event_loop.create_task(self.data_source.listen_for_funding_info(msg_queue))
 
-        expected_last_index_price = -3
-        expected_last_mark_price = -3
-        update_next_funding_utc_timestamp = int(float(index_price_event["data"][0]["nextFundingTime"]) * 1e-3)
+        update_next_funding_utc_timestamp = int(float(index_price_event["data"][0]["fundingTime"]) * 1e-3)
         update_rate = Decimal(index_price_event["data"][0]["fundingRate"])
 
-        self.data_source._last_mark_price = expected_last_mark_price
-        self.data_source._last_index_price = expected_last_index_price
         msg: FundingInfoUpdate = await msg_queue.get()
 
         self.assertEqual(self.trading_pair, msg.trading_pair)
-        self.assertEqual(expected_last_index_price, msg.index_price)
+        self.assertIsNone(msg.index_price)
         self.assertEqual(update_next_funding_utc_timestamp, msg.next_funding_utc_timestamp)
         self.assertEqual(update_rate, msg.rate)
-        self.assertEqual(expected_last_mark_price, msg.mark_price)
+        self.assertIsNone(msg.mark_price)
+        self.assertEqual(update_rate, self.data_source._last_rate_by_trading_pair[self.trading_pair])
+
+    async def test_funding_updates_do_not_leak_across_trading_pairs(self):
+        msg_queue: asyncio.Queue = asyncio.Queue()
+        await self.data_source._parse_funding_info_message(
+            {"arg": {"instId": "BTC-USDT-SWAP"},
+             "data": [{"fundingTime": "1797552000000", "nextFundingTime": "1797580800000",
+                       "fundingRate": "0.00012"}]},
+            msg_queue)
+        btc_msg: FundingInfoUpdate = msg_queue.get_nowait()
+        self.assertEqual("BTC-USDT", btc_msg.trading_pair)
+        self.assertEqual(1797552000, btc_msg.next_funding_utc_timestamp)
+        self.assertEqual(Decimal("0.00012"), btc_msg.rate)
+
+        await self.data_source._parse_mark_price_message(
+            {"arg": {"instId": "ETH-USDT-SWAP"}, "data": [{"markPx": "3005"}]},
+            msg_queue)
+        eth_msg: FundingInfoUpdate = msg_queue.get_nowait()
+        self.assertEqual("ETH-USDT", eth_msg.trading_pair)
+        self.assertEqual(Decimal("3005"), eth_msg.mark_price)
+        self.assertIsNone(eth_msg.rate)
+        self.assertIsNone(eth_msg.next_funding_utc_timestamp)
+        self.assertIsNone(eth_msg.index_price)
+        self.assertEqual({"BTC-USDT": Decimal("0.00012")}, self.data_source._last_rate_by_trading_pair)
 
     async def test_channel_originating_message_snapshot_queue(self):
         event_message = self.get_ws_order_book_snapshot_msg()
