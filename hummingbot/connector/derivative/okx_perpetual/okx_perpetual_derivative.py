@@ -870,7 +870,8 @@ class OkxPerpetualDerivative(PerpetualDerivativePyBase):
             timestamp, funding_rate = 0, Decimal("-1")
         else:
             timestamp: int = int(trading_pair_data[0]["ts"])
-            funding_rate: Decimal = self._orderbook_ds._last_rate if self._orderbook_ds._last_rate is not None else Decimal(str(-1))
+            last_rate = self._orderbook_ds._last_rate_by_trading_pair.get(trading_pair)
+            funding_rate: Decimal = last_rate if last_rate is not None else Decimal(str(-1))
             if trading_pair_data[0].get("type") == CONSTANTS.FUNDING_PAYMENT_TYPE:
                 payment: Decimal = Decimal(str(trading_pair_data[0]["pnl"]))
 
