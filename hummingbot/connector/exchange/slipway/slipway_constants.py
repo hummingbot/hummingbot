@@ -23,6 +23,11 @@ BLOCK_SECONDS = 2.0                # one batch auction per market per block
 MARKET_SLIPPAGE = Decimal("0.05")  # MARKET orders: immediate, worst price last +/- 5%
 MAX_MSGS_PER_TX = 25
 OUTBOX_DELAY = 0.05                # places and cancels queued within this window share one transaction
+# The most network fee the connector will sign for one transaction, whatever /v1/info says. The largest normal
+# transaction (25 messages) costs about 0.0075 USDC. Set slipway_max_network_fee to change it.
+MAX_NETWORK_FEE = Decimal("0.02")
+FEE_DENOM = "uusdc"                # the only coin the connector pays network fees in
+FILL_KEEP_SECONDS = 120.0          # fills of an order no longer tracked are kept this long, then dropped
 
 # Bot API paths
 INFO_PATH = "/v1/info"
@@ -35,6 +40,8 @@ ACCOUNT_PATH = "/v1/account"
 FEES_PATH = "/v1/fees"
 BROADCAST_PATH = "/v1/broadcast"
 STREAM_PATH = "/v1/stream"
+FILLS_PATH = "/v1/fills"           # an account's fill history
+ORDER_PATH = "/v1/order"           # what happened to one order, open or not
 
 # Transaction message type URLs
 MSG_PLACE_ORDER = "/slipway.exchange.v1.MsgPlaceOrder"
@@ -53,5 +60,5 @@ _PER_SECOND = 15
 RATE_LIMITS = [RateLimit(limit_id=GLOBAL_LIMIT_ID, limit=_PER_SECOND, time_interval=1)] + [
     RateLimit(limit_id=p, limit=_PER_SECOND, time_interval=1, linked_limits=[LinkedLimitWeightPair(GLOBAL_LIMIT_ID)])
     for p in (INFO_PATH, MARKETS_PATH, BOOK_PATH, TRADES_PATH, ORDERS_PATH, BALANCES_PATH, ACCOUNT_PATH, FEES_PATH,
-              BROADCAST_PATH)
+              BROADCAST_PATH, FILLS_PATH, ORDER_PATH)
 ]

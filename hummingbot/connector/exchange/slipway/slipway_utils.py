@@ -46,6 +46,15 @@ class SlipwayConfigMap(BaseConnectorConfigMap):
             "prompt_on_new": True,
         },
     )
+    slipway_max_network_fee: Decimal = Field(
+        default=CONSTANTS.MAX_NETWORK_FEE,
+        json_schema_extra={
+            "prompt": "Enter the most network fee (USDC) to sign for one transaction",
+            "is_secure": False,
+            "is_connect_key": True,
+            "prompt_on_new": False,
+        },
+    )
     model_config = ConfigDict(title=CONSTANTS.EXCHANGE_NAME)
 
 

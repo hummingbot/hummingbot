@@ -48,6 +48,7 @@ class SlipwayExchange(ExchangePyBase):
     LONG_POLL_INTERVAL = 10.0
     TICK_INTERVAL_LIMIT = 10.0
     MISSING_GRACE_SECONDS = 10.0   # an order left the book: wait this long for its fills before inferring
+    MISSING_GIVE_UP_SECONDS = 60.0  # ...and at most this long for the bot API's order history to catch up
     STREAM_STALE_SECONDS = 30.0
 
     web_utils = web_utils
@@ -56,6 +57,7 @@ class SlipwayExchange(ExchangePyBase):
                  slipway_private_key: str,
                  slipway_access_code: str = "",
                  slipway_api_url: str = CONSTANTS.REST_URL,
+                 slipway_max_network_fee: Decimal = CONSTANTS.MAX_NETWORK_FEE,
                  balance_asset_limit: Optional[Dict[str, Dict[str, Decimal]]] = None,
                  rate_limits_share_pct: Decimal = Decimal("100"),
                  trading_pairs: Optional[List[str]] = None,
@@ -68,12 +70,17 @@ class SlipwayExchange(ExchangePyBase):
         self._signer = SlipwayAuth(private_key_hex=slipway_private_key, access_code=slipway_access_code)
         self.access_code = self._signer.access_code
         self.address = self._signer.address
+        self._max_network_fee = Decimal(str(slipway_max_network_fee))
         self._chain_info: Optional[Dict[str, Any]] = None
         self._next_sequence: Optional[int] = None
         self._outbox: List[Tuple[str, bytes, asyncio.Future, bool]] = []
         self._outbox_task: Optional[asyncio.Task] = None
         self._fills: Dict[str, List[Dict[str, Any]]] = {}       # exchange order id -> fills seen on the stream
-        self._fill_keys: Set[str] = set()
+        self._fill_keys: Dict[str, Set[str]] = {}               # exchange order id -> its fills' trade ids
+        self._touched: Dict[str, float] = {}                    # exchange order id -> when this connector last saw it
+        self._claimed: Set[str] = set()                         # order ids already given to a placement
+        self._max_order_id = 0                                  # the highest order id seen (ids only go up)
+        self._last_prune = 0.0
         self._stream_height = 0
         self._missing_since: Dict[str, Tuple[float, int]] = {}  # exchange order id -> (time, stream height)
         self._stream_gaps: Dict[str, bool] = {}                 # orders open while the stream was down
@@ -262,6 +269,8 @@ class SlipwayExchange(ExchangePyBase):
         res = await self._api_get(path_url=CONSTANTS.ORDERS_PATH, params={"owner": self.address},
                                   limit_id=CONSTANTS.ORDERS_PATH)
         orders = res.get("orders") or []
+        for o in orders:
+            self._saw_order_id(o.get("id"))
         self._open_cache = (time.time(), orders)
         return orders
 
@@ -322,6 +331,8 @@ class SlipwayExchange(ExchangePyBase):
             amount = str(int((Decimal(gas) * Decimal(gas_info["price_uusdc"])).to_integral_value(rounding=ROUND_CEILING)))
         else:
             gas, amount = int(fee_info["gas_limit"]), fee_info["amount"]
+        if not free:
+            self._check_network_fee(fee_info.get("denom"), amount)
         raw = signer.build_tx(self._signer.private_key, msgs, chain_id=self._chain_info["chain_id"],
                               account_number=int(acct.get("account_number") or 0), sequence=seq, gas=gas,
                               fee_denom=fee_info["denom"], fee_amount=None if free else amount)
@@ -340,6 +351,20 @@ class SlipwayExchange(ExchangePyBase):
             return await self._send_msgs(msgs, free=False)
         return res
 
+    def _check_network_fee(self, denom: Optional[str], amount: str):
+        """The fee comes from the bot API (/v1/info), so it is checked here before the key signs it: USDC only, and
+        no more than slipway_max_network_fee for one transaction."""
+        if denom != CONSTANTS.FEE_DENOM:
+            raise ValueError(f"refusing to sign a network fee in {denom!r}; Slipway fees are paid in "
+                             f"{CONSTANTS.FEE_DENOM}")
+        try:
+            fee = Decimal(str(amount)) / CONSTANTS.UNIT
+        except Exception:
+            raise ValueError(f"refusing to sign a network fee of {amount!r}")
+        if not fee.is_finite() or fee < 0 or fee > self._max_network_fee:
+            raise ValueError(f"refusing to sign a network fee of {fee} {CONSTANTS.QUOTE}: more than the "
+                             f"{self._max_network_fee} {CONSTANTS.QUOTE} limit (slipway_max_network_fee)")
+
     async def _submit(self, kind: str, msg: bytes, free: bool = True) -> Dict[str, Any]:
         """Queue a place or cancel; everything queued within OUTBOX_DELAY goes out in one transaction.
         A market order passes free=False (it pays the network fee)."""
@@ -352,7 +377,12 @@ class SlipwayExchange(ExchangePyBase):
     async def _outbox_worker(self):
         while self._outbox:
             await asyncio.sleep(CONSTANTS.OUTBOX_DELAY)
+            # A caller that stopped waiting before its message went out (a cancel_all timeout) is dropped:
+            # nobody would learn the result, and an order sent that way would be untracked.
+            self._outbox = [item for item in self._outbox if not item[2].done()]
             batch, self._outbox = self._outbox[:CONSTANTS.MAX_MSGS_PER_TX], self._outbox[CONSTANTS.MAX_MSGS_PER_TX:]
+            if not batch:
+                continue
             try:
                 await self._send_batch(batch)
             except Exception as e:
@@ -365,16 +395,24 @@ class SlipwayExchange(ExchangePyBase):
         if res.get("ok") is False or res.get("error"):
             if len(batch) > 1:  # one bad order shouldn't sink the rest: send each on its own
                 for item in batch:
-                    await self._send_batch([item])
+                    if not item[2].done():
+                        await self._send_batch([item])
                 return
-            batch[0][2].set_exception(IOError(res.get("error") or res.get("log") or "transaction failed"))
+            if not batch[0][2].done():
+                batch[0][2].set_exception(IOError(res.get("error") or res.get("log") or "transaction failed"))
             return
-        ids = list(res.get("order_ids") or [])
+        ids = [str(i) for i in res.get("order_ids") or []]
+        for i in ids:
+            self._saw_order_id(i)
+            self._claimed.add(i)
         for kind, _, fut, _ in batch:
             out = dict(res)
             if kind == "place":
+                # Ids come back in message order. Take this order's id even if its caller stopped waiting, so the
+                # orders after it still get theirs.
                 out["order_id"] = ids.pop(0) if ids else None
-            fut.set_result(out)
+            if not fut.done():  # a caller that timed out (cancel_all) must not break the others' results
+                fut.set_result(out)
 
     # ---- orders ----
 
@@ -393,29 +431,105 @@ class SlipwayExchange(ExchangePyBase):
         if qty * px < CONSTANTS.MIN_ORDER_VALUE:
             raise ValueError(f"orders must be worth at least ${CONSTANTS.MIN_ORDER_VALUE} ({qty} x {px})")
         px_s, qty_s = format(px.normalize(), "f"), format(qty.normalize(), "f")
-        before = None
         if not self._stream_connected():
-            before = {str(o["id"]) for o in await self._open_orders(max_age=0)}
+            await self._open_orders(max_age=0)  # learn the newest order id before sending (see _find_new_order)
+        floor = self._max_order_id
+        after_height = self._stream_height if self._stream_connected() else 0
         msg = signer.place_order_msg(self.address, market, side, px_s, qty_s, immediate)
         res = await self._submit("place", msg, free=not immediate)
         oid = res.get("order_id")
         if oid is None:
-            oid = await self._find_new_order(market, side, px, signer.to_base_units(qty_s), before, res.get("hash"))
+            oid = await self._find_new_order(market, side, px, signer.to_base_units(qty_s), floor, after_height,
+                                             res.get("hash"))
+        oid = str(oid)
+        self._touched[oid] = time.time()
         if res.get("height"):
-            self._placed_height[str(oid)] = int(res["height"])
-        return str(oid), time.time()
+            self._placed_height[oid] = int(res["height"])
+        return oid, time.time()
 
-    async def _find_new_order(self, market, side, px, qty_base, before, tx_hash):
-        """The transaction went out but the bot API didn't see its block in time: find the order it made."""
-        known = set(self._order_tracker.all_fillable_orders_by_exchange_order_id.keys())
+    def _saw_order_id(self, oid):
+        try:
+            self._max_order_id = max(self._max_order_id, int(oid))
+        except (TypeError, ValueError):
+            pass
+
+    def _claim(self, oid: str) -> bool:
+        """Give an order id to one placement only. No await between the check and the claim, so two placements
+        looking at once can't both take it."""
+        if oid in self._claimed or oid in self._order_tracker.all_fillable_orders_by_exchange_order_id:
+            return False
+        self._claimed.add(oid)
+        self._touched[oid] = time.time()
+        self._saw_order_id(oid)
+        return True
+
+    async def _find_new_order(self, market: int, side: str, px: Decimal, qty_base: str, floor: int,
+                              after_height: int, tx_hash: Optional[str]) -> str:
+        """The transaction went out but the bot API didn't see its block in time: find the order it made.
+
+        The chain numbers orders in one sequence, so the new order's id is above every id seen before sending
+        (floor), and its block is after the last streamed one (after_height). It may have filled since, in part or
+        in full, so it is looked for on the book and in the fill history, by the amount it was placed with (from
+        /v1/order), not what is left. Each id goes to one placement only, so identical orders sent together each
+        get their own."""
         for _ in range(5):
             await self._sleep(CONSTANTS.BLOCK_SECONDS)
+            exact, maybe = [], set()
             for o in await self._open_orders(max_age=0):
                 oid = str(o["id"])
                 if (int(o["market"]) == market and o["side"] == side and Decimal(o["price"]) == px
-                        and o["quantity"] == qty_base and oid not in known and (before is None or oid not in before)):
+                        and int(oid) > floor):
+                    if o["quantity"] == qty_base:
+                        exact.append(oid)  # untouched: no fill yet
+                    else:
+                        maybe.add(oid)
+            for f in await self._fill_history(market=market):
+                if f.get("side") == side and int(f.get("height") or 0) > after_height and int(f["order"]) > floor:
+                    maybe.add(str(f["order"]))
+            for oid in sorted(exact, key=int):
+                if self._claim(oid):
+                    return oid
+            for oid in sorted(maybe - set(exact), key=int):
+                if oid in self._claimed:
+                    continue
+                if await self._placed_as(oid, market, side, px, qty_base, after_height) and self._claim(oid):
                     return oid
         raise IOError(f"order sent (tx {tx_hash}) but its id is not known yet")
+
+    async def _placed_as(self, oid: str, market: int, side: str, px: Decimal, qty_base: str,
+                         after_height: int) -> bool:
+        """Was order oid placed in this market and side, at this price and amount, after after_height?"""
+        rec = (await self._order_history(oid) or {}).get("order") or {}
+        try:
+            return (int(rec.get("market") or 0) == market and rec.get("side") == side
+                    and Decimal(str(rec.get("price"))) == px and str(rec.get("amount")) == qty_base
+                    and int(rec.get("placed_height") or after_height + 1) > after_height)
+        except Exception:
+            return False
+
+    async def _fill_history(self, **params) -> List[Dict[str, Any]]:
+        """This account's fills from the bot API's history (/v1/fills); [] if it can't be read."""
+        try:
+            res = await self._api_get(path_url=CONSTANTS.FILLS_PATH, params=dict(params, owner=self.address),
+                                      limit_id=CONSTANTS.FILLS_PATH)
+            return [f for f in res.get("fills") or [] if not f.get("owner") or f["owner"] == self.address]
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            self.logger().debug(f"Slipway fill history not available: {e}")
+            return []
+
+    async def _order_history(self, oid: str) -> Optional[Dict[str, Any]]:
+        """What the bot API knows of one order (/v1/order): its status (open, filled, canceled or expired) and the
+        amount it was placed with. None if it doesn't know the order."""
+        try:
+            return await self._api_get(path_url=CONSTANTS.ORDER_PATH, params={"id": oid},
+                                       limit_id=CONSTANTS.ORDER_PATH)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            self.logger().debug(f"Slipway order {oid} not in the order history: {e}")
+            return None
 
     async def _place_cancel(self, order_id: str, tracked_order: InFlightOrder):
         exchange_order_id = await tracked_order.get_exchange_order_id()
@@ -435,8 +549,8 @@ class SlipwayExchange(ExchangePyBase):
             self._missing_since.pop(oid, None)
             remaining = Decimal(o["quantity"]) / CONSTANTS.UNIT
             return update(OrderState.PARTIALLY_FILLED if remaining < tracked_order.amount else OrderState.OPEN)
-        filled = sum((Decimal(f["quantity"]) for f in self._fills.get(oid, [])), Decimal(0)) / CONSTANTS.UNIT
-        if filled >= tracked_order.amount:
+        if self._filled_amount(tracked_order) >= tracked_order.amount:
+            self._deliver_fills(tracked_order)  # fills reach the order tracker before the order completes
             return update(OrderState.FILLED)
         # Off the book but its fills don't add up yet. The stream publishes a block's fills a moment after the
         # chain state changes, so wait a little before deciding.
@@ -445,14 +559,29 @@ class SlipwayExchange(ExchangePyBase):
             self._stream_connected() and self._stream_height >= since[1] + 2)
         if not waited:
             return update(tracked_order.current_state)
+        # Fills the stream missed (it dropped, or the order filled before it was tracked) are in the bot API's
+        # history, with what became of the order.
+        for f in await self._fill_history(order=oid):
+            if str(f.get("order")) == oid:
+                self._add_fill(oid, f, height=int(f.get("height") or 0), ts=parse_time(f.get("time")))
+        status = ((await self._order_history(oid) or {}).get("order") or {}).get("status")
+        self._deliver_fills(tracked_order)
+        filled = self._filled_amount(tracked_order)
+        if filled >= tracked_order.amount:
+            return update(OrderState.FILLED)
+        if status in ("canceled", "expired"):
+            return update(OrderState.CANCELED)
+        if status == "open" and now - since[0] < self.MISSING_GIVE_UP_SECONDS:
+            return update(tracked_order.current_state)  # the history hasn't read the block it left the book in
         if tracked_order.order_type is OrderType.MARKET:
             return update(OrderState.CANCELED)  # immediate: the unfilled rest came back after its block
-        if self._stream_gaps.get(oid) or not self._stream_connected():
+        if status == "filled" or self._stream_gaps.get(oid) or not self._stream_connected():
             # A resting order leaves the book only by filling or by a cancel, and this connector didn't cancel it.
             rest = tracked_order.amount - filled
             self._add_fill(oid, {"order": oid, "market": 0, "side": tracked_order.trade_type.name.lower(),
                                  "quantity": str(int(rest * CONSTANTS.UNIT)), "price": str(tracked_order.price),
                                  "fee": None, "inferred": True}, height=0, ts=now)
+            self._deliver_fills(tracked_order)
             return update(OrderState.FILLED)
         return update(OrderState.CANCELED)  # left the book with no fill while the stream was up: canceled elsewhere
 
@@ -469,14 +598,48 @@ class SlipwayExchange(ExchangePyBase):
                 self._stream_gaps[o.exchange_order_id] = True
 
     def _add_fill(self, oid: str, f: Dict[str, Any], height: int, ts: float) -> Optional[Dict[str, Any]]:
-        n = sum(1 for x in self._fills.get(oid, []) if x["height"] == height)
-        key = f"{height}-{oid}-{n}" if f.get("inferred") else f"{height}-{oid}-{f['side']}-{f['quantity']}-{f['price']}"
-        if key in self._fill_keys:
+        if f.get("inferred"):
+            key = f"{height}-{oid}-rest-{f['quantity']}"
+        else:
+            key = f"{height}-{oid}-{f['side']}-{f['quantity']}-{f['price']}"
+        keys = self._fill_keys.setdefault(oid, set())
+        self._touched[oid] = time.time()
+        self._saw_order_id(oid)
+        if key in keys:
             return None
-        self._fill_keys.add(key)
+        keys.add(key)
         rec = dict(f, height=height, ts=ts, trade_id=key)
         self._fills.setdefault(oid, []).append(rec)
         return rec
+
+    def _filled_amount(self, order: InFlightOrder) -> Decimal:
+        """What has filled: the fills the order tracker already has (an order restored after a restart keeps its
+        earlier ones) plus fills seen here that it hasn't been given yet."""
+        pending = sum((Decimal(f["quantity"]) for f in self._fills.get(order.exchange_order_id or "", [])
+                       if f["trade_id"] not in order.order_fills), Decimal(0))
+        return order.executed_amount_base + pending / CONSTANTS.UNIT
+
+    def _deliver_fills(self, order: InFlightOrder):
+        """Give the order tracker the fills it doesn't have yet (it ignores a trade id it has)."""
+        for f in self._fills.get(order.exchange_order_id or "", []):
+            if f["trade_id"] not in order.order_fills:
+                self._order_tracker.process_trade_update(self._trade_update(order, f))
+
+    def _prune(self, now: Optional[float] = None):
+        """Forget orders that can't get updates any more: not tracked (the order tracker keeps finished orders a
+        short while) and not seen for FILL_KEEP_SECONDS. The wait keeps fills that arrive before _place_order
+        returns."""
+        now = now or time.time()
+        if now - self._last_prune < CONSTANTS.FILL_KEEP_SECONDS / 4:
+            return
+        self._last_prune = now
+        live = self._order_tracker.all_fillable_orders_by_exchange_order_id
+        for store in (self._fills, self._fill_keys, self._placed_height, self._missing_since, self._stream_gaps,
+                      self._touched):
+            for oid in list(store):
+                if oid not in live and now - self._touched.get(oid, 0) > CONSTANTS.FILL_KEEP_SECONDS:
+                    store.pop(oid, None)
+        self._claimed = {oid for oid in self._claimed if oid in live or oid in self._touched}
 
     def _trade_update(self, order: InFlightOrder, f: Dict[str, Any]) -> TradeUpdate:
         qty = Decimal(f["quantity"]) / CONSTANTS.UNIT
@@ -528,9 +691,9 @@ class SlipwayExchange(ExchangePyBase):
         if touched:
             self._open_cache = (0.0, [])
         for oid, order in touched.items():
-            filled = sum((Decimal(x["quantity"]) for x in self._fills[oid]), Decimal(0)) / CONSTANTS.UNIT
-            state = OrderState.FILLED if filled >= order.amount else OrderState.PARTIALLY_FILLED
+            state = OrderState.FILLED if self._filled_amount(order) >= order.amount else OrderState.PARTIALLY_FILLED
             self._order_tracker.process_order_update(OrderUpdate(
                 client_order_id=order.client_order_id, exchange_order_id=oid, trading_pair=order.trading_pair,
                 update_timestamp=ts, new_state=state))
         self._stream_height = max(self._stream_height, height)
+        self._prune()

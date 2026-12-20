@@ -18,8 +18,8 @@ from hummingbot.connector.exchange.slipway import (
 from hummingbot.connector.exchange.slipway.slipway_exchange import SlipwayExchange
 from hummingbot.connector.trading_rule import TradingRule
 from hummingbot.core.data_type.common import OrderType, TradeType
-from hummingbot.core.data_type.in_flight_order import InFlightOrder, OrderState
-from hummingbot.core.data_type.trade_fee import TradeFeeSchema
+from hummingbot.core.data_type.in_flight_order import InFlightOrder, OrderState, TradeUpdate
+from hummingbot.core.data_type.trade_fee import AddedToCostTradeFee, TradeFeeSchema
 
 API = "https://example.test/practice"
 KEY_HEX = "1f" * 32  # noqa: mock
@@ -338,8 +338,157 @@ class SlipwayExchangeTests(IsolatedAsyncioWrapperTestCase):
     async def test_order_id_not_found(self):
         self.exchange._sleep = AsyncMock()
         self.exchange._open_orders = AsyncMock(return_value=[])
+        self.exchange._fill_history = AsyncMock(return_value=[])
         with self.assertRaises(IOError):
-            await self.exchange._find_new_order(2, "buy", Decimal("1"), "1000000", set(), "F1")
+            await self.exchange._find_new_order(2, "buy", Decimal("1"), "1000000", 0, 0, "F1")
+
+    async def test_order_id_found_when_it_filled_before_the_search(self):
+        # The broadcast had no ids and the order traded right away: it is not on the book, only in the history.
+        self.exchange._sleep = AsyncMock()
+        self.exchange._open_orders = AsyncMock(return_value=[])
+        self.exchange._fill_history = AsyncMock(return_value=[
+            {"order": "3", "side": "buy", "quantity": "2000000", "price": "1.2", "height": 99},   # before sending
+            {"order": "7", "side": "buy", "quantity": "2000000", "price": "1.19", "height": 101},
+        ])
+        self.exchange._order_history = AsyncMock(return_value={"order": {
+            "id": 7, "market": 2, "side": "buy", "price": "1.200000000000000000", "amount": "2000000",
+            "status": "filled", "placed_height": 101}})
+        oid = await self.exchange._find_new_order(2, "buy", Decimal("1.2"), "2000000", 5, 100, "H1")
+        self.assertEqual("7", oid)
+        self.exchange._order_history.assert_awaited_once_with("7")
+        self.assertIn("7", self.exchange._claimed)
+
+    async def test_order_id_from_history_must_match_amount_placed(self):
+        self.exchange._sleep = AsyncMock()
+        self.exchange._open_orders = AsyncMock(return_value=[
+            {"id": "8", "market": 2, "side": "buy", "price": "1.2", "quantity": "500000"}])  # partly filled
+        self.exchange._fill_history = AsyncMock(return_value=[])
+        self.exchange._order_history = AsyncMock(return_value={"order": {
+            "id": 8, "market": 2, "side": "buy", "price": "1.2", "amount": "3000000", "status": "open"}})
+        with self.assertRaises(IOError):  # placed with 3, not 2: someone else's order
+            await self.exchange._find_new_order(2, "buy", Decimal("1.2"), "2000000", 5, 0, "H2")
+        self.exchange._order_history.return_value["order"]["amount"] = "2000000"
+        self.assertEqual("8", await self.exchange._find_new_order(2, "buy", Decimal("1.2"), "2000000", 5, 0, "H2"))
+
+    async def test_identical_orders_placed_together_get_one_id_each(self):
+        self.exchange._sleep = AsyncMock()
+        book = [{"id": i, "market": 2, "side": "buy", "price": "1.2", "quantity": "2000000"} for i in ("4", "11", "12")]
+        self.exchange._open_orders = AsyncMock(return_value=book)
+        self.exchange._fill_history = AsyncMock(return_value=[])
+        self.track(oid="SLIPHB40", exchange_oid="12")  # already tracked
+        ids = await asyncio.gather(*[self.exchange._find_new_order(2, "buy", Decimal("1.2"), "2000000", 10, 0, "H3")
+                                     for _ in range(2)], return_exceptions=True)
+        # 4 is older than the floor (it was there before sending), 12 is tracked: only 11 is new, and only once
+        self.assertEqual(["11"], [i for i in ids if isinstance(i, str)])
+        self.assertIsInstance([i for i in ids if not isinstance(i, str)][0], IOError)
+
+    @aioresponses()
+    async def test_ids_from_a_broadcast_are_claimed(self, mock_api):
+        self.stream_up()
+        self.mock_signing(mock_api)
+        mock_api.post(self.url(CONSTANTS.BROADCAST_PATH),
+                      payload={"ok": True, "hash": "AB", "height": 100, "order_ids": [91]})
+        oid, _ = await self.exchange._place_order("SLIPHB41", self.pair, Decimal("2"), TradeType.BUY, OrderType.LIMIT,
+                                                  Decimal("1.2"))
+        self.assertEqual("91", oid)
+        self.assertIn("91", self.exchange._claimed)
+        self.assertEqual(91, self.exchange._max_order_id)
+        self.assertFalse(self.exchange._claim("91"))  # a search running at the same time can't take it
+
+    # ---- network fee limit ----
+
+    @aioresponses()
+    async def test_fee_above_limit_is_not_signed(self, mock_api):
+        mock_api.get(self.url(CONSTANTS.INFO_PATH), payload=dict(INFO, gas=dict(INFO["gas"], price_uusdc="500")))
+        mock_api.get(self.url(CONSTANTS.ACCOUNT_PATH), payload={"account_number": "9", "sequence": "5"}, repeat=True)
+        with self.assertRaises(ValueError) as e:  # 175,000 gas x 500 uusdc = 87.5 USDC
+            await self.exchange._send_msgs([signer.cancel_order_msg(ADDRESS, 1)])
+        self.assertIn("slipway_max_network_fee", str(e.exception))
+        self.assertEqual([], self.broadcasts(mock_api))
+
+    @aioresponses()
+    async def test_fee_in_another_coin_is_not_signed(self, mock_api):
+        mock_api.get(self.url(CONSTANTS.INFO_PATH), payload=dict(INFO, fee=dict(INFO["fee"], denom="uatom")))
+        mock_api.get(self.url(CONSTANTS.ACCOUNT_PATH), payload={"account_number": "9", "sequence": "5"}, repeat=True)
+        with self.assertRaises(ValueError):
+            await self.exchange._send_msgs([signer.cancel_order_msg(ADDRESS, 1)])
+        self.assertEqual([], self.broadcasts(mock_api))
+
+    @aioresponses()
+    async def test_free_transaction_signs_no_fee_whatever_the_api_says(self, mock_api):
+        mock_api.get(self.url(CONSTANTS.INFO_PATH), payload=dict(INFO, gas=dict(INFO["gas"], price_uusdc="500")))
+        mock_api.get(self.url(CONSTANTS.ACCOUNT_PATH), payload={"account_number": "9", "sequence": "5"}, repeat=True)
+        mock_api.post(self.url(CONSTANTS.BROADCAST_PATH), payload={"ok": True, "hash": "F1"})
+        mock_api.post(self.url(CONSTANTS.BROADCAST_PATH), payload={"ok": False, "error": "fee too low: daily free"})
+        res = await self.exchange._send_msgs([signer.cancel_order_msg(ADDRESS, 1)], free=True)
+        self.assertEqual("F1", res["hash"])
+        with self.assertRaises(ValueError):  # the paid retry is held to the limit too
+            await self.exchange._send_msgs([signer.cancel_order_msg(ADDRESS, 1)], free=True)
+        self.assertEqual(2, len(self.broadcasts(mock_api)))
+
+    @aioresponses()
+    async def test_fee_limit_can_be_raised(self, mock_api):
+        ex = SlipwayExchange(slipway_private_key=KEY_HEX, slipway_access_code="code", slipway_api_url=API,
+                             slipway_max_network_fee=Decimal("100"), trading_pairs=[self.pair])
+        mock_api.get(self.url(CONSTANTS.INFO_PATH), payload=dict(INFO, gas=dict(INFO["gas"], price_uusdc="500")))
+        mock_api.get(self.url(CONSTANTS.ACCOUNT_PATH), payload={"account_number": "9", "sequence": "5"})
+        mock_api.post(self.url(CONSTANTS.BROADCAST_PATH), payload={"ok": True, "hash": "F2"})
+        self.assertEqual("F2", (await ex._send_msgs([signer.cancel_order_msg(ADDRESS, 1)]))["hash"])
+        self.assertIn(b"87500000", self.broadcasts(mock_api)[0])
+
+    # ---- callers that stop waiting ----
+
+    async def test_timed_out_caller_does_not_break_the_rest_of_its_batch(self):
+        sent = asyncio.Event()
+        release = asyncio.Event()
+
+        async def send(msgs, free=False):
+            sent.set()
+            await release.wait()
+            return {"ok": True, "hash": "T1", "height": 100, "order_ids": [61]}
+        self.exchange._send_msgs = send
+        cancel = asyncio.ensure_future(self.exchange._submit("cancel", b"c"))
+        place = asyncio.ensure_future(self.exchange._submit("place", b"p"))
+        await sent.wait()
+        cancel.cancel()  # cancel_all's timeout
+        await asyncio.sleep(0)
+        release.set()
+        self.assertEqual("61", (await place)["order_id"])
+        self.assertTrue(cancel.cancelled())
+
+    async def test_timed_out_caller_in_a_failed_batch(self):
+        release = asyncio.Event()
+        calls = []
+
+        async def send(msgs, free=False):
+            calls.append(msgs)
+            await release.wait()
+            return {"ok": False, "error": "insufficient funds"}
+        self.exchange._send_msgs = send
+        first = asyncio.ensure_future(self.exchange._submit("place", b"p1"))
+        second = asyncio.ensure_future(self.exchange._submit("place", b"p2"))
+        while not calls:
+            await asyncio.sleep(0.01)
+        first.cancel()
+        await asyncio.sleep(0)
+        release.set()
+        with self.assertRaises(IOError):
+            await second
+        self.assertEqual([[b"p1", b"p2"], [b"p2"]], calls)  # the one nobody waits for isn't resent
+
+    async def test_message_whose_caller_left_before_sending_is_dropped(self):
+        calls = []
+
+        async def send(msgs, free=False):
+            calls.append(msgs)
+            return {"ok": True, "hash": "T2", "order_ids": [62]}
+        self.exchange._send_msgs = send
+        gone = asyncio.ensure_future(self.exchange._submit("place", b"p1"))
+        await asyncio.sleep(0)
+        gone.cancel()
+        kept = await self.exchange._submit("place", b"p2")
+        self.assertEqual([[b"p2"]], calls)
+        self.assertEqual("62", kept["order_id"])
 
     # ---- canceling ----
 
@@ -364,8 +513,11 @@ class SlipwayExchangeTests(IsolatedAsyncioWrapperTestCase):
 
     # ---- order status ----
 
-    async def status(self, order, open_orders):
+    async def status(self, order, open_orders, history_fills=(), history_status=None):
         self.exchange._open_orders = AsyncMock(return_value=open_orders)
+        self.exchange._fill_history = AsyncMock(return_value=list(history_fills))
+        self.exchange._order_history = AsyncMock(
+            return_value={"order": {"status": history_status}} if history_status else None)
         return await self.exchange._request_order_status(order)
 
     async def test_status_open_and_partially_filled(self):
@@ -409,6 +561,124 @@ class SlipwayExchangeTests(IsolatedAsyncioWrapperTestCase):
         self.exchange._missing_since["55"] = (time.time() - 60, 0)
         upd = await self.status(order, [])
         self.assertEqual(OrderState.CANCELED, upd.new_state)
+
+    async def test_status_market_order_fill_recovered_from_history(self):
+        # The stream missed the block a market order traded in: the fill comes from /v1/fills, not CANCELED.
+        order = self.track(amount="2", order_type=OrderType.MARKET)
+        self.exchange._missing_since["55"] = (time.time() - 60, 0)
+        upd = await self.status(order, [], history_fills=[
+            {"order": "55", "owner": ADDRESS, "side": "buy", "quantity": "2000000", "price": "1.26", "fee": "1008",
+             "height": 120, "time": "2026-12-16T05:21:48Z"}], history_status="filled")
+        self.assertEqual(OrderState.FILLED, upd.new_state)
+        self.assertEqual(Decimal("2"), order.executed_amount_base)  # given to the order tracker already
+        self.assertEqual(Decimal("1.26"), list(order.order_fills.values())[0].fill_price)
+        self.exchange._fill_history.assert_awaited_once_with(order="55")
+
+    async def test_status_market_order_partly_filled_then_expired(self):
+        order = self.track(amount="2", order_type=OrderType.MARKET)
+        self.exchange._missing_since["55"] = (time.time() - 60, 0)
+        upd = await self.status(order, [], history_fills=[
+            {"order": "55", "side": "buy", "quantity": "500000", "price": "1.26", "fee": "252", "height": 120}],
+            history_status="expired")
+        self.assertEqual(OrderState.CANCELED, upd.new_state)
+        self.assertEqual(Decimal("0.5"), order.executed_amount_base)  # the fill is recorded before the cancel
+
+    async def test_status_waits_while_history_has_not_caught_up(self):
+        order = self.track(amount="2", order_type=OrderType.MARKET)
+        self.exchange._missing_since["55"] = (time.time() - 20, 0)
+        upd = await self.status(order, [], history_status="open")
+        self.assertEqual(order.current_state, upd.new_state)
+        self.exchange._missing_since["55"] = (time.time() - 120, 0)  # gave up waiting for it
+        upd = await self.status(order, [], history_status="open")
+        self.assertEqual(OrderState.CANCELED, upd.new_state)
+
+    async def test_status_canceled_in_history_is_not_inferred_filled(self):
+        order = self.track(amount="2", price="1.25")
+        self.stream_up(False)
+        self.exchange._missing_since["55"] = (time.time() - 60, 0)
+        upd = await self.status(order, [], history_status="canceled")
+        self.assertEqual(OrderState.CANCELED, upd.new_state)
+        self.assertEqual(Decimal("0"), order.executed_amount_base)
+
+    async def test_status_inferred_fill_reaches_tracker_before_completion(self):
+        order = self.track(amount="2", price="1.25")
+        self.stream_up(False)
+        self.exchange._missing_since["55"] = (time.time() - 60, 0)
+        upd = await self.status(order, [])
+        self.assertEqual(OrderState.FILLED, upd.new_state)
+        # no fill poll in between: the tracker already has the whole amount, so completion needn't wait for it
+        self.assertEqual(Decimal("2"), order.executed_amount_base)
+        self.assertTrue(order.is_filled)
+
+    async def test_status_filled_by_fills_seen_before_tracking_delivers_them(self):
+        self.exchange._add_fill("55", {"order": "55", "side": "buy", "quantity": "2000000", "price": "1.25",
+                                       "fee": "1000"}, 10, 1.0)
+        order = self.track(amount="2")
+        upd = await self.status(order, [])
+        self.assertEqual(OrderState.FILLED, upd.new_state)
+        self.assertEqual(Decimal("2"), order.executed_amount_base)
+
+    async def test_restored_partial_fill_is_not_counted_twice(self):
+        # Restored after a restart with 0.5 already filled; the new connector has no fills of its own for it.
+        order = self.track(amount="2", price="1.25")
+        self.exchange._order_tracker.process_trade_update(TradeUpdate(
+            trade_id="100-55-buy-500000-1.25", client_order_id=order.client_order_id, exchange_order_id="55",
+            trading_pair=self.pair, fill_timestamp=1.0, fill_price=Decimal("1.25"), fill_base_amount=Decimal("0.5"),
+            fill_quote_amount=Decimal("0.625"), fee=AddedToCostTradeFee(), is_taker=False))
+        self.stream_up(False)
+        self.exchange._missing_since["55"] = (time.time() - 60, 0)
+        upd = await self.status(order, [])
+        self.assertEqual(OrderState.FILLED, upd.new_state)
+        self.assertEqual(Decimal("2"), order.executed_amount_base)  # 0.5 restored + 1.5 inferred, not 2.5
+        inferred = [f for f in order.order_fills.values() if "rest" in f.trade_id]
+        self.assertEqual(Decimal("1.5"), inferred[0].fill_base_amount)
+
+    async def test_restored_partial_fill_counts_toward_stream_fills(self):
+        order = self.track(amount="2", price="1.25")
+        self.exchange._order_tracker.process_trade_update(TradeUpdate(
+            trade_id="old", client_order_id=order.client_order_id, exchange_order_id="55", trading_pair=self.pair,
+            fill_timestamp=1.0, fill_price=Decimal("1.25"), fill_base_amount=Decimal("0.5"),
+            fill_quote_amount=Decimal("0.625"), fee=AddedToCostTradeFee(), is_taker=False))
+        self.exchange._on_block({"height": 130, "fills": [
+            {"order": "55", "side": "buy", "quantity": "1500000", "price": "1.25", "fee": "281"}]})
+        await self.settle()
+        self.assertEqual(OrderState.FILLED, order.current_state)
+        self.assertEqual(Decimal("2"), order.executed_amount_base)
+
+    @aioresponses()
+    async def test_history_helpers_survive_errors(self, mock_api):
+        mock_api.get(self.url(CONSTANTS.FILLS_PATH), status=500, body="down")
+        mock_api.get(self.url(CONSTANTS.ORDER_PATH), status=404, body='{"error": "unknown order"}')
+        self.assertEqual([], await self.exchange._fill_history(order="55"))
+        self.assertIsNone(await self.exchange._order_history("55"))
+        mock_api.get(self.url(CONSTANTS.FILLS_PATH), payload={"fills": [
+            {"order": "55", "owner": ADDRESS, "side": "buy", "quantity": "1", "price": "1", "height": 1},
+            {"order": "56", "owner": "slip1someoneelse", "side": "buy", "quantity": "1", "price": "1", "height": 1}]})
+        self.assertEqual(["55"], [f["order"] for f in await self.exchange._fill_history(order="55")])
+
+    # ---- memory ----
+
+    def test_old_fills_of_finished_orders_are_dropped(self):
+        self.track(oid="SLIPHB50", exchange_oid="55")
+        now = time.time()
+        for oid in ("55", "66", "77"):
+            self.exchange._add_fill(oid, {"order": oid, "side": "buy", "quantity": "1", "price": "1"}, 10, now)
+        self.exchange._placed_height["66"] = 9
+        self.exchange._claimed.add("66")
+        self.exchange._touched["66"] = now - CONSTANTS.FILL_KEEP_SECONDS - 1  # finished long ago
+        self.exchange._touched["55"] = now - CONSTANTS.FILL_KEEP_SECONDS - 1  # old but still tracked
+        self.exchange._prune(now)                                             # 77: recent, maybe not placed yet
+        self.assertEqual({"55", "77"}, set(self.exchange._fills))
+        self.assertEqual({"55", "77"}, set(self.exchange._fill_keys))
+        self.assertNotIn("66", self.exchange._placed_height)
+        self.assertNotIn("66", self.exchange._claimed)
+        self.assertNotIn("66", self.exchange._touched)
+        self.exchange._touched["77"] = 0
+        self.exchange._prune(now + 1)  # not again so soon
+        self.assertIn("77", self.exchange._fills)
+        self.exchange._prune(now + CONSTANTS.FILL_KEEP_SECONDS)
+        self.assertNotIn("77", self.exchange._fills)
+        self.assertEqual(77, self.exchange._max_order_id)  # the newest id seen is kept
 
     @aioresponses()
     async def test_open_orders_cache(self, mock_api):
