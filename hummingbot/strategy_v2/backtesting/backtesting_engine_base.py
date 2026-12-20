@@ -5,7 +5,6 @@ from collections import deque
 from decimal import Decimal
 from typing import Deque, Dict, List, Optional, Type, Union
 
-import numpy as np
 import pandas as pd
 import yaml
 
@@ -648,34 +647,26 @@ class BacktestingEngineBase:
             total_loss = -loss_signals.loc[:, "net_pnl_quote"].sum() if len(loss_signals) > 0 else 0
             profit_factor = total_won / total_loss if total_loss > 0 else 1
 
-            # Use pnl_timeseries for drawdown/sharpe if available (includes position PnL)
+            # Prefer the marked PnL series when available (includes position PnL).
             if pnl_timeseries and len(pnl_timeseries) > 1:
-                pnl_series = pd.Series([p["total_pnl"] for p in pnl_timeseries])
-                peak = np.maximum.accumulate(pnl_series)
-                drawdown = pnl_series - peak
-                max_draw_down = float(drawdown.min())
-                max_drawdown_pct = max_draw_down / float(total_amount_quote)
-                returns = pnl_series / float(total_amount_quote)
+                cumulative_pnl = pd.Series([p["total_pnl"] for p in pnl_timeseries], dtype=float)
+                returns = cumulative_pnl / float(total_amount_quote)
                 sharpe_ratio = float(returns.mean() / returns.std()) if returns.std() > 0 else 0
             elif total_positions > 0:
-                # net_pnl_quote / filled_amount_quote come from ExecutorInfo as Decimal; cast once
-                # here so the whole branch stays in floats, like the pnl_timeseries branch above.
-                cumulative_returns = non_hold_with_position["net_pnl_quote"].astype(float).cumsum()
-                non_hold_with_position = non_hold_with_position.copy()
-                non_hold_with_position["cumulative_returns"] = cumulative_returns
-                non_hold_with_position["cumulative_volume"] = non_hold_with_position[
-                    "filled_amount_quote"].astype(float).cumsum()
-                non_hold_with_position["inventory"] = float(total_amount_quote) + cumulative_returns
-                peak = np.maximum.accumulate(cumulative_returns)
-                drawdown = cumulative_returns - peak
-                max_draw_down = float(np.min(drawdown))
-                max_drawdown_pct = max_draw_down / non_hold_with_position["inventory"].iloc[0]
-                returns = non_hold_with_position["cumulative_returns"] / non_hold_with_position["cumulative_volume"]
+                cumulative_pnl = non_hold_with_position["net_pnl_quote"].astype(float).cumsum()
+                cumulative_volume = non_hold_with_position["filled_amount_quote"].astype(float).cumsum()
+                returns = cumulative_pnl / cumulative_volume
                 sharpe_ratio = float(returns.mean() / returns.std()) if len(returns) > 1 else 0
             else:
-                max_draw_down = 0
-                max_drawdown_pct = 0
+                cumulative_pnl = pd.Series([0.0])
                 sharpe_ratio = 0
+
+            # Starting equity is the first peak, even if the first trade loses money.
+            peak_pnl = cumulative_pnl.cummax().clip(lower=0.0)
+            drawdown = cumulative_pnl - peak_pnl
+            # The largest quote and percentage declines can occur at different peaks.
+            max_draw_down = float(drawdown.min())
+            max_drawdown_pct = float((drawdown / (float(total_amount_quote) + peak_pnl)).min())
 
             net_pnl_pct = net_pnl_quote / float(total_amount_quote)
 

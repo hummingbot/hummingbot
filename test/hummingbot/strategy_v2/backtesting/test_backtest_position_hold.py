@@ -190,6 +190,50 @@ class TestSummarizeResultsWithPositionHolds(unittest.TestCase):
         self.assertGreater(results["position_realized_pnl_quote"], 0)
 
 
+class TestSummarizeResultsDrawdown(unittest.TestCase):
+
+    def test_first_executor_loses_money(self):
+        stop = _make_executor_info(close_type=CloseType.STOP_LOSS, net_pnl_quote=Decimal("-100"))
+        results = BacktestingEngineBase.summarize_results([stop], total_amount_quote=1000)
+
+        self.assertEqual(results["max_drawdown_usd"], -100)
+        self.assertAlmostEqual(results["max_drawdown_pct"], -0.10)
+
+    def test_recovery_after_initial_loss(self):
+        held = _make_executor_info(close_type=CloseType.POSITION_HOLD)
+        results = BacktestingEngineBase.summarize_results(
+            [held], total_amount_quote=1000, pnl_timeseries=[{"total_pnl": -100}, {"total_pnl": -40}],
+        )
+
+        self.assertEqual(results["max_drawdown_usd"], -100)
+        self.assertAlmostEqual(results["max_drawdown_pct"], -0.10)
+
+    def test_drawdown_from_new_equity_peak(self):
+        executors = [
+            _make_executor_info("win", close_type=CloseType.TAKE_PROFIT, net_pnl_quote=Decimal("200")),
+            _make_executor_info("loss", close_type=CloseType.STOP_LOSS, net_pnl_quote=Decimal("-120")),
+        ]
+        for series in (None, [{"total_pnl": 0}, {"total_pnl": 200}, {"total_pnl": 80}]):
+            with self.subTest(pnl_timeseries=series):
+                results = BacktestingEngineBase.summarize_results(
+                    executors, total_amount_quote=1000, pnl_timeseries=series,
+                )
+                self.assertEqual(results["net_pnl_quote"], 80)
+                self.assertEqual(results["max_drawdown_usd"], -120)
+                self.assertAlmostEqual(results["max_drawdown_pct"], -0.10)
+
+    def test_largest_percentage_and_quote_losses_can_differ(self):
+        # Equity falls from 1000 to 900 (10%), then from 2000 to 1850 (7.5%).
+        held = _make_executor_info(close_type=CloseType.POSITION_HOLD)
+        results = BacktestingEngineBase.summarize_results(
+            [held], total_amount_quote=1000,
+            pnl_timeseries=[{"total_pnl": pnl} for pnl in (0, -100, 1000, 850)],
+        )
+
+        self.assertEqual(results["max_drawdown_usd"], -150)
+        self.assertAlmostEqual(results["max_drawdown_pct"], -0.10)
+
+
 class TestNaturalTerminationPositionHold(unittest.TestCase):
     """An executor that auto-terminates as POSITION_HOLD (e.g. an OrderExecutor whose
     maker order filled) must be routed to the position-hold ledger by update_executors_info,
