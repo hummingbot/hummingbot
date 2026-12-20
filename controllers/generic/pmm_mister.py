@@ -376,6 +376,17 @@ class PMMister(ControllerBase):
             if not hasattr(connector, '_perpetual_trading'):
                 return Decimal("0"), None
             perp = connector._perpetual_trading
+            if perp.position_mode == PositionMode.HEDGE:
+                long_pos = perp.get_position(self.config.trading_pair, PositionSide.LONG)
+                short_pos = perp.get_position(self.config.trading_pair, PositionSide.SHORT)
+                long_amt = abs(long_pos.amount) if long_pos is not None else Decimal("0")
+                short_amt = abs(short_pos.amount) if short_pos is not None else Decimal("0")
+                net = long_amt - short_amt
+                if net > 0:
+                    return net, TradeType.BUY
+                elif net < 0:
+                    return abs(net), TradeType.SELL
+                return Decimal("0"), None
             pos = perp.get_position(self.config.trading_pair, PositionSide.BOTH)
             if pos is None or pos.amount == Decimal("0"):
                 return Decimal("0"), None
