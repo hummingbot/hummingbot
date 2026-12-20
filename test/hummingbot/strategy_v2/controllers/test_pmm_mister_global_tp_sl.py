@@ -281,7 +281,7 @@ class TestPMMisterExchangePosition(TestCase):
         self._attach_perp(controller, PositionMode.ONEWAY, [])
         self.assertEqual(controller._get_exchange_position(), (Decimal("0"), None))
 
-    def test_hedge_mode_single_and_net_positions(self):
+    def test_hedge_mode_single_and_equal_positions(self):
         from hummingbot.core.data_type.common import PositionMode, PositionSide
 
         controller = self._make_controller()
@@ -289,10 +289,12 @@ class TestPMMisterExchangePosition(TestCase):
         # LONG only
         self._attach_perp(controller, PositionMode.HEDGE, [(PositionSide.LONG, Decimal("2"))])
         self.assertEqual(controller._get_exchange_position(), (Decimal("2"), TradeType.BUY))
+        self.assertEqual(controller._get_hedge_exchange_positions(), [(Decimal("2"), TradeType.BUY)])
 
         # SHORT only (negative amount as stored by Binance/Bybit/OKX)
         self._attach_perp(controller, PositionMode.HEDGE, [(PositionSide.SHORT, Decimal("-2"))])
         self.assertEqual(controller._get_exchange_position(), (Decimal("2"), TradeType.SELL))
+        self.assertEqual(controller._get_hedge_exchange_positions(), [(Decimal("2"), TradeType.SELL)])
 
         # SHORT only (positive amount)
         self._attach_perp(controller, PositionMode.HEDGE, [(PositionSide.SHORT, Decimal("2"))])
@@ -301,35 +303,43 @@ class TestPMMisterExchangePosition(TestCase):
         # Empty
         self._attach_perp(controller, PositionMode.HEDGE, [])
         self.assertEqual(controller._get_exchange_position(), (Decimal("0"), None))
+        self.assertEqual(controller._get_hedge_exchange_positions(), [])
 
-        # Both open: net LONG, net SHORT, and flat
+        # Both LONG and SHORT open (including equal sizes): neither nets to zero
         self._attach_perp(
             controller,
             PositionMode.HEDGE,
             [(PositionSide.LONG, Decimal("5")), (PositionSide.SHORT, Decimal("-2"))],
         )
-        self.assertEqual(controller._get_exchange_position(), (Decimal("3"), TradeType.BUY))
-
-        self._attach_perp(
-            controller,
-            PositionMode.HEDGE,
-            [(PositionSide.LONG, Decimal("2")), (PositionSide.SHORT, Decimal("-5"))],
+        self.assertEqual(
+            controller._get_hedge_exchange_positions(),
+            [(Decimal("5"), TradeType.BUY), (Decimal("2"), TradeType.SELL)],
         )
-        self.assertEqual(controller._get_exchange_position(), (Decimal("3"), TradeType.SELL))
+        self.assertNotEqual(controller._get_exchange_position(), (Decimal("0"), None))
 
         self._attach_perp(
             controller,
             PositionMode.HEDGE,
             [(PositionSide.LONG, Decimal("2")), (PositionSide.SHORT, Decimal("-2"))],
         )
-        self.assertEqual(controller._get_exchange_position(), (Decimal("0"), None))
+        self.assertEqual(
+            controller._get_hedge_exchange_positions(),
+            [(Decimal("2"), TradeType.BUY), (Decimal("2"), TradeType.SELL)],
+        )
+        self.assertNotEqual(controller._get_exchange_position(), (Decimal("0"), None))
 
-    def test_hedge_mode_global_close_phase2_emits_close_action_and_clears_cooldown(self):
+    def test_hedge_mode_global_close_phase2_closes_both_legs_and_clears_cooldown(self):
+        from unittest.mock import patch
+
         from hummingbot.core.data_type.common import PositionAction, PositionMode, PositionSide
         from hummingbot.strategy_v2.models.executor_actions import CreateExecutorAction
 
         controller = self._make_controller()
-        self._attach_perp(controller, PositionMode.HEDGE, [(PositionSide.LONG, Decimal("2"))])
+        self._attach_perp(
+            controller,
+            PositionMode.HEDGE,
+            [(PositionSide.LONG, Decimal("5")), (PositionSide.SHORT, Decimal("-2"))],
+        )
         controller._global_close_phase = "closing"
         controller._global_close_side = TradeType.BUY
         controller._global_close_retries = 0
@@ -340,17 +350,33 @@ class TestPMMisterExchangePosition(TestCase):
 
         actions = controller._check_global_tp_sl()
 
-        self.assertEqual(len(actions), 1)
-        action = actions[0]
-        self.assertIsInstance(action, CreateExecutorAction)
-        self.assertEqual(action.executor_config.side, TradeType.SELL)
-        self.assertEqual(action.executor_config.amount, Decimal("2"))
-        self.assertEqual(action.executor_config.position_action, PositionAction.CLOSE)
-        self.assertEqual(action.executor_config.level_id, "global_close")
+        self.assertEqual(len(actions), 2)
+        for action in actions:
+            self.assertIsInstance(action, CreateExecutorAction)
+            self.assertEqual(action.executor_config.position_action, PositionAction.CLOSE)
+            self.assertEqual(action.executor_config.level_id, "global_close")
+        self.assertEqual(
+            [(a.executor_config.side, a.executor_config.amount) for a in actions],
+            [(TradeType.SELL, Decimal("5")), (TradeType.BUY, Decimal("2"))],
+        )
 
-        # Cooldown check clears once a new HEDGE position is present on exchange
-        controller._global_close_phase = None
-        controller._global_close_cooling_down = True
-        controller.processed_data = {"unrealized_pnl_pct": Decimal("0")}
-        controller._check_global_tp_sl()
+        # Phase 2 completes only once both legs are empty
+        self._attach_perp(controller, PositionMode.HEDGE, [])
+        done_actions = controller._check_global_tp_sl()
+        self.assertEqual(done_actions, [])
+        self.assertIsNone(controller._global_close_phase)
+        self.assertTrue(controller._global_close_cooling_down)
+
+        # Cooldown check with stale nonzero position_amount reaches _get_exchange_position()
+        # and clears once a new HEDGE position (even SHORT-only) is present on exchange
+        self._attach_perp(controller, PositionMode.HEDGE, [(PositionSide.SHORT, Decimal("-1"))])
+        controller.processed_data = {
+            "position_amount": Decimal("1"),
+            "unrealized_pnl_pct": Decimal("0"),
+        }
+        with patch.object(
+            controller, "_get_exchange_position", wraps=controller._get_exchange_position
+        ) as spy:
+            controller._check_global_tp_sl()
+            spy.assert_called_once()
         self.assertFalse(controller._global_close_cooling_down)
