@@ -849,7 +849,8 @@ class PMMister(ControllerBase):
         if position_held is not None:
             # Use abs(amount_quote) so current_base_pct is always positive for both long and short
             current_base_pct = abs(position_held.amount_quote) / self.config.total_amount_quote
-            deviation = (target_position - abs(position_held.amount_quote)) / target_position
+            deviation = ((target_position - abs(position_held.amount_quote)) / target_position
+                         if target_position != 0 else Decimal("0"))
             breakeven_price = position_held.breakeven_price
             position_amount = position_held.amount
             position_cum_fees = position_held.cum_fees_quote
