@@ -55,5 +55,8 @@ services:
      # Required, no default: this passphrase encrypts the wallet files
      # in gateway-files/conf. Set it in your shell or a .env file next
      # to this compose file before starting the gateway profile.
-     - GATEWAY_PASSPHRASE=${GATEWAY_PASSPHRASE:?Set GATEWAY_PASSPHRASE to a strong passphrase before starting Gateway}
+     # Empty default keeps `docker compose` working without Gateway
+      # (Compose expands variables before profile filtering); Gateway
+      # itself refuses to start with an empty passphrase.
+      - GATEWAY_PASSPHRASE=${GATEWAY_PASSPHRASE:-}
      - DEV=true
