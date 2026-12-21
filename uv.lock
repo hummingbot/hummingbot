@@ -1287,7 +1287,7 @@ requires-dist = [
     { name = "decibel-python-sdk", specifier = "==0.2.1" },
     { name = "eth-account", specifier = ">=0.13.0" },
     { name = "gql", extras = ["aiohttp"], specifier = ">=3.4.1" },
-    { name = "lighter-sdk", specifier = "==1.2.0" },
+    { name = "lighter-sdk", specifier = "==1.3.2" },
     { name = "msgpack", specifier = ">=1.0" },
     { name = "numba", specifier = ">=0.61.2" },
     { name = "numpy", specifier = ">=2.2.6" },
@@ -1410,7 +1410,7 @@ wheels = [
 
 [[package]]
 name = "lighter-sdk"
-version = "1.2.0"
+version = "1.3.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
@@ -1423,9 +1423,9 @@ dependencies = [
     { name = "urllib3", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
     { name = "websockets", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/77/f6/764517ac480b90ff9608720efad3f3bbcbe015e30a94a657a1c830129c4a/lighter_sdk-1.2.0.tar.gz", hash = "sha256:9e98d9c14f6fa02d91d653a5c8db494a48bab6c250677e2ed6c3c206406eb4f1", size = 29441657, upload-time = "2026-11-24T20:07:04.368Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c5/50/867dbd27f5e09bb00aca81107420f1dd1f6e0d20641c4296ab2640c773ee/lighter_sdk-1.3.2.tar.gz", hash = "sha256:a3bfe1435b4bd2f929f3f3e7551361bae8713b4ada03e64e8ee2ba6be6963b0a", size = 26974128, upload-time = "2026-12-08T20:51:36.361Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9f/5f/6c4c930fa10d2da33f37fad9b6616239cbcc1e857414ff949163c8a1ab25/lighter_sdk-1.2.0-py3-none-any.whl", hash = "sha256:9aa78e01550b7d7689e1cd67a8004fbd1b942391cf001f1d9dfd2beac38bd71b", size = 29903862, upload-time = "2026-11-24T20:07:00.862Z" },
+    { url = "https://files.pythonhosted.org/packages/c1/69/ee9b9a99a87d6d80310647e657cb2cee1f45d4e4b8b4b17714ef503db762/lighter_sdk-1.3.2-py3-none-any.whl", hash = "sha256:8898a49b4678f371409a198036cfb0aac732ea5b88da440173beb41f35978514", size = 27426821, upload-time = "2026-12-08T20:51:31.573Z" },
 ]
 
 [[package]]
