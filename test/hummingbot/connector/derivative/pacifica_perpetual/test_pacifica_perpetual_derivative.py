@@ -851,6 +851,68 @@ class PacificaPerpetualDerivativeUnitTest(IsolatedAsyncioWrapperTestCase):
         self.assertEqual("DOGE-USDC", mapping["DOGE"])
         self.assertNotIn("SOL-USDC", mapping)
 
+    # === Perpetuals listed by the venue since the last poll are tolerated ===
+
+    async def test_format_trading_rules_skips_symbols_missing_from_the_symbol_map(self):
+        exchange_info = {
+            "success": True,
+            "data": [
+                {
+                    "symbol": self.symbol,
+                    "tick_size": "0.1",
+                    "lot_size": "0.0001",
+                    "min_order_size": "10",
+                    "instrument_type": "perpetual",
+                },
+                {
+                    # listed by the venue after the symbol map was built, so not in it yet
+                    "symbol": "VVV",
+                    "tick_size": "0.001",
+                    "lot_size": "0.1",
+                    "min_order_size": "10",
+                    "instrument_type": "perpetual",
+                },
+            ],
+        }
+
+        rules = await self.exchange._format_trading_rules(exchange_info)
+
+        self.assertEqual(1, len(rules))
+        self.assertEqual(self.trading_pair, rules[0].trading_pair)
+
+    @aioresponses()
+    async def test_update_trading_rules_recovers_from_newly_listed_symbols(self, req_mock):
+        url = web_utils.public_rest_url(CONSTANTS.EXCHANGE_INFO_PATH_URL, domain=self.domain)
+        regex_url = re.compile(f"^{url}".replace(".", r"\.").replace("?", r"\?"))
+        exchange_info = {
+            "success": True,
+            "data": [
+                {
+                    "symbol": self.symbol,
+                    "tick_size": "0.1",
+                    "lot_size": "0.0001",
+                    "min_order_size": "10",
+                    "instrument_type": "perpetual",
+                },
+                {
+                    "symbol": "VVV",
+                    "tick_size": "0.001",
+                    "lot_size": "0.1",
+                    "min_order_size": "10",
+                    "instrument_type": "perpetual",
+                },
+            ],
+        }
+        req_mock.get(regex_url, payload=exchange_info)
+
+        await self.exchange._update_trading_rules()
+
+        # the known pair keeps its rules...
+        self.assertIn(self.trading_pair, self.exchange.trading_rules)
+        # ...and the symbol map refresh still runs, so the next poll can price the new listing
+        mapping = await self.exchange.trading_pair_symbol_map()
+        self.assertEqual("VVV-USDC", mapping["VVV"])
+
     @aioresponses()
     async def test_get_all_pairs_prices_skips_unmapped_symbols(self, req_mock):
         url = web_utils.public_rest_url(CONSTANTS.GET_PRICES_PATH_URL, domain=self.domain)

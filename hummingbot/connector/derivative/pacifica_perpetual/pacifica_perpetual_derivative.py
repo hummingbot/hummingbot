@@ -355,16 +355,23 @@ class PacificaPerpetualDerivative(PerpetualDerivativePyBase):
             # this connector only handles perpetuals.
             if pair_info.get("instrument_type", "perpetual") != "perpetual":
                 continue
-            rules.append(
-                TradingRule(
-                    trading_pair=await self.trading_pair_associated_to_exchange_symbol(symbol=pair_info["symbol"]),
-                    min_order_size=Decimal(pair_info["lot_size"]),
-                    min_price_increment=Decimal(pair_info["tick_size"]),
-                    min_base_amount_increment=Decimal(pair_info["lot_size"]),
-                    min_notional_size=Decimal(pair_info["min_order_size"]),
-                    min_order_value=Decimal(pair_info["min_order_size"]),
+            # A single malformed or not-yet-mapped entry must not discard the whole batch. The symbol
+            # map is only refreshed *after* this method returns (see `_update_trading_rules`), so a perp
+            # listed by the venue since the last poll is still unknown here; raising would also skip
+            # that refresh and leave the map permanently stale.
+            try:
+                rules.append(
+                    TradingRule(
+                        trading_pair=await self.trading_pair_associated_to_exchange_symbol(symbol=pair_info["symbol"]),
+                        min_order_size=Decimal(pair_info["lot_size"]),
+                        min_price_increment=Decimal(pair_info["tick_size"]),
+                        min_base_amount_increment=Decimal(pair_info["lot_size"]),
+                        min_notional_size=Decimal(pair_info["min_order_size"]),
+                        min_order_value=Decimal(pair_info["min_order_size"]),
+                    )
                 )
-            )
+            except Exception:
+                self.logger().exception(f"Error parsing the trading pair rule {pair_info}. Skipping.")
 
         return rules
 
