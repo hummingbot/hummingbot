@@ -455,17 +455,18 @@ class GateIoPerpetualDerivative(PerpetualDerivativePyBase):
     async def _request_order_status(self, tracked_order: InFlightOrder) -> OrderUpdate:
         try:
             exchange_order_id = await tracked_order.get_exchange_order_id()
-            updated_order_data = await self._api_get(
-                path_url=CONSTANTS.ORDER_STATUS_PATH_URL.format(id=exchange_order_id),
-                is_auth_required=True,
-                limit_id=CONSTANTS.ORDER_STATUS_LIMIT_ID)
-
-            order_update = self._create_order_update_with_order_status_data(
-                order_status=updated_order_data,
-                order=tracked_order)
         except asyncio.TimeoutError:
             raise IOError(f"Skipped order status update for {tracked_order.client_order_id}"
                           f" - waiting for exchange order id.")
+
+        updated_order_data = await self._api_get(
+            path_url=CONSTANTS.ORDER_STATUS_PATH_URL.format(id=exchange_order_id),
+            is_auth_required=True,
+            limit_id=CONSTANTS.ORDER_STATUS_LIMIT_ID)
+
+        order_update = self._create_order_update_with_order_status_data(
+            order_status=updated_order_data,
+            order=tracked_order)
 
         return order_update
 
@@ -727,36 +728,19 @@ class GateIoPerpetualDerivative(PerpetualDerivativePyBase):
             else:
                 self._perpetual_trading.remove_position(pos_key)
 
-    async def _get_position_mode(self) -> Optional[PositionMode]:
-        if self._position_mode is None:
-            response = await self._api_get(
-                path_url=CONSTANTS.POSITION_INFORMATION_URL,
-                is_auth_required=True,
-                limit_id=CONSTANTS.POSITION_INFORMATION_URL
-            )
-            self._position_mode = PositionMode.ONEWAY if response[0]["mode"] == 'single' else PositionMode.HEDGE
+    async def _fetch_account_position_mode(self) -> Optional[PositionMode]:
+        response = await self._api_get(
+            path_url=CONSTANTS.POSITION_INFORMATION_URL,
+            is_auth_required=True,
+            limit_id=CONSTANTS.POSITION_INFORMATION_URL
+        )
+        self._position_mode = PositionMode.ONEWAY if response[0]["mode"] == 'single' else PositionMode.HEDGE
         return self._position_mode
 
-    async def _execute_set_position_mode_for_pairs(
-            # To-do: ensure there's no active order or contract before changing position mode
-            self, mode: PositionMode, trading_pairs: List[str]
-    ) -> Tuple[bool, List[str], str]:
-        successful_pairs = []
-        success = True
-        msg = ""
-
-        for trading_pair in trading_pairs:
-            initial_mode = await self._get_position_mode()
-            if mode != initial_mode:
-                success, msg = await self._trading_pair_position_mode_set(mode, trading_pair)
-                self._position_mode = mode
-            if success:
-                successful_pairs.append(trading_pair)
-            else:
-                self.logger().network(f"Error switching {trading_pair} mode to {mode}: {msg}")
-                break
-
-        return success, successful_pairs, msg
+    async def _get_position_mode(self) -> Optional[PositionMode]:
+        if self._position_mode is None:
+            await self._fetch_account_position_mode()
+        return self._position_mode
 
     async def _trading_pair_position_mode_set(self, mode: PositionMode, trading_pair: str) -> Tuple[bool, str]:
         msg = ""

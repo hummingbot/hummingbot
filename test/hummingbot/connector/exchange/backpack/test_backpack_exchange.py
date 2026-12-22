@@ -700,6 +700,45 @@ class BackpackExchangeTests(AbstractExchangeConnectorTests.ExchangeConnectorTest
                             "Error: {'code':'INVALID_CLIENT_REQUEST','message':'Other error'}")
         self.assertFalse(self.exchange._is_request_exception_related_to_time_synchronizer(exception))
 
+    def test_is_post_only_rejection_error_recognizes_backpack_post_only_cross(self):
+        rejection = ValueError(
+            "LIMIT_MAKER order would immediately match and take liquidity. Price 10000 crosses the spread for "
+            "BUY order on COINALPHA-HBOT."
+        )
+        other = IOError("Error executing request POST https://api.backpack.exchange/api/v1/order. HTTP status is "
+                        "400. Error: {'code':'INVALID_CLIENT_REQUEST','message':'Other error'}")
+
+        self.assertTrue(self.exchange._is_post_only_rejection_error(OrderType.LIMIT_MAKER, rejection))
+        self.assertFalse(self.exchange._is_post_only_rejection_error(OrderType.LIMIT, rejection))
+        self.assertFalse(self.exchange._is_post_only_rejection_error(OrderType.LIMIT_MAKER, other))
+
+    @aioresponses()
+    def test_create_order_logs_limit_maker_rejection_once_as_warning_not_network(self, mock_api):
+        self._simulate_trading_rules_initialized()
+        self.exchange._set_current_timestamp(1640780000)
+        url = web_utils.private_rest_url(CONSTANTS.ORDER_PATH_URL)
+        regex_url = re.compile(f"^{url}".replace(".", r"\.").replace("?", r"\?"))
+        mock_response = {"code": "INVALID_ORDER", "message": "Order would immediately match and take liquidity"}
+        mock_api.post(regex_url, body=json.dumps(mock_response), status=400)
+
+        order_id = "1002"
+        self.async_run_with_timeout(
+            self.exchange._create_order(trade_type=TradeType.BUY,
+                                        order_id=order_id,
+                                        trading_pair=self.trading_pair,
+                                        amount=Decimal("1"),
+                                        order_type=OrderType.LIMIT_MAKER,
+                                        price=Decimal("10000")))
+
+        self.assertNotIn(order_id, self.exchange.in_flight_orders)
+        self.assertFalse(any(record.levelname == "NETWORK" for record in self.log_records))
+        warning_records = [
+            record for record in self.log_records
+            if record.levelname == "WARNING"
+            and "was rejected because it would not have rested as a maker order" in record.getMessage()
+        ]
+        self.assertEqual(1, len(warning_records))
+
     @aioresponses()
     def test_place_order_manage_server_overloaded_error_unkown_order(self, mock_api):
         self.exchange._set_current_timestamp(1640780000)
@@ -964,6 +1003,91 @@ class BackpackExchangeTests(AbstractExchangeConnectorTests.ExchangeConnectorTest
         # With empty response, balances should remain unchanged
         self.assertEqual(Decimal("90"), available_balances["SOL"])
         self.assertEqual(Decimal("100"), total_balances["SOL"])
+
+    @aioresponses()
+    def test_update_balances_includes_staked_in_total(self, mock_api):
+        """
+        Test that _update_balances counts the `staked` field (funds in staking/auto-lend)
+        towards the total balance. On Backpack, idle USDC is auto-lent and reported under
+        `staked`; ignoring it would under-report (or hide) the balance.
+        """
+        url = self.balance_url
+        response = {
+            "USDC": {
+                "available": "100.0",
+                "locked": "10.0",
+                "staked": "890.0"
+            }
+        }
+
+        mock_api.get(url, body=json.dumps(response))
+
+        self.async_run_with_timeout(self.exchange._update_balances())
+
+        available_balances = self.exchange.available_balances
+        total_balances = self.exchange.get_all_balances()
+
+        # available reflects only the operable funds
+        self.assertEqual(Decimal("100.0"), available_balances["USDC"])
+        # total includes available + locked + staked
+        self.assertEqual(Decimal("1000.0"), total_balances["USDC"])
+
+    @aioresponses()
+    def test_update_balances_folds_in_auto_lent_funds(self, mock_api):
+        """
+        Backpack auto-lends idle funds, which leave the `capital` balance and are reported only
+        under borrowLend positions. _update_balances must fold the net lent quantity back into the
+        balance so the funds remain visible/usable. Borrowed positions (negative netQuantity) are
+        ignored.
+        """
+        capital_url = self.balance_url
+        capital_response = {
+            "USDC": {
+                "available": "50.0",
+                "locked": "0.0",
+                "staked": "0.0"
+            }
+        }
+        mock_api.get(capital_url, body=json.dumps(capital_response))
+
+        lend_url = web_utils.private_rest_url(
+            CONSTANTS.BORROW_LEND_POSITIONS_PATH_URL, domain=self.exchange._domain)
+        lend_response = [
+            {"symbol": "USDC", "netQuantity": "950.0"},   # lent -> should be added
+            {"symbol": "SOL", "netQuantity": "-2.0"},     # borrowed -> should be ignored
+        ]
+        mock_api.get(lend_url, body=json.dumps(lend_response))
+
+        self.async_run_with_timeout(self.exchange._update_balances())
+
+        available_balances = self.exchange.available_balances
+        total_balances = self.exchange.get_all_balances()
+
+        # 50 spot available + 950 lent = 1000, both in available and total
+        self.assertEqual(Decimal("1000.0"), available_balances["USDC"])
+        self.assertEqual(Decimal("1000.0"), total_balances["USDC"])
+        # borrowed position must not create a phantom balance
+        self.assertNotIn("SOL", total_balances)
+
+    @aioresponses()
+    def test_update_balances_survives_borrow_lend_failure(self, mock_api):
+        """
+        A failure fetching borrowLend positions must not break the primary balance update;
+        the capital balances should still be applied.
+        """
+        capital_url = self.balance_url
+        capital_response = {
+            "USDC": {"available": "123.0", "locked": "0.0", "staked": "0.0"}
+        }
+        mock_api.get(capital_url, body=json.dumps(capital_response))
+
+        lend_url = web_utils.private_rest_url(
+            CONSTANTS.BORROW_LEND_POSITIONS_PATH_URL, domain=self.exchange._domain)
+        mock_api.get(lend_url, status=500, body=json.dumps({"message": "boom"}))
+
+        self.async_run_with_timeout(self.exchange._update_balances())
+
+        self.assertEqual(Decimal("123.0"), self.exchange.get_all_balances()["USDC"])
 
     def test_user_stream_update_with_missing_client_order_id(self):
         """
