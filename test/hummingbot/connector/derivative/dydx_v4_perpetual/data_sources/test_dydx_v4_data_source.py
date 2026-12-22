@@ -186,6 +186,37 @@ class DydxPerpetualV4ClientTests(IsolatedAsyncioWrapperTestCase):
         self.assertEqual(2, query_account_mock.await_count)
         self.assertEqual(102, self.v4_client.sequence)
 
+    @patch(
+        "hummingbot.connector.derivative.dydx_v4_perpetual.data_sources.dydx_v4_data_source.DydxPerpetualV4Client.send_tx_sync_mode")
+    async def test_sequence_requeried_after_broadcast_cancelled(self, send_tx_sync_mode_mock):
+        chain = {"sequence": 100}
+        query_account_mock = self._mock_chain_account(chain)
+        tx_landed = asyncio.Event()
+
+        async def hang_after_tx_landed(_):
+            # the node accepts the transaction, the caller is cancelled before the response arrives
+            chain["sequence"] += 1
+            tx_landed.set()
+            await asyncio.Event().wait()
+
+        send_tx_sync_mode_mock.side_effect = hang_after_tx_landed
+
+        task = asyncio.create_task(self._cancel_order())
+        await tx_landed.wait()
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+
+        self.assertEqual(1, query_account_mock.await_count)
+
+        send_tx_sync_mode_mock.side_effect = None
+        send_tx_sync_mode_mock.return_value = self._order_cancelation_request_successful_mock_response
+        await self._cancel_order()
+
+        # the next call re-queries the account instead of signing with the consumed sequence
+        self.assertEqual(2, query_account_mock.await_count)
+        self.assertEqual(102, self.v4_client.sequence)
+
     def test__init__without_secret(self):
         with self.assertRaises(ValueError) as e:
             self.v4_client = DydxPerpetualV4Client(

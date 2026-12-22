@@ -1,4 +1,4 @@
-from asyncio import Lock
+from asyncio import CancelledError, Lock
 from datetime import datetime, timedelta
 from typing import Optional, Tuple
 
@@ -279,6 +279,12 @@ class DydxPerpetualV4Client:
             )
             try:
                 result = await self.send_tx_sync_mode(broadcast_req)
+            except CancelledError:
+                # Cancelled while waiting for the broadcast response (e.g. a caller's timeout).
+                # The node may already have accepted the transaction, so the local sequence
+                # can no longer be trusted: re-fetch it before the next transaction.
+                self._is_trading_account_initialized = False
+                raise
             except Exception:
                 # The broadcast call itself failed (network/gRPC error, timeout, etc.),
                 # not just an on-chain rejection. `sequence` was never advanced for this
