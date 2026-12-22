@@ -56,6 +56,8 @@ class TradeVolumeMetricCollector(MetricsCollector):
     _logger = None
 
     METRIC_NAME = "filled_usdt_volume"
+    # How long stop() lets reports that are queued or being sent finish before the dispatcher is stopped
+    STOP_PENDING_REPORTS_TIMEOUT = 10.0
 
     def __init__(self,
                  connector: 'ConnectorBase',
@@ -95,7 +97,22 @@ class TradeVolumeMetricCollector(MetricsCollector):
         self.trigger_metrics_collection_process()
         for event_pair in self._event_pairs:
             self._connector.remove_listener(event_pair[0], event_pair[1])
-        self._dispatcher.stop()
+        safe_ensure_future(self._stop_dispatcher_after_pending_reports(self._last_executed_collection_process))
+
+    async def _stop_dispatcher_after_pending_reports(self, last_collection_process: asyncio.Future):
+        # Stopping the dispatcher cancels the request it is sending, so the last collection and every report
+        # already queued or in flight are given a bounded time to finish first.
+        try:
+            await asyncio.wait_for(self._wait_for_pending_reports(last_collection_process),
+                                   timeout=self.STOP_PENDING_REPORTS_TIMEOUT)
+        except asyncio.TimeoutError:
+            self.logger().debug("Timed out waiting for the pending metrics reports to be sent.")
+        finally:
+            self._dispatcher.stop()
+
+    async def _wait_for_pending_reports(self, last_collection_process: asyncio.Future):
+        await last_collection_process
+        await self._dispatcher.queue.join()
 
     def register_listener(self):
         for event_pair in self._event_pairs:
