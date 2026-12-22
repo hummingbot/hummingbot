@@ -1,7 +1,7 @@
 import logging
 from decimal import Decimal
 from functools import lru_cache
-from typing import Dict, List, Optional
+from typing import Dict, Iterable, List, Optional
 
 from hummingbot.client.config.client_config_map import ClientConfigMap
 from hummingbot.client.config.config_helpers import get_connector_class
@@ -9,10 +9,18 @@ from hummingbot.client.config.security import Security
 from hummingbot.client.settings import AllConnectorSettings, gateway_connector_trading_pairs
 from hummingbot.core.utils.async_utils import safe_gather
 from hummingbot.core.utils.market_price import get_last_price
+from hummingbot.logger import HummingbotLogger
 
 
 class UserBalances:
     __instance = None
+    _logger: Optional[HummingbotLogger] = None
+
+    @classmethod
+    def logger(cls) -> HummingbotLogger:
+        if cls._logger is None:
+            cls._logger = logging.getLogger(__name__)
+        return cls._logger
 
     @staticmethod
     def connect_market(exchange, client_config_map: ClientConfigMap, **api_details):
@@ -41,7 +49,7 @@ class UserBalances:
         try:
             await market._update_balances()
         except Exception as e:
-            logging.getLogger().debug(f"Failed to update balances for {market}", exc_info=True)
+            UserBalances.logger().debug(f"Failed to update balances for {market}", exc_info=True)
             return str(e)
         return None
 
@@ -71,13 +79,65 @@ class UserBalances:
         self._markets.pop(exchange, None)
         is_gateway_market = self.is_gateway_market(exchange)
         if not is_gateway_market:
-            market = UserBalances.connect_market(exchange, client_config_map, **api_details)
+            try:
+                market = UserBalances.connect_market(exchange, client_config_map, **api_details)
+            except Exception as e:
+                # Connector construction can fail credential validation (e.g. Hyperliquid rejects a
+                # private key that does not derive to the supplied wallet address). Surface it as a
+                # normal connection error message instead of an unhandled exception that leaves the
+                # client prompt unusable.
+                self.logger().debug(f"Failed to create connector for {exchange}", exc_info=True)
+                return str(e)
             if not market:
                 return "API keys have not been added."
             err_msg = await UserBalances._update_balances(market)
             if err_msg is None:
                 self._markets[exchange] = market
             return err_msg
+
+    def account_group_id(self, exchange: str) -> Optional[str]:
+        """
+        Returns the shared-account id of a connector, or None if its balance stands on its own.
+
+        :param exchange: the connector name
+        :return: the account group id, or None
+        """
+        market = self._markets.get(exchange)
+        if market is None:
+            return None
+        try:
+            return getattr(market, "account_group_id", None)
+        except Exception:
+            # One connector failing to name its account must not break the balance report for
+            # every connector; its balance is then counted on its own.
+            self.logger().warning(f"Could not read the account group of {exchange}.", exc_info=True)
+            return None
+
+    def duplicate_account_sources(self, exchanges: Iterable[str]) -> Dict[str, str]:
+        """
+        Finds connectors that read an account another connector has already reported.
+
+        A unified-account venue exposes one wallet through several connectors, each of which
+        reports it in full, so summing across them counts the same funds repeatedly. This maps
+        every such connector to the first one holding the same account; connectors absent from
+        the result own their balance and should be counted.
+
+        :param exchanges: connector names, in the order they will be displayed
+        :return: {duplicate connector name: name of the connector it duplicates}
+        """
+        primary_by_group: Dict[str, str] = {}
+        duplicates: Dict[str, str] = {}
+
+        for exchange in exchanges:
+            group_id = self.account_group_id(exchange)
+            if group_id is None:
+                continue
+            if group_id in primary_by_group:
+                duplicates[exchange] = primary_by_group[group_id]
+            else:
+                primary_by_group[group_id] = exchange
+
+        return duplicates
 
     def all_balances(self, exchange) -> Dict[str, Decimal]:
         if exchange not in self._markets:
