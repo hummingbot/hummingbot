@@ -401,13 +401,18 @@ class GlobalTokenConfigMap(BaseClientModel):
             if isinstance(usd_equivalent_tokens, str):
                 usd_equivalent_tokens = usd_equivalent_tokens.split(",")
             if "equivalent_tokens" not in data:
+                usd_tokens = {token.strip().upper() for token in usd_equivalent_tokens} - {"", "USDT"}
+                # Start from the map of a new install. USD was the only token in the old
+                # default list, so a list without it means the user had removed it.
                 equivalent_tokens = {token: asset
                                      for token, asset in rate_oracle_utils.DEFAULT_EQUIVALENT_TOKENS.items()
-                                     if asset != "USDT"}
-                for token in usd_equivalent_tokens:
-                    token = token.strip().upper()
-                    if token and token != "USDT":
-                        equivalent_tokens[token] = "USDT"
+                                     if token != "USD" or token in usd_tokens}
+                equivalent_tokens.update({token: "USDT" for token in sorted(usd_tokens)})
+                # Every listed token stands for USDT, and so does a token that stands for
+                # a listed one: with USDC listed, USDC.E: USDC becomes USDC.E: USDT. Left
+                # as it was, that entry would be chained and the file would not load.
+                equivalent_tokens = {token: "USDT" if asset in usd_tokens else asset
+                                     for token, asset in equivalent_tokens.items()}
                 data["equivalent_tokens"] = equivalent_tokens
         return data
 

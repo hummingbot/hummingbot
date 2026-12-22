@@ -1,8 +1,13 @@
 from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
+import yaml
+
 import hummingbot.core.rate_oracle.utils as rate_oracle_utils
+from hummingbot.client.config import config_helpers
 from hummingbot.client.config.client_config_map import GlobalTokenConfigMap
 from hummingbot.core.data_type.trade_fee import AddedToCostTradeFee, TokenAmount
 from hummingbot.core.rate_oracle.utils import (
@@ -192,11 +197,78 @@ class GlobalTokenConfigEquivalentTokensTest(TestCase):
             # A user who had removed USD from the list keeps it removed.
             config = GlobalTokenConfigMap(usd_equivalent_tokens=[])
             self.assertNotIn("USD", config.equivalent_tokens)
-            self.assertNotIn("USDT0", config.equivalent_tokens)
+            self.assertEqual("USDT", config.equivalent_tokens["USDT0"])
             self.assertEqual("ETH", config.equivalent_tokens["WETH"])
 
             config = GlobalTokenConfigMap(usd_equivalent_tokens="USD, DAI")
             self.assertEqual("USDT", config.equivalent_tokens["DAI"])
+        finally:
+            rate_oracle_utils.EQUIVALENT_TOKENS = original
+
+    def test_old_default_list_gives_the_map_of_a_new_install(self):
+        original = rate_oracle_utils.EQUIVALENT_TOKENS
+        try:
+            config = GlobalTokenConfigMap(usd_equivalent_tokens=["USD"])
+            self.assertEqual(DEFAULT_EQUIVALENT_TOKENS, config.equivalent_tokens)
+        finally:
+            rate_oracle_utils.EQUIVALENT_TOKENS = original
+
+    def test_any_old_usd_equivalent_tokens_list_loads_from_the_config_file(self):
+        old_lists = [
+            ["USD"],
+            ["USD", "USDC"],
+            ["USDC"],
+            ["USD", "USDT", "USDC", "DAI"],
+            ["usd", " usdc.e ", "ETH"],
+            [],
+            "USD, USDC",
+        ]
+        original = rate_oracle_utils.EQUIVALENT_TOKENS
+        try:
+            for old_list in old_lists:
+                with self.subTest(usd_equivalent_tokens=old_list), TemporaryDirectory() as temp_dir:
+                    config_path = Path(temp_dir) / "conf_client.yml"
+                    config_path.write_text(yaml.safe_dump({"global_token": {
+                        "global_token_name": "USDT", "usd_equivalent_tokens": old_list}}))
+                    with patch.object(config_helpers, "CLIENT_CONFIG_PATH", config_path):
+                        config = config_helpers.load_client_config_map_from_file()
+                        equivalent_tokens = config.global_token.equivalent_tokens
+
+                        listed = old_list.split(",") if isinstance(old_list, str) else old_list
+                        listed = {token.strip().upper() for token in listed}
+                        for token in listed:
+                            self.assertEqual("USDT", normalize_token_symbol(token))
+                        self.assertEqual("USD" in listed, "USD" in equivalent_tokens)
+                        # Every other default entry is kept. One whose asset is listed
+                        # follows that asset to USDT.
+                        for token, asset in DEFAULT_EQUIVALENT_TOKENS.items():
+                            if token not in listed and token != "USD":
+                                expected = "USDT" if asset in listed else asset
+                                self.assertEqual(expected, equivalent_tokens[token])
+
+                        # The file was saved with the new field, and loads again unchanged.
+                        saved = yaml.safe_load(config_path.read_text())["global_token"]
+                        self.assertNotIn("usd_equivalent_tokens", saved)
+                        self.assertEqual(equivalent_tokens, saved["equivalent_tokens"])
+                        reloaded = config_helpers.load_client_config_map_from_file()
+                        self.assertEqual(equivalent_tokens, reloaded.global_token.equivalent_tokens)
+        finally:
+            rate_oracle_utils.EQUIVALENT_TOKENS = original
+
+    def test_token_symbols_are_upper_cased_and_the_connector_name_is_not(self):
+        original = rate_oracle_utils.EQUIVALENT_TOKENS
+        try:
+            config = GlobalTokenConfigMap(equivalent_tokens={"usd": "usdt", "hyperliquid:uwld": "wld"})
+            self.assertEqual({"USD": "USDT", "hyperliquid:UWLD": "WLD"}, config.equivalent_tokens)
+            self.assertEqual("USDT", normalize_token_symbol("USD"))
+            self.assertEqual("WLD", normalize_token_symbol("UWLD", "hyperliquid"))
+
+            with self.assertRaises(ValueError) as context:
+                GlobalTokenConfigMap(equivalent_tokens={"HYPERLIQUID:UWLD": "WLD"})
+            self.assertIn("names an unknown connector: HYPERLIQUID", str(context.exception))
+            with self.assertRaises(ValueError) as context:
+                GlobalTokenConfigMap(equivalent_tokens={"usd": "USDT", "USD": "USDC"})
+            self.assertIn("in a different case", str(context.exception))
         finally:
             rate_oracle_utils.EQUIVALENT_TOKENS = original
 

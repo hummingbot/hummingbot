@@ -52,14 +52,16 @@ EQUIVALENT_TOKENS: Dict[str, str] = dict(DEFAULT_EQUIVALENT_TOKENS)
 
 def validate_equivalent_tokens(equivalent_tokens: Dict[str, str]) -> Dict[str, str]:
     """
-    Checks a map of equivalent tokens and returns it with surrounding whitespace removed.
-    Raises ``ValueError`` naming the entry that is wrong.
+    Checks a map of equivalent tokens and returns it with surrounding whitespace removed
+    and the token symbols upper-cased, which is how connectors report them. The connector
+    name of a scoped key keeps its case. Raises ``ValueError`` naming the entry that is wrong.
     """
     validated: Dict[str, str] = {}
     for raw_key, raw_value in equivalent_tokens.items():
-        key = str(raw_key).strip()
-        value = str(raw_value).strip() if raw_value is not None else ""
-        scope, delimiter, token = key.rpartition(EQUIVALENT_TOKEN_SCOPE_DELIMITER)
+        value = str(raw_value).strip().upper() if raw_value is not None else ""
+        scope, delimiter, token = str(raw_key).strip().rpartition(EQUIVALENT_TOKEN_SCOPE_DELIMITER)
+        token = token.upper()
+        key = f"{scope}{delimiter}{token}"
         if not token or (delimiter and not scope):
             raise ValueError(f"equivalent_tokens entry '{raw_key}: {raw_value}' has an invalid key: expected a token "
                              f"symbol, or <connector>{EQUIVALENT_TOKEN_SCOPE_DELIMITER}<token symbol>")
@@ -68,6 +70,9 @@ def validate_equivalent_tokens(equivalent_tokens: Dict[str, str]) -> Dict[str, s
                              f"symbol of the asset that {token} stands for")
         if token == value:
             raise ValueError(f"equivalent_tokens entry '{raw_key}: {raw_value}' maps {token} to itself")
+        if key in validated:
+            raise ValueError(f"equivalent_tokens entry '{raw_key}: {raw_value}' repeats the entry "
+                             f"'{key}: {validated[key]}' in a different case")
         validated[key] = value
     scopes = {key.rpartition(EQUIVALENT_TOKEN_SCOPE_DELIMITER)[0] for key in validated} - {""}
     for key, value in validated.items():
