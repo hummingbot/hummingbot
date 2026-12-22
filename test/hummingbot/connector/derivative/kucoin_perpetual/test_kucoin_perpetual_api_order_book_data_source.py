@@ -700,6 +700,35 @@ class KucoinPerpetualAPIOrderBookDataSourceTests(IsolatedAsyncioWrapperTestCase)
         self.assertEqual(Decimal(str(future_info_response["data"]["markPrice"])), funding_info.mark_price)
         self.assertEqual(8, funding_info.funding_interval_hours)
 
+    @aioresponses()
+    async def test_get_funding_info_reads_the_funding_interval_of_the_contract(self, mock_api):
+        # fundingRateGranularity is the interval in milliseconds; live contracts settle every 1h, 4h and 8h
+        future_info_url = web_utils.get_rest_url_for_endpoint(
+            endpoint=CONSTANTS.GET_CONTRACT_INFO_PATH_URL.format(symbol=self.ex_trading_pair)
+        )
+        future_info_regex_url = re.compile(f"^{future_info_url}".replace(".", r"\.").replace("?", r"\?"))
+
+        for granularity, expected_hours in ((3600000, 1), (14400000, 4), (28800000, 8), (None, None)):
+            with self.subTest(granularity=granularity):
+                future_info_response = {
+                    "code": "200000",
+                    "data": {
+                        "symbol": self.ex_trading_pair,
+                        "fundingFeeRate": 0.0001,
+                        "predictedFundingFeeRate": None,
+                        "fundingRateGranularity": granularity,
+                        "markPrice": 101.6,
+                        "indexPrice": 101.59,
+                        "nextFundingRateTime": 22646889,
+                        "nextFundingRateDateTime": 1797984000000,
+                    }
+                }
+                mock_api.get(future_info_regex_url, body=json.dumps(future_info_response))
+
+                funding_info: FundingInfo = await self.data_source.get_funding_info(self.trading_pair)
+
+                self.assertEqual(expected_hours, funding_info.funding_interval_hours)
+
     def _simulate_trading_rules_initialized(self):
         self.connector._trading_rules = {
             self.trading_pair: TradingRule(

@@ -22,6 +22,7 @@ from hummingbot.connector.utils import combine_to_hb_trading_pair
 from hummingbot.core.api_throttler.data_types import RateLimit
 from hummingbot.core.clock import Clock
 from hummingbot.core.data_type.common import OrderType, PositionAction, PositionMode, PositionSide, TradeType
+from hummingbot.core.data_type.funding_info import FundingInfoUpdate
 from hummingbot.core.data_type.in_flight_order import InFlightOrder, OrderState, OrderUpdate, TradeUpdate
 from hummingbot.core.data_type.order_book_tracker_data_source import OrderBookTrackerDataSource
 from hummingbot.core.data_type.trade_fee import AddedToCostTradeFee, TokenAmount, TradeFeeBase
@@ -795,9 +796,23 @@ class KucoinPerpetualDerivative(PerpetualDerivativePyBase):
                         buy_order_collateral_token=collateral_token,
                         sell_order_collateral_token=collateral_token,
                     )
+                    self._refresh_funding_interval(trading_pair=trading_pair, instrument=instrument)
             except Exception:
                 self.logger().exception(f"Error parsing the trading pair rule: {instrument}. Skipping...")
         return list(trading_rules.values())
+
+    def _refresh_funding_interval(self, trading_pair: str, instrument: Dict[str, Any]):
+        # The funding interval of a contract can change while the connector runs, and the instrument stream
+        # does not carry it. The contracts list does ("fundingRateGranularity", in milliseconds) and is polled
+        # with the trading rules, so the funding info is kept current from it.
+        funding_interval_ms = instrument.get("fundingRateGranularity")
+        if funding_interval_ms and trading_pair in (self._trading_pairs or []):
+            self._perpetual_trading.funding_info_stream.put_nowait(
+                FundingInfoUpdate(
+                    trading_pair=trading_pair,
+                    funding_interval_hours=int(Decimal(str(funding_interval_ms)) / Decimal(60 * 60 * 1000)),
+                )
+            )
 
     async def _market_data_for_all_product_types(self) -> List[Dict[str, Any]]:
         all_exchange_info = []

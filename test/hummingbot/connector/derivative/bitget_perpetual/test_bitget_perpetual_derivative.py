@@ -2391,6 +2391,82 @@ class BitgetPerpetualDerivativeTests(AbstractPerpetualDerivativeTests.PerpetualD
         self.assertEqual(self.quote_asset, rule.buy_order_collateral_token)
         self.assertEqual(self.quote_asset, rule.sell_order_collateral_token)
 
+    def _v3_instrument(self, **overrides):
+        instrument = {
+            "symbol": self.exchange_trading_pair,
+            "category": CONSTANTS.USDT_PRODUCT_TYPE,
+            "baseCoin": self.base_asset,
+            "quoteCoin": self.quote_asset,
+            "minOrderQty": "0.0001",
+            "maxOrderQty": "1200",
+            "pricePrecision": "1",
+            "quantityPrecision": "4",
+            "quotePrecision": "",
+            "minOrderAmount": "5",
+            "status": "online",
+            "deliveryPeriod": "",
+            "type": "perpetual",
+            "fundInterval": "8",
+        }
+        instrument.update(overrides)
+        return instrument
+
+    def _initialize_funding_info(self, trading_pair: str, funding_interval_hours: int) -> FundingInfo:
+        funding_info = FundingInfo(
+            trading_pair=trading_pair,
+            index_price=Decimal("35000"),
+            mark_price=Decimal("35000"),
+            next_funding_utc_timestamp=1627311600,
+            rate=Decimal("0.0002"),
+            funding_interval_hours=funding_interval_hours,
+        )
+        self.exchange._perpetual_trading.initialize_funding_info(funding_info)
+        return funding_info
+
+    def test_trading_rules_update_refreshes_a_changed_funding_interval(self):
+        """
+        The interval is read once when the funding info is initialised and the ticker stream does not carry
+        it, so a contract the exchange moves from 8h to 1h must be picked up from the periodic instruments poll.
+        """
+        self.exchange._set_trading_pair_symbol_map(
+            bidict({self.exchange_trading_pair: self.trading_pair})
+        )
+        funding_info = self._initialize_funding_info(self.trading_pair, funding_interval_hours=8)
+        funding_info_stream = self.exchange._perpetual_trading.funding_info_stream
+
+        for reported_interval, expected_hours in (("1", 1), ("4", 4), ("8", 8)):
+            with self.subTest(reported_interval=reported_interval):
+                instrument = self._v3_instrument(fundInterval=reported_interval)
+
+                rules = self.async_run_with_timeout(self.exchange._format_trading_rules([instrument]))
+
+                self.assertEqual(1, len(rules))
+                self.assertEqual(1, funding_info_stream.qsize())
+                funding_info_update = funding_info_stream.get_nowait()
+                self.assertEqual(self.trading_pair, funding_info_update.trading_pair)
+                funding_info.update(funding_info_update)
+                self.assertEqual(expected_hours, funding_info.funding_interval_hours)
+                # nothing else in the funding info is touched by the refresh
+                self.assertEqual(Decimal("0.0002"), funding_info.rate)
+                self.assertEqual(1627311600, funding_info.next_funding_utc_timestamp)
+
+    def test_trading_rules_update_only_refreshes_the_funding_interval_it_is_given(self):
+        other_symbol = "ETHUSDT"
+        self.exchange._set_trading_pair_symbol_map(
+            bidict({self.exchange_trading_pair: self.trading_pair, other_symbol: "ETH-USDT"})
+        )
+        instruments = [
+            # delivery contracts report an empty interval
+            self._v3_instrument(fundInterval=""),
+            # a contract this connector does not trade
+            self._v3_instrument(symbol=other_symbol, baseCoin="ETH", fundInterval="1"),
+        ]
+
+        rules = self.async_run_with_timeout(self.exchange._format_trading_rules(instruments))
+
+        self.assertEqual(2, len(rules))
+        self.assertEqual(0, self.exchange._perpetual_trading.funding_info_stream.qsize())
+
     def test_format_trading_rules_uses_the_exchange_multipliers_as_steps(self):
         # Live SHIBUSDT: sizes must be multiples of 10000 although quantityPrecision is 0.
         self.exchange._set_trading_pair_symbol_map(bidict({"SHIBUSDT": "SHIB-USDT"}))

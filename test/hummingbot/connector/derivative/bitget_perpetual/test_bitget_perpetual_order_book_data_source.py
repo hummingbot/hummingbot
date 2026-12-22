@@ -910,6 +910,43 @@ class BitgetPerpetualAPIOrderBookDataSourceTests(IsolatedAsyncioWrapperTestCase)
         self.assertEqual(int(msg_result["fundingRateInterval"]), funding_info.funding_interval_hours)
 
     @aioresponses()
+    async def test_get_funding_info_reads_the_funding_interval_of_the_contract(self, mock_api) -> None:
+        """
+        The interval is per contract: besides 8h, live contracts settle every 1h, 2h and 4h.
+        """
+        rate_url = web_utils.public_rest_url(path_url=CONSTANTS.PUBLIC_FUNDING_RATE_ENDPOINT)
+        rate_regex_url = re.compile(rate_url.replace(".", r"\.").replace("?", r"\?"))
+        mark_url = web_utils.public_rest_url(path_url=CONSTANTS.PUBLIC_SYMBOL_PRICE_ENDPOINT)
+        mark_regex_url = re.compile(mark_url.replace(".", r"\.").replace("?", r"\?"))
+
+        for reported_interval, expected_hours in (("1", 1), ("2", 2), ("4", 4), ("8", 8)):
+            with self.subTest(reported_interval=reported_interval):
+                resp: Dict[str, Any] = self.expected_funding_info_data()
+                resp["data"][0]["fundingRateInterval"] = reported_interval
+                mock_api.get(rate_regex_url, body=json.dumps(resp))
+                mock_api.get(mark_regex_url, body=json.dumps(resp))
+
+                funding_info: FundingInfo = await self.data_source.get_funding_info(self.trading_pair)
+
+                self.assertEqual(expected_hours, funding_info.funding_interval_hours)
+
+    @aioresponses()
+    async def test_get_funding_info_without_a_reported_funding_interval(self, mock_api) -> None:
+        rate_url = web_utils.public_rest_url(path_url=CONSTANTS.PUBLIC_FUNDING_RATE_ENDPOINT)
+        rate_regex_url = re.compile(rate_url.replace(".", r"\.").replace("?", r"\?"))
+        mark_url = web_utils.public_rest_url(path_url=CONSTANTS.PUBLIC_SYMBOL_PRICE_ENDPOINT)
+        mark_regex_url = re.compile(mark_url.replace(".", r"\.").replace("?", r"\?"))
+
+        resp: Dict[str, Any] = self.expected_funding_info_data()
+        del resp["data"][0]["fundingRateInterval"]
+        mock_api.get(rate_regex_url, body=json.dumps(resp))
+        mock_api.get(mark_regex_url, body=json.dumps(resp))
+
+        funding_info: FundingInfo = await self.data_source.get_funding_info(self.trading_pair)
+
+        self.assertIsNone(funding_info.funding_interval_hours)
+
+    @aioresponses()
     async def test_get_funding_info_accepts_next_funding_time_field(self, mock_api) -> None:
         """
         V3 names the next settlement "nextFundingTime" (as the ticker channel does). Reading only
