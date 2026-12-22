@@ -3,7 +3,7 @@ import time
 from decimal import Decimal
 from test.isolated_asyncio_wrapper_test_case import IsolatedAsyncioWrapperTestCase
 from typing import Awaitable
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from hummingbot.connector.derivative.dydx_v4_perpetual import dydx_v4_perpetual_constants as CONSTANTS
 from hummingbot.connector.derivative.dydx_v4_perpetual.data_sources.dydx_v4_data_source import DydxPerpetualV4Client
@@ -102,6 +102,89 @@ class DydxPerpetualV4ClientTests(IsolatedAsyncioWrapperTestCase):
     async def test_query_account(self):
         sequence, acccount_number = await (self.v4_client.query_account())
         self.assertEqual(acccount_number, 33356)
+
+    def _mock_chain_account(self, chain: dict) -> AsyncMock:
+        # Replaces query_account with one that reads the sequence from a fake chain state
+        async def query_account():
+            self.v4_client.sequence = chain["sequence"]
+            self.v4_client.number = 33356
+            return chain["sequence"], 33356
+
+        query_account_mock = AsyncMock(side_effect=query_account)
+        self.v4_client.query_account = query_account_mock
+        return query_account_mock
+
+    async def _cancel_order(self):
+        return await self.v4_client.cancel_order(
+            client_id=11,
+            clob_pair_id=15,
+            order_flags=CONSTANTS.ORDER_FLAGS_LONG_TERM,
+            good_til_block_time=int(time.time()) + CONSTANTS.ORDER_EXPIRATION
+        )
+
+    @patch(
+        "hummingbot.connector.derivative.dydx_v4_perpetual.data_sources.dydx_v4_data_source.DydxPerpetualV4Client.send_tx_sync_mode")
+    async def test_sequence_advances_after_accepted_broadcast(self, send_tx_sync_mode_mock):
+        chain = {"sequence": 100}
+        query_account_mock = self._mock_chain_account(chain)
+        send_tx_sync_mode_mock.return_value = self._order_cancelation_request_successful_mock_response
+
+        await self._cancel_order()
+        self.assertEqual(101, self.v4_client.sequence)
+
+        await self._cancel_order()
+        self.assertEqual(102, self.v4_client.sequence)
+        # the account is queried once, the sequence is tracked locally afterwards
+        self.assertEqual(1, query_account_mock.await_count)
+
+    @patch(
+        "hummingbot.connector.derivative.dydx_v4_perpetual.data_sources.dydx_v4_data_source.DydxPerpetualV4Client.send_tx_sync_mode")
+    async def test_sequence_not_advanced_and_resynced_after_rejected_broadcast(self, send_tx_sync_mode_mock):
+        chain = {"sequence": 100}
+        query_account_mock = self._mock_chain_account(chain)
+        send_tx_sync_mode_mock.return_value = {
+            "txhash": "",
+            "raw_log": "failed to execute message; message index: 0: order would exceed equity tier limit",
+        }
+
+        result = await self._cancel_order()
+
+        self.assertNotIn(CONSTANTS.ACCOUNT_SEQUENCE_MISMATCH_ERROR, result["raw_log"])
+        self.assertEqual(100, self.v4_client.sequence)
+        # one query to initialize the account, one to resync after the rejection
+        self.assertEqual(2, query_account_mock.await_count)
+
+        send_tx_sync_mode_mock.return_value = self._order_cancelation_request_successful_mock_response
+        await self._cancel_order()
+        self.assertEqual(101, self.v4_client.sequence)
+        self.assertEqual(2, query_account_mock.await_count)
+
+    @patch(
+        "hummingbot.connector.derivative.dydx_v4_perpetual.data_sources.dydx_v4_data_source.DydxPerpetualV4Client.send_tx_sync_mode")
+    async def test_sequence_not_advanced_and_requeried_after_broadcast_exception(self, send_tx_sync_mode_mock):
+        chain = {"sequence": 100}
+        query_account_mock = self._mock_chain_account(chain)
+
+        async def raise_after_tx_landed(_):
+            # the client sees an error although the transaction was included
+            chain["sequence"] += 1
+            raise ConnectionError("grpc unavailable")
+
+        send_tx_sync_mode_mock.side_effect = raise_after_tx_landed
+
+        with self.assertRaises(ConnectionError):
+            await self._cancel_order()
+
+        self.assertEqual(100, self.v4_client.sequence)
+        self.assertEqual(1, query_account_mock.await_count)
+
+        send_tx_sync_mode_mock.side_effect = None
+        send_tx_sync_mode_mock.return_value = self._order_cancelation_request_successful_mock_response
+        await self._cancel_order()
+
+        # the next call re-queries the account and picks up the on-chain sequence before signing
+        self.assertEqual(2, query_account_mock.await_count)
+        self.assertEqual(102, self.v4_client.sequence)
 
     def test__init__without_secret(self):
         with self.assertRaises(ValueError) as e:
