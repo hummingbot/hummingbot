@@ -420,12 +420,10 @@ class HyperliquidExchangeTests(AbstractExchangeConnectorTests.ExchangeConnectorT
     @property
     def expected_trading_rule(self):
         coin_info = self.trading_rules_request_mock_response[0]['tokens'][1]
-        price_info = self.trading_rules_request_mock_response[1][0]
 
         sz_decimals = coin_info.get("szDecimals")
         step_size = Decimal(str(10 ** -sz_decimals))
-        mark_decimals = len(price_info.get("markPx").split('.')[1])
-        price_size = Decimal(str(10 ** -min(mark_decimals, max(8 - sz_decimals, 0))))
+        price_size = Decimal(1).scaleb(-(CONSTANTS.SPOT_MAX_PRICE_DECIMALS - sz_decimals))
 
         return TradingRule(self.trading_pair,
                            min_base_amount_increment=step_size,
@@ -2056,6 +2054,30 @@ class HyperliquidExchangeTests(AbstractExchangeConnectorTests.ExchangeConnectorT
         self.assertEqual(1, len(rules))
         # 8 - szDecimals = 6, so the tick stops at 1e-6 even though markPx shows 8.
         self.assertEqual(Decimal("0.000001"), rules[0].min_price_increment)
+
+    def test_format_trading_rules_tick_does_not_depend_on_mark_price_decimals(self):
+        # A mark with few decimals must not give a coarse tick: PURR has szDecimals 0
+        # (8 decimals allowed) and trades at prices like 0.068335 while markPx is 0.06839.
+        exchange_info = [
+            {
+                "tokens": [
+                    {"name": "USDC", "szDecimals": 8, "weiDecimals": 8, "index": 0},
+                    {"name": "PURR", "szDecimals": 0, "weiDecimals": 5, "index": 1},
+                ],
+                "universe": [
+                    {"name": "PURR/USDC", "tokens": [1, 0], "index": 0, "isCanonical": True},
+                ],
+            },
+            [{"markPx": "0.06839", "midPx": "0.068367", "prevDayPx": "0.0684"}],
+        ]
+        pair = combine_to_hb_trading_pair("PURR", "USDC")
+        self.exchange._set_trading_pair_symbol_map(bidict({"PURR/USDC": pair}))
+        rules = self.async_run_with_timeout(self.exchange._format_trading_rules(exchange_info))
+        self.assertEqual(1, len(rules))
+        self.assertEqual(Decimal("0.00000001"), rules[0].min_price_increment)
+
+        self.exchange._trading_rules[pair] = rules[0]
+        self.assertEqual(Decimal("0.068335"), self.exchange.quantize_order_price(pair, Decimal("0.068335")))
 
     def test_quantize_order_price_never_exceeds_the_price_decimal_limit(self):
         pair = combine_to_hb_trading_pair("RIP", "USDC")
