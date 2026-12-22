@@ -745,7 +745,15 @@ class LPRebalancer(ControllerBase):
         one retry loop for another. Only sub-floor gaps are absorbed; a real
         shortfall is left alone so it still surfaces rather than silently
         opening a smaller position than configured.
+
+        The native token is fitted to the balance minus the connector's native
+        currency buffer: the autoswap deficit includes that buffer, so when a
+        sub-floor deficit is skipped the reserve for rent and transaction fees
+        has to come out of the position instead of being spent on it.
         """
+        connector = self.market_data_provider.get_connector(self.config.connector_name)
+        native_currency = (getattr(connector, 'native_currency', None) or "").upper()
+        native_buffer = getattr(connector, 'get_native_currency_buffer', lambda: Decimal("0.005"))()
         for token, amount, is_base in ((self._base_token, base_amt, True),
                                        (self._quote_token, quote_amt, False)):
             if amount <= 0:
@@ -756,13 +764,15 @@ class LPRebalancer(ControllerBase):
             except Exception as e:
                 self.logger().debug(f"Could not read {token} balance while sizing: {e}")
                 continue
+            if native_currency and token.upper() == native_currency:
+                available -= native_buffer
             shortfall = amount - available
             if shortfall <= 0:
                 continue
             shortfall_quote = shortfall * current_price if is_base else shortfall
             if shortfall_quote < self.config.min_autoswap_quote:
                 self.logger().info(
-                    f"Sizing {token} down to the wallet balance {available} "
+                    f"Sizing {token} down to the available balance {available} "
                     f"(short by {shortfall}, ~{shortfall_quote:.6f} {self._quote_token} of rounding)"
                 )
                 if is_base:

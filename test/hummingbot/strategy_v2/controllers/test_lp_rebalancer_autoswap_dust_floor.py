@@ -19,7 +19,7 @@ class TestLPRebalancerAutoswapDustFloor(TestCase):
     """
 
     def _make_controller(self, base_balance="10", quote_balance="1000",
-                         **config_overrides) -> LPRebalancer:
+                         native_buffer="0", **config_overrides) -> LPRebalancer:
         config_kwargs = dict(
             id="test",
             connector_name="solana-mainnet-beta",
@@ -39,7 +39,7 @@ class TestLPRebalancerAutoswapDustFloor(TestCase):
             lambda _conn, token: balances.get(token, Decimal("0"))
         connector = MagicMock()
         connector.native_currency = "SOL"
-        connector.get_native_currency_buffer.return_value = Decimal("0")
+        connector.get_native_currency_buffer.return_value = Decimal(native_buffer)
         market_data_provider.get_connector.return_value = connector
 
         controller = LPRebalancer(
@@ -121,6 +121,65 @@ class TestLPRebalancerAutoswapDustFloor(TestCase):
         base, quote = controller._fit_amounts_to_balance(
             Decimal("2"), Decimal("300"), Decimal("100"))
         self.assertEqual((base, quote), (Decimal("2"), Decimal("300")))
+
+    # -- the native fee reserve survives the floor ---------------------------
+
+    def test_wallet_holding_exactly_the_position_keeps_the_native_reserve(self):
+        """The 0.005 SOL reserve is worth less than the floor, so it is not swapped for.
+
+        It must then come out of the position: opening with the whole balance
+        would leave nothing for rent and transaction fees.
+        """
+        price = Decimal("57")
+        controller = self._make_controller(
+            quote_balance="0", native_buffer="0.005",
+            side=TradeType.SELL, position_offset_pct=Decimal("0.01"))
+        base_amt, quote_amt = controller._calculate_amounts(TradeType.SELL, price)
+        self.assertEqual(quote_amt, Decimal("0"))
+        controller.market_data_provider.get_balance.side_effect = \
+            lambda _conn, token: base_amt if token == "SOL" else Decimal("0")
+
+        self.assertIsNone(controller._check_autoswap_needed(TradeType.SELL, price))
+        base, quote = controller._fit_amounts_to_balance(base_amt, quote_amt, price)
+        self.assertEqual(base, base_amt - Decimal("0.005"))
+        self.assertEqual(quote, Decimal("0"))
+
+    def test_native_shortfall_below_floor_keeps_the_native_reserve(self):
+        price = Decimal("57")
+        controller = self._make_controller(
+            base_balance="10.077719", native_buffer="0.005")
+        base, _ = controller._fit_amounts_to_balance(Decimal("10.087719"), Decimal("0"), price)
+        self.assertEqual(base, Decimal("10.072719"))
+
+    def test_native_reserve_above_floor_is_still_swapped_for(self):
+        price = Decimal("57")
+        controller = self._make_controller(
+            quote_balance="100", native_buffer="0.005",
+            side=TradeType.SELL, position_offset_pct=Decimal("0.01"),
+            min_autoswap_quote=Decimal("0.1"))
+        base_amt, _ = controller._calculate_amounts(TradeType.SELL, price)
+        controller.market_data_provider.get_balance.side_effect = \
+            lambda _conn, token: base_amt if token == "SOL" else Decimal("100")
+
+        swap = controller._check_autoswap_needed(TradeType.SELL, price)
+        self.assertIsNotNone(swap)
+        self.assertEqual(swap.side, TradeType.BUY)
+        self.assertAlmostEqual(swap.amount, Decimal("0.005"), places=4)
+        # once the reserve is in the wallet the position is opened at full size
+        controller.market_data_provider.get_balance.side_effect = \
+            lambda _conn, token: base_amt + Decimal("0.005") if token == "SOL" else Decimal("99")
+        base, _ = controller._fit_amounts_to_balance(base_amt, Decimal("0"), price)
+        self.assertEqual(base, base_amt)
+
+    def test_dust_deficit_in_non_native_token_produces_no_swap_with_native_reserve(self):
+        controller = self._make_controller(
+            base_balance="0.388", quote_balance="574.999944", native_buffer="0.005",
+            side=TradeType.BUY, position_offset_pct=Decimal("0.01"))
+        self.assertIsNone(controller._check_autoswap_needed(TradeType.BUY, Decimal("57")))
+        base, quote = controller._fit_amounts_to_balance(
+            Decimal("0"), Decimal("575"), Decimal("57"))
+        # the non-native token is fitted to its whole balance, no reserve is taken from it
+        self.assertEqual((base, quote), (Decimal("0"), Decimal("574.999944")))
 
     def test_default_floor_is_one_quote_unit(self):
         config = LPRebalancerConfig(
