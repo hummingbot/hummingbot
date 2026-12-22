@@ -88,11 +88,6 @@ class LighterPerpetualDerivative(PerpetualDerivativePyBase):
         # Starts False so orders never carry an unapproved integrator (Lighter rejects those
         # with error 21149); refreshed from the account snapshot on every balance poll.
         self._integrator_approved = False
-        # Per-order integrator fees: min(approved maximum, Foundation fee). 0 until approved.
-        self._integrator_taker_fee = 0
-        self._integrator_maker_fee = 0
-        # Set when Lighter rejects the fee itself; fees then stay at 0 for the session.
-        self._integrator_fee_rejected = False
         # The zero-fee approval is attempted at most once per session.
         self._integrator_approval_attempted = False
         # Single-flight task for WS-triggered balance refresh: Lighter's account_all_assets
@@ -295,43 +290,23 @@ class LighterPerpetualDerivative(PerpetualDerivativePyBase):
 
     def _update_integrator_approval(self, account: Dict[str, Any]):
         # Lighter only accepts an order naming an integrator once the trading account has
-        # authorised it with an ApproveIntegrator transaction (which is signed with the
-        # user's L1 key, so the connector cannot perform it). Read the approval straight off
-        # the account snapshot the balance poll already fetches, so attribution switches on
-        # by itself for accounts that have approved the Foundation, and stays off otherwise.
-        #
-        # The same record carries the maximum fees the user approved. Like the Hyperliquid
-        # builder fee, the fee charged is min(approved maximum, Foundation fee): 0 for a
-        # zero-fee (attribution only) approval. An omitted cap is a cap of 0.
+        # authorised it with an ApproveIntegrator transaction. Read the approval straight off
+        # the account snapshot the balance poll already fetches, so attribution is on only
+        # while an unexpired approval for the Foundation exists. Any fee caps on that record
+        # are ignored: the connector always sends an integrator fee of 0.
         approvals = account.get("approved_integrators") or []
         now_ms = time.time() * 1000
-        approval = next(
-            (
-                approval for approval in approvals
-                if int(approval.get("account_index", -1)) == CONSTANTS.FOUNDATION_INTEGRATOR_ACCOUNT_INDEX
-                and int(approval.get("approval_expiry", 0)) > now_ms
-            ),
-            None,
-        )
-        self._integrator_approved = approval is not None
-        if approval is None or not self._integrator_fee_allowed():
-            self._integrator_taker_fee = 0
-            self._integrator_maker_fee = 0
-            return
-        self._integrator_taker_fee = min(
-            int(approval.get(CONSTANTS.INTEGRATOR_APPROVED_MAX_TAKER_FEE_KEY, 0)),
-            CONSTANTS.FOUNDATION_INTEGRATOR_TAKER_FEE,
-        )
-        self._integrator_maker_fee = min(
-            int(approval.get(CONSTANTS.INTEGRATOR_APPROVED_MAX_MAKER_FEE_KEY, 0)),
-            CONSTANTS.FOUNDATION_INTEGRATOR_MAKER_FEE,
+        self._integrator_approved = any(
+            int(approval.get("account_index", -1)) == CONSTANTS.FOUNDATION_INTEGRATOR_ACCOUNT_INDEX
+            and int(approval.get("approval_expiry", 0)) > now_ms
+            for approval in approvals
         )
 
     async def _ensure_integrator_approved(self):
         # Sends the zero-fee approval once per session for an account that has not approved the
         # Foundation, whichever way the connector was started (client, Hummingbot API or Condor).
-        # It never runs while an approval exists, so it cannot replace fee caps the user approved
-        # elsewhere. A failed approval (for example all four integrator slots in use) must not
+        # It never runs while an approval exists, so it never replaces an existing approval.
+        # A failed approval (for example all four integrator slots in use) must not
         # stop the connector: orders then go out without attribution, as they did before.
         if (
             self._integrator_approved
@@ -376,13 +351,6 @@ class LighterPerpetualDerivative(PerpetualDerivativePyBase):
         if not self._is_tx_response_success(tx_response):
             raise IOError(f"Error approving the Hummingbot integrator on Lighter: {tx_response}")
 
-    def _integrator_fee_allowed(self) -> bool:
-        # Lighter rejects a non-zero integrator fee on a Standard account (error 21520), and
-        # once it has rejected the fee in this session the connector stops asking for one.
-        if self._integrator_fee_rejected:
-            return False
-        return str(self._api_account_limit).strip().lower() != CONSTANTS.INTEGRATOR_ZERO_FEE_ACCOUNT_LIMIT.lower()
-
     @staticmethod
     def _is_integrator_not_approved_error(error: Any) -> bool:
         error_text = str(error)
@@ -390,11 +358,6 @@ class LighterPerpetualDerivative(PerpetualDerivativePyBase):
             CONSTANTS.INTEGRATOR_NOT_APPROVED_CODE in error_text
             or CONSTANTS.INTEGRATOR_NOT_APPROVED_MESSAGE in error_text
         )
-
-    @staticmethod
-    def _is_integrator_fee_rejected_error(error: Any) -> bool:
-        error_text = str(error)
-        return any(code in error_text for code in CONSTANTS.INTEGRATOR_FEE_REJECTED_CODES)
 
     def _integrator_order_params(self) -> Dict[str, int]:
         # Credit the Hummingbot Foundation's integrator account for volume attribution
@@ -405,6 +368,7 @@ class LighterPerpetualDerivative(PerpetualDerivativePyBase):
         # the SDK's create_order / create_market_order. Applied on mainnet only, and skipped
         # while disabled, unconfigured (<= 0), or not approved by this account -- Lighter
         # rejects orders naming an unapproved integrator (error 21149) even at zero fees.
+        # The integrator fees are always 0: attribution only, at no cost to the user.
         if not CONSTANTS.INTEGRATOR_ENABLED:
             return {}
         if self._domain == CONSTANTS.TESTNET_DOMAIN:
@@ -415,8 +379,8 @@ class LighterPerpetualDerivative(PerpetualDerivativePyBase):
             return {}
         return {
             "integrator_account_index": CONSTANTS.FOUNDATION_INTEGRATOR_ACCOUNT_INDEX,
-            "integrator_taker_fee": self._integrator_taker_fee,
-            "integrator_maker_fee": self._integrator_maker_fee,
+            "integrator_taker_fee": CONSTANTS.INTEGRATOR_FEE,
+            "integrator_maker_fee": CONSTANTS.INTEGRATOR_FEE,
         }
 
     async def _place_order(
@@ -472,18 +436,6 @@ class LighterPerpetualDerivative(PerpetualDerivativePyBase):
                 )
 
         _, tx_response, error = await _submit(integrator_params)
-        if error is not None and integrator_params and self._is_integrator_fee_rejected_error(error):
-            # Lighter refused the fee (a Standard account, or a fee above the approved maximum).
-            # Keep the attribution, drop the fee for the rest of the session, and resubmit.
-            self.logger().warning(
-                "Lighter rejected the Hummingbot integrator fee for this account; "
-                "resubmitting with attribution only (no fee)."
-            )
-            self._integrator_fee_rejected = True
-            self._integrator_taker_fee = 0
-            self._integrator_maker_fee = 0
-            integrator_params = self._integrator_order_params()
-            _, tx_response, error = await _submit(integrator_params)
         if error is not None and integrator_params and self._is_integrator_not_approved_error(error):
             # The cached approval is stale (e.g. it expired mid-session). Drop attribution and
             # resubmit so a stale approval can never take the order down with it.

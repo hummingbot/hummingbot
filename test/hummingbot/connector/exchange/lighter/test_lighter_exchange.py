@@ -668,86 +668,36 @@ class LighterExchangeTests(AbstractExchangeConnectorTests.ExchangeConnectorTests
         })
         return snapshot
 
-    async def test_integrator_fee_is_the_approved_maximum_when_below_the_foundation_fee(self, *_):
-        self.exchange._api_account_limit = "Premium"
-        self.exchange._update_integrator_approval(self._fee_approval_snapshot(max_taker_fee=40, max_maker_fee=20))
-        self.assertTrue(self.exchange._integrator_approved)
-        self.assertEqual(40, self.exchange._integrator_taker_fee)
-        self.assertEqual(20, self.exchange._integrator_maker_fee)
-
-    async def test_integrator_fee_is_capped_at_the_foundation_fee(self, *_):
-        self.exchange._api_account_limit = "Premium"
-        self.exchange._update_integrator_approval(self._fee_approval_snapshot(max_taker_fee=1000, max_maker_fee=1000))
-        self.assertEqual(CONSTANTS.FOUNDATION_INTEGRATOR_TAKER_FEE, self.exchange._integrator_taker_fee)
-        self.assertEqual(CONSTANTS.FOUNDATION_INTEGRATOR_MAKER_FEE, self.exchange._integrator_maker_fee)
-        self.assertEqual(100, CONSTANTS.FOUNDATION_INTEGRATOR_TAKER_FEE)
-        self.assertEqual(100, CONSTANTS.FOUNDATION_INTEGRATOR_MAKER_FEE)
-
-    async def test_integrator_fee_is_zero_for_a_zero_fee_approval(self, *_):
-        self.exchange._api_account_limit = "Premium"
-        self.exchange._update_integrator_approval(self._approval_snapshot())
-        self.assertTrue(self.exchange._integrator_approved)
-        self.assertEqual(0, self.exchange._integrator_taker_fee)
-        self.assertEqual(0, self.exchange._integrator_maker_fee)
-
-    async def test_integrator_fee_is_zero_on_a_standard_account(self, *_):
-        self.exchange._api_account_limit = "Standard"
-        self.exchange._update_integrator_approval(self._fee_approval_snapshot(max_taker_fee=1000, max_maker_fee=1000))
-        self.assertTrue(self.exchange._integrator_approved)
-        self.assertEqual(0, self.exchange._integrator_taker_fee)
-        self.assertEqual(0, self.exchange._integrator_maker_fee)
-
-    async def test_integrator_fee_resets_when_the_approval_expires(self, *_):
-        self.exchange._api_account_limit = "Premium"
-        self.exchange._update_integrator_approval(self._fee_approval_snapshot(max_taker_fee=1000, max_maker_fee=1000))
-        self.exchange._update_integrator_approval(self._approval_snapshot(expires_in=-3600))
-        self.assertFalse(self.exchange._integrator_approved)
-        self.assertEqual(0, self.exchange._integrator_taker_fee)
-        self.assertEqual(0, self.exchange._integrator_maker_fee)
-
-    async def test_place_order_resubmits_without_fee_when_the_fee_is_rejected(self, *_):
-        # A refused fee (21520: Standard account) must not take the order down. The connector
-        # keeps the attribution, drops the fee for the session, and resubmits.
+    async def test_orders_carry_zero_integrator_fees_when_the_account_approved_non_zero_caps(self, *_):
+        # Attribution only: fee caps the account approved for the Foundation elsewhere are never
+        # used. Limit and market orders both name the integrator with fees of 0.
         self._simulate_trading_rules_initialized()
         self.exchange._set_current_timestamp(1640780000)
         self.exchange._api_account_limit = "Premium"
         self.exchange._update_integrator_approval(self._fee_approval_snapshot(max_taker_fee=1000, max_maker_fee=1000))
-        calls = []
-
-        async def _reject_then_accept(**kwargs):
-            calls.append(kwargs)
-            if len(calls) == 1:
-                return (None, None, "HTTP response body: code=21520 message='integrator fees not allowed'")
-            return (None, {"code": 200}, None)
-
-        self.exchange._signer_client.create_order = AsyncMock(side_effect=_reject_then_accept)
-
-        order_id, _ = await self.exchange._place_order(
-            order_id="123",
-            trading_pair=self.trading_pair,
-            amount=Decimal("1"),
-            trade_type=TradeType.BUY,
-            order_type=OrderType.LIMIT,
-            price=Decimal("10000"),
-        )
-
-        self.assertEqual("123", order_id)
-        self.assertEqual(2, len(calls))
-        self.assertEqual(CONSTANTS.FOUNDATION_INTEGRATOR_TAKER_FEE, calls[0]["integrator_taker_fee"])
-        self.assertEqual(CONSTANTS.FOUNDATION_INTEGRATOR_ACCOUNT_INDEX, calls[1]["integrator_account_index"])
-        self.assertEqual(0, calls[1]["integrator_taker_fee"])
-        self.assertEqual(0, calls[1]["integrator_maker_fee"])
         self.assertTrue(self.exchange._integrator_approved)
-        # A later account snapshot does not bring the fee back in this session.
-        self.exchange._update_integrator_approval(self._fee_approval_snapshot(max_taker_fee=1000, max_maker_fee=1000))
-        self.assertEqual(0, self.exchange._integrator_taker_fee)
+
+        for order_type, submit in (
+            (OrderType.LIMIT, self.exchange._signer_client.create_order),
+            (OrderType.MARKET, self.exchange._signer_client.create_market_order),
+        ):
+            await self.exchange._place_order(
+                order_id="123",
+                trading_pair=self.trading_pair,
+                amount=Decimal("1"),
+                trade_type=TradeType.BUY,
+                order_type=order_type,
+                price=Decimal("10000"),
+            )
+            call_kwargs = submit.await_args.kwargs
+            self.assertEqual(CONSTANTS.FOUNDATION_INTEGRATOR_ACCOUNT_INDEX, call_kwargs["integrator_account_index"])
+            self.assertEqual(0, call_kwargs["integrator_taker_fee"])
+            self.assertEqual(0, call_kwargs["integrator_maker_fee"])
 
     async def test_create_order_injects_integrator_attribution_once_approved(self, *_):
         self._simulate_trading_rules_initialized()
         self.exchange._set_current_timestamp(1640780000)
         self.exchange._integrator_approved = True
-        self.exchange._integrator_taker_fee = 3
-        self.exchange._integrator_maker_fee = 1
 
         with patch.object(CONSTANTS, "FOUNDATION_INTEGRATOR_ACCOUNT_INDEX", 987654):
             self.place_buy_order()
@@ -756,8 +706,8 @@ class LighterExchangeTests(AbstractExchangeConnectorTests.ExchangeConnectorTests
         self.exchange._signer_client.create_order.assert_awaited_once()
         call_kwargs = self.exchange._signer_client.create_order.await_args.kwargs
         self.assertEqual(987654, call_kwargs["integrator_account_index"])
-        self.assertEqual(3, call_kwargs["integrator_taker_fee"])
-        self.assertEqual(1, call_kwargs["integrator_maker_fee"])
+        self.assertEqual(0, call_kwargs["integrator_taker_fee"])
+        self.assertEqual(0, call_kwargs["integrator_maker_fee"])
 
     async def test_create_market_order_injects_integrator_attribution_once_approved(self, *_):
         self._simulate_trading_rules_initialized()
