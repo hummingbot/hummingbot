@@ -56,7 +56,7 @@ services:
      # in gateway-files/conf. Set it in your shell or a .env file next
      # to this compose file before starting the gateway profile.
      # Empty default keeps `docker compose` working without Gateway
-      # (Compose expands variables before profile filtering); Gateway
-      # itself refuses to start with an empty passphrase.
-      - GATEWAY_PASSPHRASE=${GATEWAY_PASSPHRASE:-}
+     # (Compose expands variables before profile filtering); Gateway
+     # itself refuses to start with an empty passphrase.
+     - GATEWAY_PASSPHRASE=${GATEWAY_PASSPHRASE:-}
      - DEV=true
