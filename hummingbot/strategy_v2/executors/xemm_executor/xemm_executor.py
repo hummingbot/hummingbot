@@ -420,12 +420,16 @@ class XEMMExecutor(ExecutorBase):
         """Whether the taker exchange accepts a market order of this amount."""
         if self.is_amm_connector(exchange=self.taker_connector):
             return True
+        connector = self.connectors[self.taker_connector]
         trading_rule = self.get_trading_rules(self.taker_connector, self.taker_trading_pair)
-        quantized_amount = self.connectors[self.taker_connector].quantize_order_amount(
-            self.taker_trading_pair, amount)
+        quantized_amount = connector.quantize_order_amount(self.taker_trading_pair, amount)
+        # The price the connector itself uses to value a market order in its minimum
+        # notional check. The quote for the full order amount can be worse than this
+        # and would hold back a hedge the exchange accepts.
+        price = connector.get_price(self.taker_trading_pair, False)
         return (quantized_amount > Decimal("0")
                 and quantized_amount >= trading_rule.min_order_size
-                and quantized_amount * self._taker_result_price >= trading_rule.min_notional_size)
+                and quantized_amount * price >= trading_rule.min_notional_size)
 
     def process_order_failed_event(self, _, market, event: MarketOrderFailureEvent):
         if self.maker_order and self.maker_order.order_id == event.order_id:

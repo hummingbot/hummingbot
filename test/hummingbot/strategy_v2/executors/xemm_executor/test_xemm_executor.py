@@ -85,6 +85,7 @@ class TestXEMMExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
             connector.trading_rules = {"ETH-USDT": TradingRule(
                 trading_pair="ETH-USDT", min_order_size=Decimal("1"), min_notional_size=Decimal("10"))}
             connector.quantize_order_amount.side_effect = lambda trading_pair, amount: amount
+            connector.get_price.return_value = Decimal("100")
         strategy.connectors = {
             "binance": binance_connector,
             "kucoin": kucoin_connector,
@@ -602,7 +603,6 @@ class TestXEMMExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         # (the exchange would reject it and the retries would run out) and is hedged
         # together with the next fill.
         self.executor._status = RunnableStatus.RUNNING
-        self.executor._taker_result_price = Decimal("100")
         self.executor.maker_order = TrackedOrder(order_id="OID-BUY-1")
         self.executor.process_order_canceled_event(
             1, MagicMock(), OrderCancelledEvent(timestamp=1234, order_id="OID-BUY-1"))
@@ -617,7 +617,7 @@ class TestXEMMExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
 
     async def test_fill_below_the_taker_minimum_notional_is_not_sent(self):
         self.executor._status = RunnableStatus.RUNNING
-        self.executor._taker_result_price = Decimal("5")
+        self.strategy.connectors["kucoin"].get_price.return_value = Decimal("5")
         self.executor.maker_order = TrackedOrder(order_id="OID-BUY-1")
         self.executor.process_order_canceled_event(
             1, MagicMock(), OrderCancelledEvent(timestamp=1234, order_id="OID-BUY-1"))
@@ -630,6 +630,25 @@ class TestXEMMExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         self.assertEqual(self.executor.status, RunnableStatus.TERMINATED)
         self.assertTrue(self.is_logged("WARNING", "Maker fill of 1.5 is left unhedged: it is below the minimum "
                                                   "order on kucoin ETH-USDT."))
+
+    async def test_taker_minimum_uses_the_price_of_the_connector_minimum_check(self):
+        # The taker connector values a market order at get_price(trading_pair, False)
+        # for its minimum notional check. A fill of 0.1 at 100 meets the minimum of 10
+        # and must be hedged, even if the quote for the full order amount (99) is lower.
+        kucoin = self.strategy.connectors["kucoin"]
+        kucoin.trading_rules = {"ETH-USDT": TradingRule(
+            trading_pair="ETH-USDT", min_order_size=Decimal("0.01"), min_notional_size=Decimal("10"))}
+        kucoin.get_price.return_value = Decimal("100")
+        self.executor._status = RunnableStatus.RUNNING
+        self.executor._taker_result_price = Decimal("99")
+        self.executor.maker_order = TrackedOrder(order_id="OID-BUY-1")
+        self.executor.process_order_canceled_event(
+            1, MagicMock(), OrderCancelledEvent(timestamp=1234, order_id="OID-BUY-1"))
+
+        self.executor.process_order_filled_event(1, MagicMock(), self._filled_event("OID-BUY-1", Decimal("0.1")))
+        kucoin.get_price.assert_called_with("ETH-USDT", False)
+        self.assertEqual(self.strategy.sell.call_count, 1)
+        self.assertEqual(self.strategy.sell.call_args.args[2], Decimal("0.1"))
 
     def test_get_custom_info(self):
         self.assertEqual(self.executor.get_custom_info(), {'maker_connector': 'binance',
