@@ -62,6 +62,7 @@ class BinancePerpetualDerivative(PerpetualDerivativePyBase):
         self._last_trade_history_timestamp = None
         self._balance_refresh_task: Optional[asyncio.Task] = None
         self._balance_refresh_requested = False
+        self._last_balance_refresh_timestamp: Optional[float] = None
         self._balance_update_lock = asyncio.Lock()
         super().__init__(balance_asset_limit, rate_limits_share_pct)
 
@@ -523,7 +524,16 @@ class BinancePerpetualDerivative(PerpetualDerivativePyBase):
     async def _refresh_balances_after_order_updates(self):
         failures = 0
         while self._balance_refresh_requested:
+            # At most one account request per BALANCE_REFRESH_MIN_INTERVAL, however many order updates arrive.
+            # Updates received while waiting are served by the same request.
+            delay = self.BALANCE_REFRESH_RETRY_DELAY * failures
+            if self._last_balance_refresh_timestamp is not None:
+                elapsed = time.monotonic() - self._last_balance_refresh_timestamp
+                delay = max(delay, CONSTANTS.BALANCE_REFRESH_MIN_INTERVAL - elapsed)
+            if delay > 0:
+                await self._sleep(delay)
             self._balance_refresh_requested = False
+            self._last_balance_refresh_timestamp = time.monotonic()
             try:
                 await self._update_balances()
                 failures = 0
@@ -538,7 +548,6 @@ class BinancePerpetualDerivative(PerpetualDerivativePyBase):
                 )
                 if failures <= self.BALANCE_REFRESH_MAX_RETRIES:
                     self._balance_refresh_requested = True
-                    await self._sleep(self.BALANCE_REFRESH_RETRY_DELAY * failures)
 
     async def stop_network(self):
         if self._balance_refresh_task is not None:

@@ -1344,6 +1344,7 @@ class BinancePerpetualDerivativeUnitTest(IsolatedAsyncioWrapperTestCase):
             await release_refresh.wait()
 
         self.exchange._update_balances = AsyncMock(side_effect=slow_update_balances)
+        self.exchange._sleep = AsyncMock()
         for order_id in ("OID1", "OID2", "OID3"):
             self._start_tracking_order(order_id)
 
@@ -1359,6 +1360,35 @@ class BinancePerpetualDerivativeUnitTest(IsolatedAsyncioWrapperTestCase):
         await refresh_task
 
         self.assertEqual(2, self.exchange._update_balances.await_count)
+        # The trailing refresh waits for the remainder of the minimum interval
+        self.assertEqual(1, self.exchange._sleep.await_count)
+        trailing_refresh_delay = self.exchange._sleep.await_args.args[0]
+        self.assertGreater(trailing_refresh_delay, 0)
+        self.assertLessEqual(trailing_refresh_delay, CONSTANTS.BALANCE_REFRESH_MIN_INTERVAL)
+
+    async def test_sustained_order_updates_trigger_bounded_number_of_balance_refreshes(self):
+        self._simulate_trading_rules_initialized()
+        min_interval = 0.05
+        refresh_timestamps = []
+
+        async def record_refresh():
+            refresh_timestamps.append(asyncio.get_running_loop().time())
+
+        self.exchange._update_balances = AsyncMock(side_effect=record_refresh)
+        self._start_tracking_order("OID1")
+
+        with patch.object(CONSTANTS, "BALANCE_REFRESH_MIN_INTERVAL", min_interval):
+            for _ in range(200):
+                await self.exchange._process_user_stream_event(self._get_order_trade_update_event("OID1", "NEW"))
+                await asyncio.sleep(0.002)
+            await self.exchange._balance_refresh_task
+
+        refresh_count = self.exchange._update_balances.await_count
+        elapsed = refresh_timestamps[-1] - refresh_timestamps[0]
+        self.assertGreater(refresh_count, 1)
+        self.assertLessEqual(refresh_count, int(elapsed / min_interval) + 1)
+        for previous, current in zip(refresh_timestamps, refresh_timestamps[1:]):
+            self.assertGreaterEqual(current - previous, min_interval * 0.9)
 
     async def test_failed_balance_refresh_still_runs_refresh_requested_meanwhile(self):
         self._simulate_trading_rules_initialized()
