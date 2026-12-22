@@ -1506,6 +1506,14 @@ class XrplExchange(ExchangePyBase):
                         f"[BALANCE] Processing final balances from tx: "
                         f"{transaction.get('TransactionType')} hash={event_message.get('hash', 'unknown')[:16]}..."
                     )
+                    # These balances describe the event's ledger: move the snapshot watermark with
+                    # them, so _update_balances does not accept a snapshot from well before it.
+                    try:
+                        event_ledger_index = int(event_message.get("ledger_index"))
+                    except (TypeError, ValueError):
+                        event_ledger_index = None
+                    if event_ledger_index is not None:
+                        self._balances_ledger_index = max(event_ledger_index, self._balances_ledger_index or 0)
 
                 for final_balance in our_final_balances:
                     self.logger().debug(f"[BALANCE] Final balance data: {final_balance}")
