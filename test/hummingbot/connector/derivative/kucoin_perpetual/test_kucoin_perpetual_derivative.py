@@ -202,6 +202,7 @@ class KucoinPerpetualDerivativeTests(AbstractPerpetualDerivativeTests.PerpetualD
                     "indexPrice": 101.59,
                     "lastTradePrice": str(self.expected_latest_price),
                     "nextFundingRateTime": 22646889,
+                    "nextFundingRateDateTime": 1797955200000,
                     "maxLeverage": 20,
                     "sourceExchanges": [
                         "htx",
@@ -476,14 +477,6 @@ class KucoinPerpetualDerivativeTests(AbstractPerpetualDerivativeTests.PerpetualD
         raise NotImplementedError  # test is overwritten
 
     @property
-    def target_funding_info_next_funding_utc_str(self):
-        datetime_str = str(
-            pd.Timestamp.utcfromtimestamp(
-                self.target_funding_info_next_funding_utc_timestamp)
-        ).replace(" ", "T")  # + "Z"
-        return datetime_str
-
-    @property
     def target_funding_info_next_funding_utc_str_ws_updated(self):
         datetime_str = str(
             pd.Timestamp.utcfromtimestamp(
@@ -505,7 +498,7 @@ class KucoinPerpetualDerivativeTests(AbstractPerpetualDerivativeTests.PerpetualD
         funding_info = mock_response["data"][0]
         funding_info["indexPrice"] = self.target_funding_info_index_price
         funding_info["markPrice"] = self.target_funding_info_mark_price
-        funding_info["nextFundingRateTime"] = self.target_funding_info_next_funding_utc_str
+        funding_info["nextFundingRateDateTime"] = self.target_funding_info_next_funding_utc_timestamp * 1000
         funding_info["predictedFundingFeeRate"] = self.target_funding_info_rate
         return mock_response
 
@@ -1273,6 +1266,7 @@ class KucoinPerpetualDerivativeTests(AbstractPerpetualDerivativeTests.PerpetualD
         self.assertEqual(self.trading_pair, funding_info.trading_pair)
         self.assertEqual(self.target_funding_info_index_price, funding_info.index_price)
         self.assertEqual(self.target_funding_info_mark_price, funding_info.mark_price)
+        self.assertEqual(self.target_funding_info_next_funding_utc_timestamp, funding_info.next_funding_utc_timestamp)
         self.assertEqual(self.target_funding_info_rate, funding_info.rate)
 
     @aioresponses()

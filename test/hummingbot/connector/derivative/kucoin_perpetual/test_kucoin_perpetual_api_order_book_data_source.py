@@ -671,7 +671,9 @@ class KucoinPerpetualAPIOrderBookDataSourceTests(IsolatedAsyncioWrapperTestCase)
                 "markPrice": 101.6,
                 "indexPrice": 101.59,
                 "lastTradePrice": 101.54,
+                "fundingRateGranularity": 28800000,
                 "nextFundingRateTime": 22646889,
+                "nextFundingRateDateTime": 1797955200000,
                 "maxLeverage": 20,
                 "sourceExchanges": [
                     "htx",
@@ -697,6 +699,33 @@ class KucoinPerpetualAPIOrderBookDataSourceTests(IsolatedAsyncioWrapperTestCase)
         self.assertEqual(self.trading_pair, funding_info.trading_pair)
         self.assertEqual(Decimal(str(future_info_response["data"]["indexPrice"])), funding_info.index_price)
         self.assertEqual(Decimal(str(future_info_response["data"]["markPrice"])), funding_info.mark_price)
+        self.assertEqual(1797955200, funding_info.next_funding_utc_timestamp)
+
+    async def _next_funding_after_ws_message(self, current_time: float):
+        message = {
+            "topic": f"/contract/instrument:{self.ex_trading_pair}",
+            "type": "message",
+            "subject": "mark.index.price",
+            "data": {"markPrice": 101.6, "indexPrice": 101.59, "granularity": 1000, "timestamp": 1797951564000},
+        }
+        queue = asyncio.Queue()
+        with patch.object(self.data_source, "_time", return_value=current_time):
+            await self.data_source._parse_funding_info_message(message, queue)
+        return queue.get_nowait().next_funding_utc_timestamp
+
+    async def test_ws_message_moves_next_funding_forward_once_it_passed(self):
+        next_funding, interval = 1797955200, 28800
+        self.data_source._funding_schedule[self.trading_pair] = (next_funding, interval)
+
+        self.assertEqual(next_funding, await self._next_funding_after_ws_message(next_funding - 1))
+        self.assertEqual(next_funding + interval, await self._next_funding_after_ws_message(next_funding))
+        self.assertEqual(next_funding + interval, await self._next_funding_after_ws_message(next_funding + 60))
+        # Several intervals can pass without a message, e.g. while disconnected
+        self.assertEqual(
+            next_funding + 4 * interval, await self._next_funding_after_ws_message(next_funding + 3 * interval + 5))
+
+    async def test_ws_message_keeps_next_funding_unset_without_schedule(self):
+        self.assertIsNone(await self._next_funding_after_ws_message(1797955200))
 
     def _simulate_trading_rules_initialized(self):
         self.connector._trading_rules = {
