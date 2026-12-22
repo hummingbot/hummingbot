@@ -166,7 +166,7 @@ class FoxbitUserStreamDataSourceUnitTests(unittest.TestCase):
     def test_connected_websocket_assistant_raises_io_error_when_not_authenticated(
             self, mock_ws_assistant_cls, mock_websocket_url, mock_sleep):
         mock_ws = AsyncMock()
-        mock_ws.receive = AsyncMock(return_value=MagicMock(data={"o": '{"Authenticated": False}'}))
+        mock_ws.receive = AsyncMock(return_value=MagicMock(data={"o": '{"Authenticated": false}'}))
         mock_api_factory = MagicMock()
         mock_api_factory.get_ws_assistant = AsyncMock(return_value=mock_ws)
         auth = MagicMock()
@@ -185,7 +185,7 @@ class FoxbitUserStreamDataSourceUnitTests(unittest.TestCase):
     def test_subscribe_channels_raises_io_error_when_not_subscribed(self, mock_sleep):
         mock_ws = AsyncMock()
         mock_ws.receive = AsyncMock(return_value=MagicMock(
-            data={"n": CONSTANTS.WS_SUBSCRIBE_ACCOUNT, "o": '{"Subscribed": False}'}))
+            data={"n": CONSTANTS.WS_SUBSCRIBE_ACCOUNT, "o": '{"Subscribed": false}'}))
 
         with self.assertRaises(IOError):
             self.async_run_with_timeout(self.data_source._subscribe_channels(mock_ws))
