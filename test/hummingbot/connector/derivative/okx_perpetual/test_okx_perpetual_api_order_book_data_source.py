@@ -997,6 +997,11 @@ class OKXPerpetualAPIOrderBookDataSourceTests(IsolatedAsyncioWrapperTestCase):
         channel_result = self.data_source._channel_originating_message(event_message)
         self.assertEqual(channel_result, self.data_source._trade_messages_queue_key)
 
+    async def test_channel_originating_message_funding_info_queue(self):
+        event_message = self.get_ws_funding_info_msg()
+        channel_result = self.data_source._channel_originating_message(event_message)
+        self.assertEqual(channel_result, self.data_source._funding_info_messages_queue_key)
+
     # Dynamic subscription tests for subscribe_to_trading_pair and unsubscribe_from_trading_pair
 
     async def test_subscribe_to_trading_pair_successful(self):

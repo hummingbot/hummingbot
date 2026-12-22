@@ -430,7 +430,7 @@ class OkxPerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
             elif (event_channel == CONSTANTS.WS_ORDER_BOOK_400_DEPTH_100_MS_EVENTS_CHANNEL
                   and event_message["action"] == "snapshot"):
                 channel = self._snapshot_messages_queue_key
-            elif event_channel == CONSTANTS.WS_INSTRUMENTS_INFO_CHANNEL:
+            elif event_channel in (CONSTANTS.WS_INSTRUMENTS_INFO_CHANNEL, CONSTANTS.WS_FUNDING_INFO_CHANNEL):
                 channel = self._funding_info_messages_queue_key
             elif event_channel == CONSTANTS.WS_MARK_PRICE_CHANNEL:
                 channel = self._mark_price_queue_key

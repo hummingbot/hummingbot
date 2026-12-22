@@ -694,7 +694,7 @@ class OkxPerpetualDerivativeTests(
 
     @property
     def target_funding_info_next_funding_utc_timestamp(self):
-        return 1657099053
+        return 1703088000
 
     @property
     def target_funding_info_next_funding_utc_str(self):
