@@ -2,11 +2,12 @@
 Test DCA amount validation in DMAN controllers.
 Tests for ZeroDivisionError fix when dca_amounts or dca_amounts_pct sum to zero.
 """
-import pytest
 from decimal import Decimal
 
-from controllers.market_making.dman_maker_v2 import DManMakerV2Config
+import pytest
+
 from controllers.directional_trading.dman_v3 import DManV3ControllerConfig
+from controllers.market_making.dman_maker_v2 import DManMakerV2Config
 
 
 class TestDManMakerV2Validation:
@@ -15,17 +16,19 @@ class TestDManMakerV2Validation:
     def test_valid_dca_amounts(self):
         """Test that valid dca_amounts are accepted."""
         config = DManMakerV2Config(
+            id="test",
             connector_name="binance",
             trading_pair="BTC-USDT",
             dca_spreads="0.01,0.02,0.04",
             dca_amounts="0.1,0.2,0.4",
         )
-        assert config.dca_amounts == [0.1, 0.2, 0.4]
+        assert config.dca_amounts == [Decimal('0.1'), Decimal('0.2'), Decimal('0.4')]
 
     def test_zero_sum_dca_amounts_raises_error(self):
         """Test that zero sum dca_amounts raises ValueError."""
         with pytest.raises(ValueError, match="sum of dca_amounts cannot be zero"):
             DManMakerV2Config(
+                id="test",
                 connector_name="binance",
                 trading_pair="BTC-USDT",
                 dca_spreads="0.01,0.02,0.04",
@@ -36,6 +39,7 @@ class TestDManMakerV2Validation:
         """Test that negative dca_amounts raises ValueError."""
         with pytest.raises(ValueError, match="cannot contain negative values"):
             DManMakerV2Config(
+                id="test",
                 connector_name="binance",
                 trading_pair="BTC-USDT",
                 dca_spreads="0.01,0.02,0.04",
@@ -46,6 +50,7 @@ class TestDManMakerV2Validation:
         """Test that mismatched lengths raises ValueError."""
         with pytest.raises(ValueError, match="must match"):
             DManMakerV2Config(
+                id="test",
                 connector_name="binance",
                 trading_pair="BTC-USDT",
                 dca_spreads="0.01,0.02,0.04",
@@ -55,6 +60,7 @@ class TestDManMakerV2Validation:
     def test_empty_dca_amounts_uses_default(self):
         """Test that empty dca_amounts uses default values."""
         config = DManMakerV2Config(
+            id="test",
             connector_name="binance",
             trading_pair="BTC-USDT",
             dca_spreads="0.01,0.02,0.04",
@@ -69,6 +75,7 @@ class TestDManV3Validation:
     def test_valid_dca_amounts_pct(self):
         """Test that valid dca_amounts_pct are accepted."""
         config = DManV3ControllerConfig(
+            id="test",
             connector_name="binance",
             trading_pair="BTC-USDT",
             dca_spreads="0.001,0.018,0.15,0.25",
@@ -80,6 +87,7 @@ class TestDManV3Validation:
         """Test that zero sum dca_amounts_pct raises ValueError."""
         with pytest.raises(ValueError, match="sum of dca_amounts_pct cannot be zero"):
             DManV3ControllerConfig(
+                id="test",
                 connector_name="binance",
                 trading_pair="BTC-USDT",
                 dca_spreads="0.001,0.018,0.15,0.25",
@@ -90,6 +98,7 @@ class TestDManV3Validation:
         """Test that negative dca_amounts_pct raises ValueError."""
         with pytest.raises(ValueError, match="cannot contain negative values"):
             DManV3ControllerConfig(
+                id="test",
                 connector_name="binance",
                 trading_pair="BTC-USDT",
                 dca_spreads="0.001,0.018,0.15,0.25",
@@ -100,6 +109,7 @@ class TestDManV3Validation:
         """Test that mismatched lengths raises ValueError."""
         with pytest.raises(ValueError, match="must have the same length"):
             DManV3ControllerConfig(
+                id="test",
                 connector_name="binance",
                 trading_pair="BTC-USDT",
                 dca_spreads="0.001,0.018,0.15,0.25",
@@ -109,6 +119,7 @@ class TestDManV3Validation:
     def test_empty_dca_amounts_pct_uses_default(self):
         """Test that empty dca_amounts_pct uses default values."""
         config = DManV3ControllerConfig(
+            id="test",
             connector_name="binance",
             trading_pair="BTC-USDT",
             dca_spreads="0.001,0.018,0.15,0.25",
