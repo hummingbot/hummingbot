@@ -98,6 +98,47 @@ class TestMarketMakingControllerBase(IsolatedAsyncioWrapperTestCase):
 
         self.assertIsNone(result)
 
+    def test_create_actions_proposal_skips_invalid_reference_price(self):
+        self.mock_controller_config.connector_name = "binance"
+        for reference_price in ("0", "NaN", "Infinity", "-1"):
+            with self.subTest(reference_price=reference_price):
+                controller = MarketMakingControllerBase(
+                    config=self.mock_controller_config,
+                    market_data_provider=self.mock_market_data_provider,
+                    actions_queue=self.mock_actions_queue
+                )
+                controller.processed_data = {
+                    "reference_price": Decimal(reference_price), "spread_multiplier": Decimal("1")}
+                controller.executors_info = []
+
+                with patch.object(controller, "get_executor_config") as executor_config_mock:
+                    with patch.object(controller, "check_position_rebalance") as rebalance_mock:
+                        actions = controller.create_actions_proposal()
+
+                self.assertEqual([], actions)
+                executor_config_mock.assert_not_called()
+                rebalance_mock.assert_not_called()
+
+    def test_create_actions_proposal_warns_once_per_invalid_reference_price_period(self):
+        self.controller.executors_info = []
+        valid_data = {"reference_price": Decimal("100"), "spread_multiplier": Decimal("1")}
+        invalid_data = {"reference_price": Decimal("0"), "spread_multiplier": Decimal("1")}
+
+        with patch.object(MarketMakingControllerBase, "logger") as logger_mock:
+            with patch.object(self.controller, "get_executor_config", return_value=None):
+                self.controller.processed_data = invalid_data
+                self.controller.create_actions_proposal()
+                self.controller.create_actions_proposal()
+                self.assertEqual(1, logger_mock.return_value.warning.call_count)
+
+                self.controller.processed_data = valid_data
+                self.controller.create_actions_proposal()
+                self.assertEqual(1, logger_mock.return_value.warning.call_count)
+
+                self.controller.processed_data = invalid_data
+                self.controller.create_actions_proposal()
+                self.assertEqual(2, logger_mock.return_value.warning.call_count)
+
     def test_validate_order_type(self):
         for order_type_name in OrderType.__members__:
             self.assertEqual(

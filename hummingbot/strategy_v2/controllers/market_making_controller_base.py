@@ -217,6 +217,7 @@ class MarketMakingControllerBase(ControllerBase):
     def __init__(self, config: MarketMakingControllerConfigBase, *args, **kwargs):
         super().__init__(config, *args, **kwargs)
         self.config = config
+        self._invalid_reference_price_logged = False
         self.market_data_provider.initialize_rate_sources([ConnectorPair(
             connector_name=config.connector_name, trading_pair=config.trading_pair)])
 
@@ -234,6 +235,18 @@ class MarketMakingControllerBase(ControllerBase):
         Create actions proposal based on the current state of the controller.
         """
         create_actions = []
+
+        # Nothing can be priced until the reference price is a positive, finite number
+        reference_price = self.processed_data.get("reference_price")
+        if not self._is_positive_finite_decimal(reference_price):
+            if not self._invalid_reference_price_logged:
+                self.logger().warning(
+                    f"Skipping executor creation for {self.config.connector_name} {self.config.trading_pair}: "
+                    f"invalid reference_price={reference_price}. Waiting for a valid price."
+                )
+                self._invalid_reference_price_logged = True
+            return create_actions
+        self._invalid_reference_price_logged = False
 
         # Check if we need to rebalance position first
         position_rebalance_action = self.check_position_rebalance()
