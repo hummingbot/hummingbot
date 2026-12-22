@@ -1,5 +1,5 @@
 import time
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import List, Optional, Tuple
 
 import pandas_ta as ta  # noqa: F401
@@ -104,7 +104,11 @@ class DManV3ControllerConfig(DirectionalTradingControllerConfigBase):
         elif v is None:
             return [Decimal('1.0') / len(spreads) for _ in spreads]
         else:
-            amounts = v
+            # entries can be numbers or quoted numbers (e.g. a YAML list of strings)
+            try:
+                amounts = [Decimal(str(val)) for val in v]
+            except InvalidOperation:
+                raise ValueError(f"dca_amounts_pct must contain only numbers, got {v}")
 
         if len(amounts) != len(spreads):
             raise ValueError("Amounts and spreads must have the same length")

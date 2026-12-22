@@ -1,4 +1,4 @@
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import List, Optional
 
 import pandas_ta as ta  # noqa: F401
@@ -59,7 +59,11 @@ class DManMakerV2Config(MarketMakingControllerConfigBase):
         if isinstance(v, str):
             amounts = [float(x.strip()) for x in v.split(',')]
         elif isinstance(v, list):
-            amounts = v
+            # entries can be numbers or quoted numbers (e.g. a YAML list of strings)
+            try:
+                amounts = [Decimal(str(x)) for x in v]
+            except InvalidOperation:
+                raise ValueError(f"dca_amounts must contain only numbers, got {v}")
         else:
             return v
 
