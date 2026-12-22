@@ -367,15 +367,23 @@ class LPRebalancer(ControllerBase):
         # Skipping the swap is the right response because the position is then
         # sized from the balance that is actually present, which differs from
         # the target by less than min_autoswap_quote.
+        #
+        # That only holds when the other token is not short as well. With both
+        # tokens in deficit and at least one of them a real gap, dropping the
+        # small one would leave a single deficit to be "funded" by selling a
+        # token that is itself below its requested amount, so both deficits are
+        # kept and the both-in-deficit branch below reports them.
         base_deficit_quote = base_deficit * current_price
-        if Decimal("0") < base_deficit_quote < self.config.min_autoswap_quote:
+        underfunded = (base_deficit > 0 and quote_deficit > 0
+                       and max(base_deficit_quote, quote_deficit) >= self.config.min_autoswap_quote)
+        if not underfunded and Decimal("0") < base_deficit_quote < self.config.min_autoswap_quote:
             self.logger().info(
                 f"Autoswap: ignoring a {base_deficit:.9f} {self._base_token} deficit "
                 f"(~{base_deficit_quote:.6f} {self._quote_token}, below the "
                 f"{self.config.min_autoswap_quote} floor) - rounding, not a funding gap"
             )
             base_deficit = Decimal("0")
-        if Decimal("0") < quote_deficit < self.config.min_autoswap_quote:
+        if not underfunded and Decimal("0") < quote_deficit < self.config.min_autoswap_quote:
             self.logger().info(
                 f"Autoswap: ignoring a {quote_deficit:.9f} {self._quote_token} deficit "
                 f"(below the {self.config.min_autoswap_quote} floor) - rounding, not a funding gap"
@@ -765,7 +773,8 @@ class LPRebalancer(ControllerBase):
                 self.logger().debug(f"Could not read {token} balance while sizing: {e}")
                 continue
             if native_currency and token.upper() == native_currency:
-                available -= native_buffer
+                # a balance below the reserve leaves nothing to deposit, never a negative amount
+                available = max(Decimal("0"), available - native_buffer)
             shortfall = amount - available
             if shortfall <= 0:
                 continue
@@ -810,6 +819,11 @@ class LPRebalancer(ControllerBase):
         # Calculate amounts based on final side
         base_amt, quote_amt = self._calculate_amounts(side, current_price)
         base_amt, quote_amt = self._fit_amounts_to_balance(base_amt, quote_amt, current_price)
+        if base_amt <= 0 and quote_amt <= 0:
+            self.logger().warning(
+                f"Nothing to deposit after sizing to the wallet (base={base_amt}, quote={quote_amt}) - skipping"
+            )
+            return None
 
         # Calculate limit prices for auto-close
         threshold = self.config.rebalance_threshold_pct / Decimal("100")

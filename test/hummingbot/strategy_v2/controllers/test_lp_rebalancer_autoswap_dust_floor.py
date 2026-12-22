@@ -181,6 +181,54 @@ class TestLPRebalancerAutoswapDustFloor(TestCase):
         # the non-native token is fitted to its whole balance, no reserve is taken from it
         self.assertEqual((base, quote), (Decimal("0"), Decimal("574.999944")))
 
+    def test_native_balance_below_the_reserve_never_sizes_negative(self):
+        """0.003 SOL against a 0.005 reserve: nothing is left to deposit, not -0.002."""
+        controller = self._make_controller(
+            base_balance="0.003", quote_balance="1000", native_buffer="0.005")
+        base, quote = controller._fit_amounts_to_balance(
+            Decimal("0.004"), Decimal("500"), Decimal("100"))
+        self.assertEqual((base, quote), (Decimal("0"), Decimal("500")))
+
+    def test_native_balance_below_the_reserve_still_builds_a_valid_config(self):
+        controller = self._make_controller(
+            base_balance="0.003", quote_balance="1000", native_buffer="0.005",
+            side=TradeType.RANGE)
+        controller._calculate_amounts = lambda _side, _price: (Decimal("0.004"), Decimal("500"))
+        config = controller._create_executor_config(TradeType.RANGE)
+        self.assertEqual(config.base_amount, Decimal("0"))
+        self.assertEqual(config.quote_amount, Decimal("500"))
+
+    def test_position_sized_down_to_nothing_is_skipped(self):
+        """A native-only request the reserve swallows whole opens no position and does not raise."""
+        controller = self._make_controller(
+            base_balance="0.003", quote_balance="0", native_buffer="0.005",
+            side=TradeType.SELL, position_offset_pct=Decimal("0.01"))
+        controller._calculate_amounts = lambda _side, _price: (Decimal("0.004"), Decimal("0"))
+        self.assertIsNone(controller._create_executor_config(TradeType.SELL))
+
+    # -- a dust deficit beside a real one is not a surplus --------------------
+
+    def test_dust_deficit_beside_a_real_deficit_does_not_swap(self):
+        """RANGE needs 2.875 SOL + 287.5 USDC; the wallet has 1 SOL and 287.2 USDC.
+
+        The 0.3 USDC gap is below the floor, but ignoring it would buy 1.875 SOL
+        with USDC that is already short, leaving the quote leg ~188 USDC under.
+        """
+        controller = self._make_controller(
+            base_balance="1", quote_balance="287.2", side=TradeType.RANGE)
+        self.assertIsNone(controller._check_autoswap_needed(TradeType.RANGE, Decimal("100")))
+        controller = self._make_controller(
+            base_balance="2.874", quote_balance="100", side=TradeType.RANGE)
+        self.assertIsNone(controller._check_autoswap_needed(TradeType.RANGE, Decimal("100")))
+
+    def test_dust_deficits_in_both_tokens_produce_no_swap(self):
+        controller = self._make_controller(
+            base_balance="2.874", quote_balance="287.2", side=TradeType.RANGE)
+        self.assertIsNone(controller._check_autoswap_needed(TradeType.RANGE, Decimal("100")))
+        base, quote = controller._fit_amounts_to_balance(
+            Decimal("2.875"), Decimal("287.5"), Decimal("100"))
+        self.assertEqual((base, quote), (Decimal("2.874"), Decimal("287.2")))
+
     def test_default_floor_is_one_quote_unit(self):
         config = LPRebalancerConfig(
             id="test",
