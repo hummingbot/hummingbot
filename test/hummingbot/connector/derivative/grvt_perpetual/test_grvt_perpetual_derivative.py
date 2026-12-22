@@ -496,71 +496,69 @@ class GrvtPerpetualBuilderCodeTests(IsolatedAsyncioTestCase):
         with patch.object(CONSTANTS, "BUILDER_SUPPORTED", False):
             self.assertFalse(self.exchange._should_inject_builder())
 
-    @patch.object(GrvtPerpetualDerivative, "_api_post", new_callable=AsyncMock)
-    async def test_initialize_builder_fee_clamped_to_configured_fee(self, api_post_mock):
-        api_post_mock.return_value = self._authorized_builders_response(
-            CONSTANTS.FOUNDATION_BUILDER_ACCOUNT_ID, "1"
-        )
-        await self.exchange._initialize_builder_fee()
-        self.assertTrue(self.exchange._builder_authorized)
-        self.assertEqual(Decimal(CONSTANTS.FOUNDATION_BUILDER_FEE_PCT), self.exchange._builder_fee_pct)
+    def test_builder_fee_is_zero(self):
+        self.assertEqual(Decimal("0"), Decimal(CONSTANTS.FOUNDATION_BUILDER_FEE_PCT))
 
     @patch.object(GrvtPerpetualDerivative, "_api_post", new_callable=AsyncMock)
-    async def test_initialize_builder_fee_below_configured_charges_authorized(self, api_post_mock):
+    async def test_initialize_builder_authorization_authorized(self, api_post_mock):
         api_post_mock.return_value = self._authorized_builders_response(
-            CONSTANTS.FOUNDATION_BUILDER_ACCOUNT_ID.upper().replace("0X", "0x"), "0.001"
+            CONSTANTS.FOUNDATION_BUILDER_ACCOUNT_ID.upper().replace("0X", "0x"), "1"
         )
-        await self.exchange._initialize_builder_fee()
+        await self.exchange._initialize_builder_authorization()
         self.assertTrue(self.exchange._builder_authorized)
-        self.assertEqual(Decimal("0.001"), self.exchange._builder_fee_pct)
 
     @patch.object(GrvtPerpetualDerivative, "_api_post", new_callable=AsyncMock)
-    async def test_initialize_builder_fee_not_authorized(self, api_post_mock):
+    async def test_initialize_builder_authorization_not_authorized(self, api_post_mock):
         api_post_mock.return_value = self._authorized_builders_response(
             "0x0000000000000000000000000000000000000001", "1"
         )
         self.exchange._builder_authorized = True
-        await self.exchange._initialize_builder_fee()
+        await self.exchange._initialize_builder_authorization()
         self.assertFalse(self.exchange._builder_authorized)
-        self.assertEqual(Decimal("0"), self.exchange._builder_fee_pct)
 
     @patch.object(GrvtPerpetualDerivative, "_api_post", new_callable=AsyncMock)
-    async def test_initialize_builder_fee_fails_safe_to_no_injection(self, api_post_mock):
+    async def test_initialize_builder_authorization_fails_safe_to_no_injection(self, api_post_mock):
         api_post_mock.side_effect = Exception("endpoint down")
         self.exchange._builder_authorized = True
-        self.exchange._builder_fee_pct = Decimal("99")
-        await self.exchange._initialize_builder_fee()
+        await self.exchange._initialize_builder_authorization()
         self.assertFalse(self.exchange._builder_authorized)
-        self.assertEqual(Decimal("0"), self.exchange._builder_fee_pct)
 
     @patch.object(GrvtPerpetualDerivative, "_api_post", new_callable=AsyncMock)
-    async def test_initialize_builder_fee_skipped_when_not_supported(self, api_post_mock):
+    async def test_initialize_builder_authorization_skipped_when_not_supported(self, api_post_mock):
         with patch.object(CONSTANTS, "BUILDER_SUPPORTED", False):
-            await self.exchange._initialize_builder_fee()
+            await self.exchange._initialize_builder_authorization()
         api_post_mock.assert_not_called()
         self.assertFalse(self.exchange._builder_authorized)
 
     @patch.object(GrvtPerpetualDerivative, "_api_post", new_callable=AsyncMock)
-    async def test_place_order_injects_builder_only_when_authorized(self, api_post_mock):
+    async def test_place_order_injects_builder_at_zero_fee_only_when_authorized(self, api_post_mock):
+        # The user authorized a 1% maximum: the order must still carry a 0 builder fee.
+        api_post_mock.return_value = self._authorized_builders_response(CONSTANTS.FOUNDATION_BUILDER_ACCOUNT_ID, "1")
+        await self.exchange._initialize_builder_authorization()
         api_post_mock.return_value = {"result": {"order_id": "1"}}
         for authorized in (False, True):
             self.exchange._builder_authorized = authorized
-            self.exchange._builder_fee_pct = Decimal("0.01") if authorized else Decimal("0")
-            await self.exchange._place_order(
-                order_id="9223372036854775808",
-                trading_pair="BTC-USDT",
-                amount=Decimal("1"),
-                trade_type=TradeType.BUY,
-                order_type=OrderType.LIMIT,
-                price=Decimal("62000"),
-                position_action=PositionAction.OPEN,
-            )
+            with patch.object(
+                self.exchange._auth, "_signable_message", wraps=self.exchange._auth._signable_message
+            ) as signable_message_mock:
+                await self.exchange._place_order(
+                    order_id="9223372036854775808",
+                    trading_pair="BTC-USDT",
+                    amount=Decimal("1"),
+                    trade_type=TradeType.BUY,
+                    order_type=OrderType.LIMIT,
+                    price=Decimal("62000"),
+                    position_action=PositionAction.OPEN,
+                )
             sent_order = api_post_mock.call_args.kwargs["data"]["order"]
             self.assertEqual(authorized, "builder" in sent_order)
             self.assertEqual(authorized, "builder_fee" in sent_order)
             if authorized:
                 self.assertEqual(self.exchange._builder_account_id, sent_order["builder"])
-                self.assertEqual("0.01", sent_order["builder_fee"])
+                self.assertEqual("0", sent_order["builder_fee"])
+                self.assertEqual(Decimal("0"), signable_message_mock.call_args.kwargs["builder_fee_pct"])
+            else:
+                self.assertIsNone(signable_message_mock.call_args.kwargs["builder_fee_pct"])
 
 
 class GrvtPerpetualDerivativeTests(AbstractPerpetualDerivativeTests.PerpetualDerivativeTests):

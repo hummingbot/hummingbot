@@ -72,12 +72,12 @@ class GrvtPerpetualAuthTests(IsolatedAsyncioTestCase):
                 order_type=OrderType.LIMIT_MAKER,
                 reduce_only=False,
                 builder=builder,
-                builder_fee_pct=Decimal("0.01"),
+                builder_fee_pct=Decimal("0"),
             )
 
         order = payload["order"]
         self.assertEqual(builder.lower(), order["builder"])
-        self.assertEqual("0.01", order["builder_fee"])
+        self.assertEqual("0", order["builder_fee"])
         message_data = {
             "subAccountID": 123456,
             "isMarket": False,
@@ -93,7 +93,7 @@ class GrvtPerpetualAuthTests(IsolatedAsyncioTestCase):
                 }
             ],
             "builder": builder.lower(),
-            "builderFee": 100,  # 0.01% * 10_000
+            "builderFee": 0,
             "nonce": 7,
             "expiration": int(order["signature"]["expiration"]),
         }

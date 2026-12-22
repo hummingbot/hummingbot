@@ -65,7 +65,6 @@ class GrvtPerpetualDerivative(PerpetualDerivativePyBase):
         self.real_time_balance_update = False
         self._builder_account_id: str = CONSTANTS.FOUNDATION_BUILDER_ACCOUNT_ID.lower()
         self._builder_authorized: bool = False
-        self._builder_fee_pct: Decimal = Decimal("0")
         super().__init__(balance_asset_limit=balance_asset_limit, rate_limits_share_pct=rate_limits_share_pct)
 
     @property
@@ -215,7 +214,7 @@ class GrvtPerpetualDerivative(PerpetualDerivativePyBase):
     async def start_network(self):
         await super().start_network()
         if self._trading_required:
-            await self._initialize_builder_fee()
+            await self._initialize_builder_authorization()
 
     def _should_inject_builder(self) -> bool:
         """Builder attribution applies only when the user has authorized the Foundation builder on
@@ -223,10 +222,11 @@ class GrvtPerpetualDerivative(PerpetualDerivativePyBase):
         (BUILDER_ORDER_BUILDER_NOT_AUTHORIZED)."""
         return CONSTANTS.BUILDER_SUPPORTED and self._builder_authorized
 
-    async def _initialize_builder_fee(self) -> None:
+    async def _initialize_builder_authorization(self) -> None:
         """Resolve builder authorization once at startup: inject the builder code only if the user
-        has authorized the Foundation builder, at min(authorized max, hardcoded fee). Fails safe to
-        no injection (unlike Hyperliquid, GRVT rejects unauthorized builder attribution outright)."""
+        has authorized the Foundation builder. The code is sent for volume attribution only, always
+        at a 0 builder fee, whatever maximum the user authorized. Fails safe to no injection
+        (unlike Hyperliquid, GRVT rejects unauthorized builder attribution outright)."""
         if not CONSTANTS.BUILDER_SUPPORTED:
             return
         try:
@@ -235,24 +235,14 @@ class GrvtPerpetualDerivative(PerpetualDerivativePyBase):
                 data={},
                 is_auth_required=True,
             )
-            authorized = {
-                str(entry["builder_account_id"]).lower(): Decimal(str(entry["max_futures_fee_rate"]))
-                for entry in response.get("results", [])
-            }
+            authorized = {str(entry["builder_account_id"]).lower() for entry in response.get("results", [])}
         except Exception:
             self.logger().exception(
                 "Could not query authorized GRVT builders; omitting the builder code this session."
             )
             self._builder_authorized = False
-            self._builder_fee_pct = Decimal("0")
             return
-        max_authorized_fee_pct = authorized.get(self._builder_account_id)
-        if max_authorized_fee_pct is None:
-            self._builder_authorized = False
-            self._builder_fee_pct = Decimal("0")
-            return
-        self._builder_authorized = True
-        self._builder_fee_pct = min(max_authorized_fee_pct, Decimal(CONSTANTS.FOUNDATION_BUILDER_FEE_PCT))
+        self._builder_authorized = self._builder_account_id in authorized
 
     async def _make_trading_rules_request(self) -> Any:
         return await self._make_trading_pairs_request()
@@ -395,7 +385,7 @@ class GrvtPerpetualDerivative(PerpetualDerivativePyBase):
             order_type=order_type,
             reduce_only=position_action == PositionAction.CLOSE,
             builder=self._builder_account_id if inject_builder else None,
-            builder_fee_pct=self._builder_fee_pct if inject_builder else None,
+            builder_fee_pct=Decimal(CONSTANTS.FOUNDATION_BUILDER_FEE_PCT) if inject_builder else None,
         )
         response = await self._api_post(
             path_url=CONSTANTS.CREATE_ORDER_PATH_URL,
