@@ -533,7 +533,6 @@ class BinancePerpetualDerivative(PerpetualDerivativePyBase):
             if delay > 0:
                 await self._sleep(delay)
             self._balance_refresh_requested = False
-            self._last_balance_refresh_timestamp = time.monotonic()
             try:
                 await self._update_balances()
                 failures = 0
@@ -548,6 +547,10 @@ class BinancePerpetualDerivative(PerpetualDerivativePyBase):
                 )
                 if failures <= self.BALANCE_REFRESH_MAX_RETRIES:
                     self._balance_refresh_requested = True
+            finally:
+                # Measured from the end of the request: _update_balances may first wait for a periodic poll
+                # holding the lock, and the interval must separate the requests, not the attempts to start them.
+                self._last_balance_refresh_timestamp = time.monotonic()
 
     async def stop_network(self):
         if self._balance_refresh_task is not None:

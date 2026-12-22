@@ -1366,6 +1366,33 @@ class BinancePerpetualDerivativeUnitTest(IsolatedAsyncioWrapperTestCase):
         self.assertGreater(trailing_refresh_delay, 0)
         self.assertLessEqual(trailing_refresh_delay, CONSTANTS.BALANCE_REFRESH_MIN_INTERVAL)
 
+    async def test_trailing_balance_refresh_interval_is_measured_after_waiting_for_the_lock(self):
+        self._simulate_trading_rules_initialized()
+        min_interval = 0.05
+        self.exchange._api_get = AsyncMock(return_value={
+            "assets": [{"asset": "USDT", "availableBalance": "90", "walletBalance": "100"}]})
+        self.exchange._sleep = AsyncMock()
+        for order_id in ("OID1", "OID2"):
+            self._start_tracking_order(order_id)
+
+        with patch.object(CONSTANTS, "BALANCE_REFRESH_MIN_INTERVAL", min_interval):
+            # A periodic poll holds the lock for longer than the minimum interval
+            await self.exchange._balance_update_lock.acquire()
+            await self.exchange._process_user_stream_event(self._get_order_trade_update_event("OID1", "CANCELED"))
+            refresh_task = self.exchange._balance_refresh_task
+            await asyncio.sleep(min_interval * 2)
+            self.exchange._api_get.assert_not_awaited()
+            await self.exchange._process_user_stream_event(self._get_order_trade_update_event("OID2", "CANCELED"))
+            self.exchange._balance_update_lock.release()
+            await refresh_task
+
+        self.assertEqual(2, self.exchange._api_get.await_count)
+        # The trailing request does not follow the first one immediately
+        self.assertEqual(1, self.exchange._sleep.await_count)
+        trailing_refresh_delay = self.exchange._sleep.await_args.args[0]
+        self.assertGreater(trailing_refresh_delay, min_interval * 0.5)
+        self.assertLessEqual(trailing_refresh_delay, min_interval)
+
     async def test_sustained_order_updates_trigger_bounded_number_of_balance_refreshes(self):
         self._simulate_trading_rules_initialized()
         min_interval = 0.05
