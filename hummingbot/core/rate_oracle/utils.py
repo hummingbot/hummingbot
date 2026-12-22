@@ -7,9 +7,13 @@ from hummingbot.connector.utils import combine_to_hb_trading_pair, split_hb_trad
 # equivalent tokens map, as in ``hyperliquid:USOL``.
 EQUIVALENT_TOKEN_SCOPE_DELIMITER = ":"
 
+# A paper trade connector is named after the connector it simulates, plus this suffix.
+PAPER_TRADE_SUFFIX = "_paper_trade"
+
 # Tokens that are the same asset, in the same units, as another token. The key is a
 # token symbol and the value is the asset it stands for. A key can be scoped to one
-# connector (``hyperliquid:USOL``), in which case it only applies there.
+# connector (``hyperliquid:USOL``), in which case it only applies there and on the paper
+# trade version of that connector.
 #
 # USD maps to USDT because exchanges quote almost exclusively against USDT, so a
 # balance denominated in USD (e.g. perpetual collateral) is priced using the USDT
@@ -65,6 +69,10 @@ def validate_equivalent_tokens(equivalent_tokens: Dict[str, str]) -> Dict[str, s
         if not token or (delimiter and not scope):
             raise ValueError(f"equivalent_tokens entry '{raw_key}: {raw_value}' has an invalid key: expected a token "
                              f"symbol, or <connector>{EQUIVALENT_TOKEN_SCOPE_DELIMITER}<token symbol>")
+        if scope.endswith(PAPER_TRADE_SUFFIX):
+            live_key = f"{scope.removesuffix(PAPER_TRADE_SUFFIX)}{delimiter}{token}"
+            raise ValueError(f"equivalent_tokens entry '{raw_key}: {raw_value}' names a paper trade connector. "
+                             f"Use '{live_key}', which also applies to paper trading")
         if not value or EQUIVALENT_TOKEN_SCOPE_DELIMITER in value:
             raise ValueError(f"equivalent_tokens entry '{raw_key}: {raw_value}' has an invalid value: expected the "
                              f"symbol of the asset that {token} stands for")
@@ -100,10 +108,12 @@ def normalize_token_symbol(token_symbol: str, connector_name: Optional[str] = No
     example USD and USDT resolve to the same asset, and so do WETH and ETH.
 
     An entry scoped to ``connector_name`` wins over an unscoped one. Without a connector
-    name only unscoped entries apply.
+    name only unscoped entries apply. A paper trade connector uses the entries of the
+    connector it simulates.
     """
     if connector_name is not None:
-        scoped = EQUIVALENT_TOKENS.get(f"{connector_name}{EQUIVALENT_TOKEN_SCOPE_DELIMITER}{token_symbol}")
+        live_connector_name = connector_name.removesuffix(PAPER_TRADE_SUFFIX)
+        scoped = EQUIVALENT_TOKENS.get(f"{live_connector_name}{EQUIVALENT_TOKEN_SCOPE_DELIMITER}{token_symbol}")
         if scoped is not None:
             return scoped
     return EQUIVALENT_TOKENS.get(token_symbol, token_symbol)

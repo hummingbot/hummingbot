@@ -9,6 +9,7 @@ import yaml
 import hummingbot.core.rate_oracle.utils as rate_oracle_utils
 from hummingbot.client.config import config_helpers
 from hummingbot.client.config.client_config_map import GlobalTokenConfigMap
+from hummingbot.client.settings import AllConnectorSettings
 from hummingbot.core.data_type.trade_fee import AddedToCostTradeFee, TokenAmount
 from hummingbot.core.rate_oracle.utils import (
     DEFAULT_EQUIVALENT_TOKENS,
@@ -43,6 +44,10 @@ class EquivalentTokensTest(TestCase):
         self.assertEqual("SOL", normalize_token_symbol("USOL", "hyperliquid"))
         self.assertEqual("USOL", normalize_token_symbol("USOL", "binance"))
         self.assertEqual("USOL", normalize_token_symbol("USOL"))
+
+    def test_scoped_entry_applies_on_the_paper_trade_version_of_its_connector(self):
+        self.assertEqual("SOL", normalize_token_symbol("USOL", "hyperliquid_paper_trade"))
+        self.assertEqual("USOL", normalize_token_symbol("USOL", "binance_paper_trade"))
 
     def test_scoped_entry_wins_over_an_unscoped_entry(self):
         equivalent_tokens = {"ABC": "XYZ", "kucoin:ABC": "OTHER"}
@@ -171,6 +176,15 @@ class GlobalTokenConfigEquivalentTokensTest(TestCase):
             GlobalTokenConfigMap(equivalent_tokens={"not_a_connector:USOL": "SOL"})
         self.assertIn("names an unknown connector: not_a_connector", str(context.exception))
 
+    def test_rejects_a_paper_trade_connector_before_and_after_it_is_registered(self):
+        settings = dict(AllConnectorSettings.get_connector_settings())
+        registered = {**settings, "hyperliquid_paper_trade": settings["hyperliquid"]}
+        for connector_settings in (settings, registered):
+            with patch.object(AllConnectorSettings, "all_connector_settings", connector_settings):
+                with self.assertRaises(ValueError) as context:
+                    GlobalTokenConfigMap(equivalent_tokens={"hyperliquid_paper_trade:USOL": "SOL"})
+            self.assertIn("Use 'hyperliquid:USOL', which also applies to paper trading", str(context.exception))
+
     def test_rejects_a_chained_entry(self):
         with self.assertRaises(ValueError) as context:
             GlobalTokenConfigMap(equivalent_tokens={"A": "B", "B": "C"})
@@ -291,6 +305,9 @@ class EquivalentTokensConsumersTest(TestCase):
     def test_require_interchangeable_pairs_uses_the_connector_scope(self):
         require_interchangeable_pairs("maker", "USOL-USDC", "taker", "SOL-USDT",
                                       connector_name="hyperliquid", other_connector_name="binance")
+        require_interchangeable_pairs("maker", "USOL-USDC", "taker", "SOL-USDT",
+                                      connector_name="hyperliquid_paper_trade",
+                                      other_connector_name="binance_paper_trade")
         with self.assertRaises(ValueError) as context:
             require_interchangeable_pairs("maker", "USOL-USDC", "taker", "SOL-USDT",
                                           connector_name="kucoin", other_connector_name="binance")
