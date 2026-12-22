@@ -96,6 +96,7 @@ class FundingRateArbitrage(StrategyV2Base):
         super().__init__(connectors, config)
         self.config = config
         self.active_funding_arbitrages = {}
+        self.stopping_funding_arbitrages = set()
         self.stopped_funding_arbitrages = {token: [] for token in self.config.tokens}
 
     def start(self, clock: Clock, timestamp: float) -> None:
@@ -254,6 +255,12 @@ class FundingRateArbitrage(StrategyV2Base):
                 executors=self.get_all_executors(),
                 filter_func=lambda x: x.id in funding_arbitrage_info["executors_ids"]
             )
+            if token in self.stopping_funding_arbitrages:
+                # Stop actions were already sent: keep the token blocked from re-entry until the old executors
+                # have finished closing, then release it.
+                if not any(executor.is_active for executor in executors):
+                    tokens_to_remove.append(token)
+                continue
             funding_payments_pnl = sum(funding_payment.amount for funding_payment in funding_arbitrage_info["funding_payments"])
             executors_pnl = sum(executor.net_pnl_quote for executor in executors)
             take_profit_condition = executors_pnl + funding_payments_pnl > self.config.profitability_to_take_profit * self.config.position_size_quote
@@ -267,14 +274,15 @@ class FundingRateArbitrage(StrategyV2Base):
                 self.logger().info("Take profit profitability reached, stopping executors")
                 self.stopped_funding_arbitrages[token].append(funding_arbitrage_info)
                 stop_executor_actions.extend([StopExecutorAction(executor_id=executor.id) for executor in executors])
-                tokens_to_remove.append(token)
+                self.stopping_funding_arbitrages.add(token)
             elif current_funding_condition:
                 self.logger().info("Funding rate difference reached for stop loss, stopping executors")
                 self.stopped_funding_arbitrages[token].append(funding_arbitrage_info)
                 stop_executor_actions.extend([StopExecutorAction(executor_id=executor.id) for executor in executors])
-                tokens_to_remove.append(token)
+                self.stopping_funding_arbitrages.add(token)
         for token in tokens_to_remove:
             self.active_funding_arbitrages.pop(token, None)
+            self.stopping_funding_arbitrages.discard(token)
         return stop_executor_actions
 
     def did_complete_funding_payment(self, funding_payment_completed_event: FundingPaymentCompletedEvent):
