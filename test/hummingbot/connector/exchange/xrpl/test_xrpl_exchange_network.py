@@ -491,6 +491,24 @@ class TestXRPLExchangeNetwork(XRPLExchangeTestBase, IsolatedAsyncioTestCase):
         )
         self.assertEqual(result, "USDC.GH")
 
+    def test_get_token_symbol_from_custom_market_with_dashless_name(self):
+        """Custom market whose name is not BASE-QUOTE keeps the token's own code."""
+        from hummingbot.connector.exchange.xrpl.xrpl_utils import XRPLMarket
+
+        custom_market = XRPLMarket(
+            base="XRP",
+            quote="USDC",
+            base_issuer="",
+            quote_issuer="rcEGREd8NmkKRE8GE424sksyt1tJVFZwu",
+        )
+        self.connector._custom_markets["GHUSDC"] = custom_market
+
+        result = self.connector.get_token_symbol_from_all_markets(
+            "USDC", "rcEGREd8NmkKRE8GE424sksyt1tJVFZwu"
+        )
+        self.assertEqual(result, "USDC")
+        self.assertIsNone(self.connector._make_xrpl_trading_pairs_request()["GHUSDC"].trading_pair_symbol)
+
     def test_get_token_symbol_not_found(self):
         """Unknown code+issuer returns None."""
         result = self.connector.get_token_symbol_from_all_markets("INVALID", "invalid_issuer")

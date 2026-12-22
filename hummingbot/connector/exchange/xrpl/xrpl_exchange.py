@@ -2982,13 +2982,15 @@ class XrplExchange(ExchangePyBase):
 
         # Merge default markets with custom markets
         for k, v in self._custom_markets.items():
+            # The market name is only usable as the alias when it has the BASE-QUOTE shape
+            key_is_trading_pair = len(k.split("-")) == 2 and all(k.split("-"))
             if isinstance(v, XRPLMarket):
-                if v.trading_pair_symbol is None:
+                if v.trading_pair_symbol is None and key_is_trading_pair:
                     v = v.model_copy(update={"trading_pair_symbol": k})
                 loaded_markets[k] = v
             elif isinstance(v, dict):
                 v_copy = dict(v)
-                if "trading_pair_symbol" not in v_copy or v_copy["trading_pair_symbol"] is None:
+                if v_copy.get("trading_pair_symbol") is None and key_is_trading_pair:
                     v_copy["trading_pair_symbol"] = k
                 loaded_markets[k] = XRPLMarket(**v_copy)
             else:
