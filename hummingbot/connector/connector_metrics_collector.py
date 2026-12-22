@@ -105,7 +105,8 @@ class _PendingVolume(NamedTuple):
     label: str
     trading_pair: str
     quote_volume: Decimal
-    price: Decimal
+    # The same volume in base, used when only the base token has a conversion rate.
+    base_volume: Decimal
 
 
 class TradeVolumeMetricCollector(MetricsCollector):
@@ -216,7 +217,7 @@ class TradeVolumeMetricCollector(MetricsCollector):
         from_base_conversion_pair = combine_to_hb_trading_pair(base=trade_base, quote=self._valuation_token)
         rate = await self._rate_provider.stored_or_live_rate(from_base_conversion_pair)
         if rate is not None:
-            return pending.quote_volume / pending.price * rate
+            return pending.base_volume * rate
 
         self.logger().warning(f"Could not find a conversion rate using Rate Oracle for any of the pairs "
                               f"{from_quote_conversion_pair} or {from_base_conversion_pair}; "
@@ -253,7 +254,7 @@ class TradeVolumeMetricCollector(MetricsCollector):
             label=label,
             trading_pair=event.trading_pair,
             quote_volume=event.amount * event.price,
-            price=event.price,
+            base_volume=event.amount,
         ))
 
     def _register_lp_removed_event(self, event: RangePositionLiquidityRemovedEvent):
@@ -282,5 +283,6 @@ class TradeVolumeMetricCollector(MetricsCollector):
             label=label,
             trading_pair=event.trading_pair,
             quote_volume=quote_volume,
-            price=event.mid_price,
+            # mid_price is positive here: lp_position_volume_quote rejects any other.
+            base_volume=quote_volume / event.mid_price,
         ))

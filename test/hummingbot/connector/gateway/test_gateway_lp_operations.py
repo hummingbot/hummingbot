@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
@@ -273,6 +274,42 @@ class GatewayVolumeLabelTest(unittest.IsolatedAsyncioTestCase):
             TradeType.BUY, "oid", "SOL-USDC", Decimal("1"), Decimal("100"), dex_name="raydium/clmm")
 
         self.assertEqual("raydium/clmm", self.connector.order_protocol("oid"))
+
+    async def test_slow_pool_read_does_not_hold_up_the_status_poll(self):
+        self.connector._execute_with_retry = AsyncMock(return_value={
+            "signature": "sig",
+            "status": 1,
+            "data": {"poolAddress": "POOL", "baseFeeAmountCollected": 0.1, "quoteFeeAmountCollected": 0.2},
+        })
+        pool_read_cancelled = asyncio.Event()
+
+        async def slow_pool_info(*args, **kwargs):
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                pool_read_cancelled.set()
+                raise
+
+        self.connector.get_pool_info_by_address = slow_pool_info
+        self.connector.CLOSE_POOL_RATE_TIMEOUT = 0.01
+
+        await self.connector._clmm_close_position(
+            TradeType.RANGE, "oid", "SOL-USDC", "POS", dex_name="meteora", trading_type="clmm")
+        order = self.connector._order_tracker.fetch_order("oid")
+        order.current_state = OrderState.FILLED
+        order.get_exchange_order_id = AsyncMock(return_value="sig")
+        with patch.object(GatewayBase, "update_order_status", AsyncMock()):
+            with self.assertLogs(Gateway.logger(), level="WARNING") as logs:
+                await asyncio.wait_for(self.connector.update_order_status([order]), timeout=2)
+
+        self.assertTrue(pool_read_cancelled.is_set())
+        self.assertTrue(any("its volume is not reported" in line for line in logs.output))
+        # The close itself is still reported, without a fee rate.
+        event_tag, event = self.connector.trigger_event.call_args[0]
+        self.assertEqual(MarketEvent.RangePositionLiquidityRemoved, event_tag)
+        self.assertIsNone(event.fee_pct)
+        self.assertEqual(Decimal("0.1"), event.base_fee)
+        self.assertNotIn("oid", self.connector._lp_orders_metadata)
 
     async def test_confirmed_close_emits_fee_rate_price_and_protocol(self):
         self.connector._execute_with_retry = AsyncMock(return_value={

@@ -126,6 +126,10 @@ class Gateway(GatewayBase):
     # Error code from gateway for transaction confirmation timeout
     TRANSACTION_TIMEOUT_CODE = "TRANSACTION_TIMEOUT"
 
+    # Seconds the order status poll waits for the pool read that prices a confirmed close's
+    # volume. The read only feeds the volume metric, so it must not hold up other orders.
+    CLOSE_POOL_RATE_TIMEOUT = 5.0
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         # Store LP operation metadata for triggering proper events
@@ -637,7 +641,15 @@ class Gateway(GatewayBase):
                 or tracked_order.is_failure or tracked_order.is_cancelled):
             return
         dex, trading_type = self._parse_dex_name(metadata["protocol"])
-        pool_info = await self.get_pool_info_by_address(metadata["pool_address"], dex, trading_type)
+        try:
+            pool_info = await asyncio.wait_for(
+                self.get_pool_info_by_address(metadata["pool_address"], dex, trading_type),
+                timeout=self.CLOSE_POOL_RATE_TIMEOUT)
+        except asyncio.TimeoutError:
+            self.logger().warning(
+                f"Pool {metadata['pool_address']} did not answer within {self.CLOSE_POOL_RATE_TIMEOUT:.0f}s "
+                f"for LP close {order_id}; its volume is not reported")
+            pool_info = None
         if pool_info is None:
             metadata["fee_pct"] = None
             return

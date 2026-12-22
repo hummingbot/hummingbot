@@ -195,6 +195,30 @@ class TradeVolumeMetricCollectorTests(TestCase):
         self.assertIn("oracle down", logs.output[0])
         self.assertEqual(1, len(collector._collected_events))
 
+    def test_zero_price_fill_valued_through_base_does_not_block_the_batch(self):
+        # Only the base token has a rate. A Gateway market swap confirmed without recovered
+        # amounts fills at its submitted price of 0.
+        self.rate_oracle._prices = {"SOL-USDT": Decimal("150")}
+        collector = self.gateway_collector({"OID1": "jupiter/router", "OID2": "jupiter/router"})
+
+        collector._register_fill_event(self.fill("OID1", price="0", amount="2"))
+        collector._register_fill_event(self.fill("OID2", amount="1"))
+        with self.assertNoLogs(TradeVolumeMetricCollector.logger(), level="WARNING"):
+            self.collect(collector)
+
+        self.assertEqual({"jupiter/router": Decimal("450")}, self.dispatched_volumes())
+        self.assertEqual([], collector._collected_events)
+
+    def test_lp_close_is_valued_through_base_when_only_base_has_a_rate(self):
+        self.rate_oracle._prices = {"SOL-USDT": Decimal("150")}
+        collector = self.gateway_collector({})
+
+        collector._register_lp_removed_event(self.lp_removed("LP1"))
+        self.collect(collector)
+
+        # 5000 USDC of volume at a pool price of 100 is 50 SOL, at 150 USDT each.
+        self.assertEqual({"meteora/clmm": Decimal("7500")}, self.dispatched_volumes())
+
     def test_lp_position_volume_quote_rejects_an_unknown_rate_or_price(self):
         self.assertEqual(Decimal("5000"), lp_position_volume_quote(
             base_fee=Decimal("0.01"), quote_fee=Decimal("1"), price=Decimal("100"), fee_pct=Decimal("0.04")))
