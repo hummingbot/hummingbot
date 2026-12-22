@@ -10,9 +10,12 @@ HB_OT_ID_PREFIX = "HBOT"
 # (orders carrying an unapproved code are rejected with 403). The connector therefore injects the
 # Foundation builder code only when it appears in the user's approvals; the approval itself is the
 # responsibility of the application UI layer — Hummingbot never calls the approve endpoint.
+# The code is sent for volume attribution only: every order carries fee_rate "0", which waives the
+# builder fee whatever default rate is registered for the code and whatever maximum the user approved.
 # See PacificaPerpetualDerivative._initialize_builder_code.
 BUILDER_SUPPORTED = True
 FOUNDATION_BUILDER_CODE = "hummingbot"
+FOUNDATION_BUILDER_FEE_RATE = "0"
 
 # Base URLs
 REST_URL = "https://api.pacifica.fi/api/v1"

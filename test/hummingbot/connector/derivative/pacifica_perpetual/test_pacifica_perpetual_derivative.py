@@ -961,7 +961,6 @@ class PacificaPerpetualDerivativeUnitTest(IsolatedAsyncioWrapperTestCase):
         await self.exchange._initialize_builder_code()
 
         self.assertTrue(self.exchange._builder_approved)
-        self.assertEqual(Decimal("0.001"), self.exchange._builder_max_fee_rate)
         self.assertTrue(self.exchange._should_inject_builder())
 
     @aioresponses()
@@ -975,12 +974,10 @@ class PacificaPerpetualDerivativeUnitTest(IsolatedAsyncioWrapperTestCase):
             }
         ])
         self.exchange._builder_approved = True
-        self.exchange._builder_max_fee_rate = Decimal("99")
 
         await self.exchange._initialize_builder_code()
 
         self.assertFalse(self.exchange._builder_approved)
-        self.assertEqual(Decimal("0"), self.exchange._builder_max_fee_rate)
         self.assertFalse(self.exchange._should_inject_builder())
 
     @aioresponses()
@@ -989,12 +986,10 @@ class PacificaPerpetualDerivativeUnitTest(IsolatedAsyncioWrapperTestCase):
         regex_url = re.compile(f"^{url}".replace(".", r"\.").replace("?", r"\?"))
         req_mock.get(regex_url, exception=Exception("endpoint down"))
         self.exchange._builder_approved = True
-        self.exchange._builder_max_fee_rate = Decimal("99")
 
         await self.exchange._initialize_builder_code()
 
         self.assertFalse(self.exchange._builder_approved)
-        self.assertEqual(Decimal("0"), self.exchange._builder_max_fee_rate)
 
     @aioresponses()
     async def test_initialize_builder_code_skipped_when_not_supported(self, req_mock):
@@ -1004,12 +999,21 @@ class PacificaPerpetualDerivativeUnitTest(IsolatedAsyncioWrapperTestCase):
         # No request mocked: a call to the approvals endpoint would have raised.
 
     @aioresponses()
-    async def test_place_order_includes_builder_code_when_approved(self, req_mock):
+    async def test_place_order_includes_builder_code_at_zero_fee_when_approved(self, req_mock):
         await self._simulate_trading_rules_initialized()
         url = web_utils.public_rest_url(CONSTANTS.CREATE_LIMIT_ORDER_PATH_URL, domain=self.domain)
         regex_url = re.compile(f"^{url}".replace(".", r"\.").replace("?", r"\?"))
         req_mock.post(regex_url, payload={"success": True, "data": {"order_id": 123456789}})
-        self.exchange._builder_approved = True
+        # The user approved a 0.1% maximum: the order must still waive the builder fee.
+        self._mock_builder_code_approvals(req_mock, [
+            {
+                "builder_code": CONSTANTS.FOUNDATION_BUILDER_CODE,
+                "description": "Hummingbot Foundation",
+                "max_fee_rate": "0.001",
+                "updated_at": 1748970123456,
+            }
+        ])
+        await self.exchange._initialize_builder_code()
 
         await self.exchange._place_order(
             order_id="test_order_1",
@@ -1024,6 +1028,7 @@ class PacificaPerpetualDerivativeUnitTest(IsolatedAsyncioWrapperTestCase):
         sent_request = next(calls[0] for key, calls in req_mock.requests.items() if key[0] == "POST")
         sent_data = json.loads(sent_request.kwargs["data"])
         self.assertEqual(CONSTANTS.FOUNDATION_BUILDER_CODE, sent_data["builder_code"])
+        self.assertEqual("0", sent_data["fee_rate"])
 
     @aioresponses()
     async def test_place_order_omits_builder_code_when_not_approved(self, req_mock):
@@ -1045,3 +1050,4 @@ class PacificaPerpetualDerivativeUnitTest(IsolatedAsyncioWrapperTestCase):
         sent_request = next(calls[0] for key, calls in req_mock.requests.items() if key[0] == "POST")
         sent_data = json.loads(sent_request.kwargs["data"])
         self.assertNotIn("builder_code", sent_data)
+        self.assertNotIn("fee_rate", sent_data)

@@ -84,7 +84,6 @@ class PacificaPerpetualDerivative(PerpetualDerivativePyBase):
         # (_initialize_builder_code) — Pacifica rejects orders carrying an unapproved code.
         self._builder_code: str = CONSTANTS.FOUNDATION_BUILDER_CODE
         self._builder_approved: bool = False
-        self._builder_max_fee_rate: Decimal = Decimal("0")
 
         super().__init__(balance_asset_limit=balance_asset_limit, rate_limits_share_pct=rate_limits_share_pct)
 
@@ -424,8 +423,10 @@ class PacificaPerpetualDerivative(PerpetualDerivativePyBase):
             data["slippage_percent"] = CONSTANTS.MARKET_ORDER_MAX_SLIPPAGE
 
         # Builder code (HGP-88): part of the signed payload (the auth layer signs the whole dict).
+        # fee_rate "0" waives the builder fee on this order: the code is sent for attribution only.
         if self._should_inject_builder():
             data["builder_code"] = self._builder_code
+            data["fee_rate"] = CONSTANTS.FOUNDATION_BUILDER_FEE_RATE
 
         response = await self._api_post(
             path_url=api_endpoint_url,
@@ -1410,8 +1411,8 @@ class PacificaPerpetualDerivative(PerpetualDerivativePyBase):
 
     async def _initialize_builder_code(self) -> None:
         """Resolve builder approval once at startup: inject the builder code only if it appears in
-        the user's approvals. Fails safe to no injection. The fee rate is registered venue-side by
-        the builder and capped by the user's approved max_fee_rate, so no fee is sent per order."""
+        the user's approvals. Fails safe to no injection. Orders carry fee_rate "0" beside the code,
+        so no builder fee is charged whatever max_fee_rate the user approved."""
         if not CONSTANTS.BUILDER_SUPPORTED:
             return
         try:
@@ -1419,24 +1420,14 @@ class PacificaPerpetualDerivative(PerpetualDerivativePyBase):
                 path_url=CONSTANTS.GET_BUILDER_CODE_APPROVALS_PATH_URL,
                 params={"account": self.user_wallet_public_key},
             )
-            approvals = {
-                str(entry["builder_code"]): Decimal(str(entry["max_fee_rate"]))
-                for entry in response.get("data") or []
-            }
+            approvals = {str(entry["builder_code"]) for entry in response.get("data") or []}
         except Exception:
             self.logger().exception(
                 "Could not query approved Pacifica builder codes; omitting the builder code this session."
             )
             self._builder_approved = False
-            self._builder_max_fee_rate = Decimal("0")
             return
-        max_fee_rate = approvals.get(self._builder_code)
-        if max_fee_rate is None:
-            self._builder_approved = False
-            self._builder_max_fee_rate = Decimal("0")
-            return
-        self._builder_approved = True
-        self._builder_max_fee_rate = max_fee_rate
+        self._builder_approved = self._builder_code in approvals
 
     async def start_network(self):
         await self._fetch_or_create_api_config_key()
