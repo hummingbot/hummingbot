@@ -2,10 +2,12 @@ import asyncio
 import copy
 import logging
 import math
+import re
 from abc import ABC, abstractmethod
 from decimal import Decimal
 from typing import Any, AsyncIterable, Callable, Dict, List, Optional, Tuple
 
+import aiohttp
 from async_timeout import timeout
 
 from hummingbot.connector.client_order_tracker import ClientOrderTracker
@@ -234,6 +236,34 @@ class ExchangePyBase(ExchangeBase, ABC):
     @abstractmethod
     def _is_order_not_found_during_cancelation_error(self, cancelation_exception: Exception) -> bool:
         raise NotImplementedError
+
+    # 429 is a rate limit; 418 is Binance's IP auto-ban for continuing to send requests after a 429.
+    TRANSIENT_HTTP_STATUS_PATTERN = re.compile(r"HTTP status is (5\d\d|429|418)\b")
+
+    def _is_transient_request_error(self, request_exception: Exception) -> bool:
+        """
+        True when the error says nothing about the order's state on the exchange: the request didn't reach it,
+        timed out, hit a server-side/rate-limit failure, or was rejected for clock skew. Connectors can extend it.
+        """
+        return (isinstance(request_exception, (aiohttp.ClientError, asyncio.TimeoutError))
+                or self.TRANSIENT_HTTP_STATUS_PATTERN.search(str(request_exception)) is not None
+                or self._is_request_exception_related_to_time_synchronizer(request_exception=request_exception))
+
+    def _is_status_update_error_counted_as_not_found(self, order: InFlightOrder, error: Exception) -> bool:
+        if self._is_order_not_found_during_status_update_error(status_update_exception=error):
+            return True
+        if order.exchange_order_id is None:
+            return True  # includes the get_exchange_order_id() timeout; the order may never have been created
+        return not self._is_transient_request_error(request_exception=error)
+
+    def _is_post_only_rejection_error(self, order_type: OrderType, exception: Exception) -> bool:
+        """
+        Whether `exception` is the exchange's rejection of a LIMIT_MAKER order that would have
+        taken liquidity instead of resting as a maker order. An expected, well-understood outcome
+        of a post-only order, not a connectivity problem, so a connector that recognizes it from
+        `exception`'s text logs it as a warning instead of the generic NETWORK-level failure.
+        """
+        return False
 
     # === Price logic ===
 
@@ -525,12 +555,19 @@ class ExchangePyBase(ExchangeBase, ABC):
         exception: Exception,
         **kwargs,
     ):
-        self.logger().network(
-            f"Error submitting {trade_type.name.lower()} {order_type.name.upper()} order to {self.name_cap} for "
-            f"{amount} {trading_pair} {price}.",
-            exc_info=True,
-            app_warning_msg=f"Failed to submit {trade_type.name.upper()} order to {self.name_cap}. Check API key and network connection."
-        )
+        if self._is_post_only_rejection_error(order_type=order_type, exception=exception):
+            self.logger().warning(
+                f"{order_type.name.upper()} {trade_type.name.lower()} order for {amount} {trading_pair} at "
+                f"{price} on {self.name_cap} was rejected because it would not have rested as a maker order: "
+                f"{exception}"
+            )
+        else:
+            self.logger().network(
+                f"Error submitting {trade_type.name.lower()} {order_type.name.upper()} order to {self.name_cap} for "
+                f"{amount} {trading_pair} {price}.",
+                exc_info=True,
+                app_warning_msg=f"Failed to submit {trade_type.name.upper()} order to {self.name_cap}. Check API key and network connection."
+            )
         self._update_order_after_failure(order_id=order_id, trading_pair=trading_pair, exception=exception)
 
     def _update_order_after_failure(self, order_id: str, trading_pair: str, exception: Optional[Exception] = None):
@@ -556,12 +593,15 @@ class ExchangePyBase(ExchangeBase, ABC):
         except asyncio.CancelledError:
             raise
         except asyncio.TimeoutError:
-            # some exchanges do not allow cancels with the client/user order id
-            # so log a warning and wait for the creation of the order to complete
-            self.logger().warning(
-                f"Failed to cancel the order {order.client_order_id} because it does not have an exchange order id yet"
-            )
-            await self._order_tracker.process_order_not_found(order.client_order_id)
+            if order.exchange_order_id is None:
+                # some exchanges do not allow cancels with the client/user order id
+                # so log a warning and wait for the creation of the order to complete
+                self.logger().warning(
+                    f"Failed to cancel the order {order.client_order_id} because it does not have an exchange order id yet"
+                )
+                await self._order_tracker.process_order_not_found(order.client_order_id)
+            else:
+                self.logger().warning(f"Failed to cancel order {order.client_order_id} (request timed out)")
         except Exception as ex:
             if self._is_order_not_found_during_cancelation_error(cancelation_exception=ex):
                 self.logger().warning(f"Failed to cancel order {order.client_order_id} (order not found)")
@@ -1021,22 +1061,23 @@ class ExchangePyBase(ExchangeBase, ABC):
                 )
 
     async def _handle_update_error_for_active_order(self, order: InFlightOrder, error: Exception):
-        try:
-            raise error
-        except asyncio.TimeoutError:
+        if not self._is_status_update_error_counted_as_not_found(order=order, error=error):
+            self.logger().warning(
+                f"Error fetching status update for the active order {order.client_order_id}: {error}. "
+                f"Treating as a transient error; not counting towards the lost-order limit."
+            )
+            return
+        if order.exchange_order_id is None:
             self.logger().debug(
                 f"Tracked order {order.client_order_id} does not have an exchange id. "
                 f"Attempting fetch in next polling interval."
             )
-            await self._order_tracker.process_order_not_found(order.client_order_id)
-        except asyncio.CancelledError:
-            raise
-        except Exception as request_error:
+        else:
             self.logger().warning(
-                f"Error fetching status update for the active order {order.client_order_id}: {request_error}.",
+                f"Error fetching status update for the active order {order.client_order_id}: {error}.",
             )
             self.logger().debug(f"Order {order.client_order_id} not found counter: {self._order_tracker._order_not_found_records.get(order.client_order_id, 0)}")
-            await self._order_tracker.process_order_not_found(order.client_order_id)
+        await self._order_tracker.process_order_not_found(order.client_order_id)
 
     async def _handle_update_error_for_lost_order(self, order: InFlightOrder, error: Exception):
         is_not_found = self._is_order_not_found_during_status_update_error(status_update_exception=error)
