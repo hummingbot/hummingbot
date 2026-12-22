@@ -1182,6 +1182,54 @@ class BybitPerpetualDerivativeTests(AbstractPerpetualDerivativeTests.PerpetualDe
         self.assertNotIn(order.client_order_id, self.exchange.in_flight_orders)
         self.assertTrue(order.is_cancelled)
 
+    def _partial_fill_and_partially_filled_canceled_events(self, order: InFlightOrder, filled_amount: Decimal):
+        trade_event = self.trade_event_for_full_fill_websocket_update(order)
+        trade_event["data"][0]["execQty"] = str(filled_amount)
+        trade_event["data"][0]["leavesQty"] = str(order.amount - filled_amount)
+        order_event = self.order_event_for_new_order_websocket_update(order)
+        order_event["data"][0]["orderStatus"] = "PartiallyFilledCanceled"
+        order_event["data"][0]["cumExecQty"] = str(filled_amount)
+        order_event["data"][0]["leavesQty"] = "0"
+        return trade_event, order_event
+
+    def _assert_partial_fill_kept_and_order_cancelled(self, order: InFlightOrder, filled_amount: Decimal):
+        self.assertEqual(1, len(self.order_filled_logger.event_log))
+        fill_event = self.order_filled_logger.event_log[0]
+        self.assertEqual(order.client_order_id, fill_event.order_id)
+        self.assertEqual(filled_amount, fill_event.amount)
+        self.assertEqual(order.price, fill_event.price)
+        self.assertEqual(filled_amount, order.executed_amount_base)
+        self.assertEqual(filled_amount * order.price, order.executed_amount_quote)
+
+        self.assertEqual(1, len(self.order_cancelled_logger.event_log))
+        cancel_event: OrderCancelledEvent = self.order_cancelled_logger.event_log[0]
+        self.assertEqual(order.client_order_id, cancel_event.order_id)
+        self.assertTrue(order.is_cancelled)
+        self.assertNotIn(order.client_order_id, self.exchange.in_flight_orders)
+        self.assertEqual(0, len(self.buy_order_completed_logger.event_log))
+
+    async def test_user_stream_partial_fill_then_partially_filled_canceled_keeps_fill_and_cancels(self):
+        # PartiallyFilledCanceled closes an order that has an executed quantity and a cancelled
+        # remainder: the fill must stay accounted for and the cancellation must be reported.
+        order = self._start_tracking_limit_order()
+        filled_amount = Decimal("0.4")
+        trade_event, order_event = self._partial_fill_and_partially_filled_canceled_events(order, filled_amount)
+
+        await self._feed_user_stream(trade_event, order_event)
+
+        self._assert_partial_fill_kept_and_order_cancelled(order, filled_amount)
+
+    async def test_user_stream_partially_filled_canceled_before_its_fill_still_accounts_the_fill(self):
+        # The execution and order topics are independent, so the fill can arrive after the
+        # PartiallyFilledCanceled status.
+        order = self._start_tracking_limit_order()
+        filled_amount = Decimal("0.4")
+        trade_event, order_event = self._partial_fill_and_partially_filled_canceled_events(order, filled_amount)
+
+        await self._feed_user_stream(order_event, trade_event)
+
+        self._assert_partial_fill_kept_and_order_cancelled(order, filled_amount)
+
     async def test_user_stream_unknown_order_status_is_logged_and_the_next_event_still_lands(self):
         order = self._start_tracking_limit_order()
         unknown_event = self.order_event_for_new_order_websocket_update(order)
