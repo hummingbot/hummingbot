@@ -256,7 +256,12 @@ class MarketMakingControllerBase(ControllerBase):
         # Create normal market making levels
         levels_to_execute = self.get_levels_to_execute()
         for level_id in levels_to_execute:
-            price, amount = self.get_price_and_amount(level_id)
+            try:
+                price, amount = self.get_price_and_amount(level_id)
+            except ArithmeticError as e:
+                # e.g. a spread of 100% prices the level at zero and the amount cannot be derived from it
+                self.logger().debug(f"Skipping executor creation for {level_id}: {e!r}")
+                continue
             if not self._is_positive_finite_decimal(price) or not self._is_positive_finite_decimal(amount):
                 self.logger().debug(
                     f"Skipping executor creation for {level_id}: invalid price={price} amount={amount}"

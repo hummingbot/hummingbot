@@ -84,6 +84,47 @@ class TestMarketMakingControllerBase(IsolatedAsyncioWrapperTestCase):
         self.assertEqual([], actions)
         executor_config_mock.assert_not_called()
 
+    def test_create_actions_proposal_skips_only_levels_with_invalid_price_or_amount(self):
+        self.controller.processed_data = {"reference_price": Decimal("100"), "spread_multiplier": Decimal("1")}
+        self.controller.executors_info = []
+        valid = (Decimal("101"), Decimal("0.5"))
+        invalid_levels = {
+            "zero price": (Decimal("0"), Decimal("0.5")),
+            "negative price": (Decimal("-1"), Decimal("0.5")),
+            "NaN price": (Decimal("NaN"), Decimal("0.5")),
+            "zero amount": (Decimal("99"), Decimal("0")),
+            "infinite amount": (Decimal("99"), Decimal("Infinity")),
+            "NaN amount": (Decimal("99"), Decimal("NaN")),
+        }
+        for name, invalid in invalid_levels.items():
+            with self.subTest(name):
+                executor_config = PositionExecutorConfig(
+                    timestamp=1234, controller_id=self.controller.config.id, connector_name="binance_perpetual",
+                    trading_pair="ETH-USDT", side=TradeType.SELL, entry_price=valid[0], amount=valid[1])
+                levels = {"buy_0": invalid, "sell_0": valid}
+                with patch.object(self.controller, "get_levels_to_execute", return_value=list(levels)):
+                    with patch.object(self.controller, "get_price_and_amount", side_effect=levels.get):
+                        with patch.object(
+                                self.controller, "get_executor_config", return_value=executor_config) as config_mock:
+                            actions = self.controller.create_actions_proposal()
+
+                config_mock.assert_called_once_with("sell_0", *valid)
+                self.assertEqual(1, len(actions))
+                self.assertIs(executor_config, actions[0].executor_config)
+
+    def test_create_actions_proposal_skips_level_priced_at_zero_by_its_spread(self):
+        # A 100% buy spread prices the level at zero, so its amount cannot be derived from the price
+        self.mock_controller_config.buy_spreads = [1.0, 0.02]
+        self.controller.processed_data = {"reference_price": Decimal("100"), "spread_multiplier": Decimal("1")}
+        self.controller.executors_info = []
+
+        with patch.object(self.controller, "get_executor_config", return_value=None) as config_mock:
+            actions = self.controller.create_actions_proposal()
+
+        self.assertEqual([], actions)
+        self.assertEqual(
+            ["buy_1", "sell_0", "sell_1"], [executor_call.args[0] for executor_call in config_mock.call_args_list])
+
     def test_check_position_rebalance_skips_invalid_reference_price(self):
         self.mock_controller_config.connector_name = "binance"
         controller = MarketMakingControllerBase(
