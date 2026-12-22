@@ -17,10 +17,10 @@ from hummingbot.connector.exchange.bing_x.bing_x_exchange import BingXExchange
 from hummingbot.connector.trading_rule import TradingRule
 from hummingbot.core.data_type.common import OrderType, TradeType
 from hummingbot.core.data_type.in_flight_order import InFlightOrder, OrderState
-from hummingbot.core.web_assistant.connections.data_types import RESTMethod
 from hummingbot.core.event.event_logger import EventLogger
 from hummingbot.core.event.events import BuyOrderCreatedEvent, MarketEvent, OrderCancelledEvent
 from hummingbot.core.network_iterator import NetworkStatus
+from hummingbot.core.web_assistant.connections.data_types import RESTMethod
 
 
 class TestBingXExchange(unittest.TestCase):
@@ -497,6 +497,62 @@ class TestBingXExchange(unittest.TestCase):
         available_balances = self.exchange.available_balances
 
         self.assertEqual(Decimal("2000"), available_balances["AURA"])
+
+    def _cancel_tracked_order_with_response(self, mock_api, order_id, response, status=200):
+        self.exchange._set_current_timestamp(1640780000)
+        self.exchange.start_tracking_order(
+            order_id=order_id,
+            exchange_order_id="4",
+            trading_pair=self.trading_pair,
+            trade_type=TradeType.BUY,
+            price=Decimal("10000"),
+            amount=Decimal("100"),
+            order_type=OrderType.LIMIT,
+        )
+        order = self.exchange.in_flight_orders[order_id]
+
+        url = web_utils.rest_url(CONSTANTS.CANCEL_ORDER_PATH_URL)
+        regex_url = re.compile(f"^{url}".replace(".", r"\.").replace("?", r"\?"))
+        mock_api.post(regex_url, status=status, body=json.dumps(response))
+
+        result = self.async_run_with_timeout(self.exchange._execute_order_cancel(order=order))
+        return order, result
+
+    @aioresponses()
+    def test_cancel_order_request_failure_is_not_counted_as_order_not_found(self, mock_api):
+        # A failed cancel request (HTTP error, or a BingX error code other than
+        # "order does not exist") says nothing about the order, so it must not
+        # move the order towards being considered lost.
+        failures = [
+            (500, {"code": 100500, "msg": "Internal Server Error"}),
+            (429, {"code": 100410, "msg": "rate limited"}),
+            (200, {"code": 100001, "msg": "Signature verification failed"}),
+            (200, {"code": 100400, "msg": "timestamp is required"}),
+        ]
+        for index, (status, response) in enumerate(failures):
+            with self.subTest(status=status, code=response["code"]):
+                order, result = self._cancel_tracked_order_with_response(
+                    mock_api, order_id=f"OID{index}", response=response, status=status)
+
+                self.assertIsNone(result)
+                self.assertNotIn(order.client_order_id, self.exchange._order_tracker._order_not_found_records)
+                self.assertIn(order.client_order_id, self.exchange.in_flight_orders)
+                self.assertTrue(self._is_logged("ERROR", f"Failed to cancel order {order.client_order_id}"))
+        self.assertEqual(0, len(self.order_cancelled_logger.event_log))
+
+    @aioresponses()
+    def test_cancel_order_not_found_in_the_exchange(self, mock_api):
+        not_found_responses = [
+            {"code": 100404, "msg": "order not exist"},
+            {"code": 100400, "msg": "Order does not exist"},
+        ]
+        for index, response in enumerate(not_found_responses):
+            with self.subTest(code=response["code"]):
+                order, result = self._cancel_tracked_order_with_response(
+                    mock_api, order_id=f"OID{index}", response=response)
+
+                self.assertIsNone(result)
+                self.assertEqual(1, self.exchange._order_tracker._order_not_found_records[order.client_order_id])
 
     @aioresponses()
     def test_api_request_raises_io_error_on_bingx_error_payload(self, mock_api):

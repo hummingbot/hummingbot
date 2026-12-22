@@ -38,6 +38,12 @@ CANCEL_ORDER_PATH_URL = "/openApi/spot/v1/trade/cancel"
 
 WS_HEARTBEAT_TIME_INTERVAL = 30
 
+# Error codes
+# Spot "order does not exist" is reported as 100404, or as the generic 100400
+# with an "order not exist" message.
+ORDER_NOT_EXIST_ERROR_CODE = 100404
+INVALID_REQUEST_ERROR_CODE = 100400
+
 # Order States
 ORDER_STATE = {
     "PENDING": OrderState.PENDING_CREATE,
