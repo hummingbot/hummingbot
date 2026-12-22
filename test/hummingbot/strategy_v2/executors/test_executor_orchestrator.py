@@ -18,6 +18,8 @@ from hummingbot.strategy_v2.executors.dca_executor.dca_executor import DCAExecut
 from hummingbot.strategy_v2.executors.executor_orchestrator import ExecutorOrchestrator, PositionHold
 from hummingbot.strategy_v2.executors.grid_executor.data_types import GridExecutorConfig
 from hummingbot.strategy_v2.executors.grid_executor.grid_executor import GridExecutor
+from hummingbot.strategy_v2.executors.lp_executor.data_types import LPExecutorConfig
+from hummingbot.strategy_v2.executors.lp_executor.lp_executor import LPExecutor
 from hummingbot.strategy_v2.executors.position_executor.data_types import PositionExecutorConfig, TripleBarrierConfig
 from hummingbot.strategy_v2.executors.position_executor.position_executor import PositionExecutor
 from hummingbot.strategy_v2.executors.twap_executor.data_types import TWAPExecutorConfig
@@ -134,6 +136,34 @@ class TestExecutorOrchestrator(unittest.TestCase):
         actions = [StoreExecutorAction(executor_id="test", controller_id="test")]
         self.orchestrator.execute_actions(actions)
         self.assertEqual(len(self.orchestrator.active_executors["test"]), 0)
+
+    @patch.object(MarketsRecorder, "get_instance")
+    def test_store_executor_already_auto_stored_is_dropped_without_error(self, markets_recorder_mock):
+        """store_actions_proposal() can request an executor that _auto_store_terminated_executors()
+        already moved out of active_executors into recently_terminated_executors (GitHub #8042), since
+        that deque is still part of the executors report it reads from. Re-requesting it must not
+        re-store it, must not log a "not found" error, and must stop it from being requested again."""
+        mock_recorder = MagicMock(spec=MarketsRecorder)
+        markets_recorder_mock.return_value = mock_recorder
+
+        position_executor = MagicMock(spec=PositionExecutor)
+        position_executor.is_active = False
+        config_mock = MagicMock(PositionExecutorConfig)
+        config_mock.id = "already_stored"
+        config_mock.controller_id = "test"
+        position_executor.config = config_mock
+
+        self.orchestrator.active_executors["test"] = []
+        self.orchestrator.recently_terminated_executors["test"] = [position_executor]
+        self.orchestrator.cached_performance["test"] = PerformanceReport()
+
+        with patch.object(self.orchestrator, "logger") as logger_mock:
+            actions = [StoreExecutorAction(executor_id="already_stored", controller_id="test")]
+            self.orchestrator.execute_actions(actions)
+            logger_mock.return_value.error.assert_not_called()
+
+        mock_recorder.store_or_update_executor.assert_not_called()
+        self.assertNotIn(position_executor, self.orchestrator.recently_terminated_executors["test"])
 
     @patch('hummingbot.connector.markets_recorder.MarketsRecorder.get_instance')
     def test_generate_performance_report(self, mock_get_instance):
@@ -521,6 +551,34 @@ class TestExecutorOrchestrator(unittest.TestCase):
         self.orchestrator.active_executors["test"] = [position_executor]
         self.orchestrator.stop_executor(StopExecutorAction(executor_id="123", controller_id="test"))
 
+    def test_stop_executor_already_auto_stored_is_ignored_without_error(self):
+        """check_manual_kill_switch() (scripts/v2_with_controllers.py) stops every executor in
+        get_executors_by_controller(), which includes executors _auto_store_terminated_executors()
+        already moved into recently_terminated_executors (GitHub #8042), since that deque is still
+        part of the executors report it reads from. Requesting a stop on one of those must not log
+        a "not found" error, and must leave the deque untouched (it still serves recent-history
+        lookups until it ages out)."""
+        position_executor = MagicMock(spec=PositionExecutor)
+        position_executor.config = MagicMock(PositionExecutorConfig)
+        position_executor.config.id = "already_stored"
+
+        self.orchestrator.active_executors["test"] = []
+        self.orchestrator.recently_terminated_executors["test"] = [position_executor]
+
+        with patch.object(self.orchestrator, "logger") as logger_mock:
+            self.orchestrator.stop_executor(StopExecutorAction(executor_id="already_stored", controller_id="test"))
+            logger_mock.return_value.error.assert_not_called()
+
+        self.assertIn(position_executor, self.orchestrator.recently_terminated_executors["test"])
+
+    def test_stop_executor_truly_missing_still_logs_error(self):
+        self.orchestrator.active_executors["test"] = []
+        self.orchestrator.recently_terminated_executors["test"] = []
+
+        with patch.object(self.orchestrator, "logger") as logger_mock:
+            self.orchestrator.stop_executor(StopExecutorAction(executor_id="missing", controller_id="test"))
+            logger_mock.return_value.error.assert_called_once()
+
     @patch("hummingbot.strategy_v2.executors.executor_orchestrator.MarketsRecorder.get_instance")
     def test_generate_performance_report_with_loaded_positions(self, mock_get_instance: MagicMock):
         # Create mock markets recorder
@@ -803,6 +861,111 @@ class TestExecutorOrchestrator(unittest.TestCase):
             trading_pair=trading_pair,
         )
         return executor
+
+    def _build_lp_volume_executor(self):
+        config = LPExecutorConfig(
+            id="lp_volume", timestamp=1234, connector_name="binance", trading_pair="ETH-USDT",
+            lp_provider="orca/clmm", pool_address="test_pool", side=TradeType.RANGE,
+            lower_price=Decimal("90"), upper_price=Decimal("110"),
+            base_amount=Decimal("0.01"), quote_amount=Decimal("1"), keep_position=True,
+        )
+        executor = MagicMock(spec=LPExecutor)
+        executor.config = config
+        executor.is_active = False
+        executor.executor_info = ExecutorInfo(
+            id=config.id, timestamp=1234, type="lp_executor", config=config,
+            status=RunnableStatus.TERMINATED, close_type=CloseType.POSITION_HOLD, controller_id="test",
+            filled_amount_quote=Decimal("65"), net_pnl_quote=Decimal("7"), net_pnl_pct=Decimal("1"),
+            cum_fees_quote=Decimal("0.01"), is_active=False, is_trading=False,
+            custom_info={"held_position_orders": [{
+                "client_order_id": "lp_net_conversion", "trade_type": "BUY",
+                "executed_amount_base": Decimal("0.01"), "executed_amount_quote": Decimal("1"),
+                "cumulative_fee_paid_quote": Decimal("0.01"), "lp_source": True, "lp_net_trade": True,
+            }]},
+        )
+        return executor
+
+    @patch.object(MarketsRecorder, "get_instance")
+    def test_lp_volume_survives_position_hold_archival_and_reload(self, recorder_mock):
+        recorder = recorder_mock.return_value
+        lp = self._build_lp_volume_executor()
+        swap = self._build_position_hold_executor(
+            "preparation", "binance", "ETH-USDT", TradeType.BUY, "BUY", Decimal("0.02"), Decimal("2"))
+        swap.config = swap.executor_info.config
+        swap.is_active = False
+        self.mock_strategy.controllers = {"test": MagicMock()}
+        self.mock_strategy.current_timestamp = 1234
+        self.orchestrator.active_executors = {"test": [lp, swap]}
+        self.orchestrator.positions_held = {"test": []}
+        self.orchestrator.cached_performance = {"test": PerformanceReport()}
+
+        lp.executor_info.status = RunnableStatus.RUNNING
+        self.assertEqual(self.orchestrator.get_all_reports()["test"]["performance"].volume_traded, Decimal("67"))
+        lp.executor_info.status = RunnableStatus.TERMINATED
+        for _ in range(2):
+            report = self.orchestrator.get_all_reports()["test"]["performance"]
+            self.assertEqual(report.volume_traded, Decimal("67"))
+            self.assertEqual(report.realized_pnl_quote, Decimal("0"))
+
+        held = self.orchestrator.positions_held["test"][0]
+        self.assertEqual(held.net_amount_base, Decimal("0.03"))
+        self.assertEqual(held.buy_amount_quote, Decimal("3"))
+        self.assertEqual(held.cum_fees_quote, Decimal("0.01"))
+        self.assertEqual(held.volume_traded_quote, Decimal("2"))
+
+        for executor in (lp, swap):
+            self.orchestrator.store_executor(StoreExecutorAction(controller_id="test", executor_id=executor.config.id))
+            self.assertEqual(self.orchestrator.get_all_reports()["test"]["performance"].volume_traded, Decimal("67"))
+        self.orchestrator.store_all_positions()
+        saved_position = recorder.update_or_store_position.call_args.args[0]
+        recorder.get_all_executors.return_value = [lp.executor_info, swap.executor_info]
+        recorder.get_all_positions.return_value = [saved_position]
+
+        restored = ExecutorOrchestrator(self.mock_strategy)
+        for _ in range(2):
+            report = restored.get_all_reports()["test"]["performance"]
+            self.assertEqual(report.volume_traded, Decimal("67"))
+            self.assertEqual(report.realized_pnl_quote, Decimal("0"))
+        self.assertEqual(restored.positions_held["test"][0].net_amount_base, Decimal("0.03"))
+
+    def test_lp_synthetic_net_trade_keeps_inventory_and_real_swap_volume(self):
+        lp = self._build_lp_volume_executor()
+        lp.executor_info.custom_info["held_position_orders"].append({
+            "client_order_id": "real_swap", "trade_type": "BUY", "executed_amount_base": Decimal("0.02"),
+            "executed_amount_quote": Decimal("2"), "cumulative_fee_paid_quote": Decimal("0.02"),
+            "lp_source": True,
+        })
+        hold = PositionHold("binance", "ETH-USDT")
+        for _ in range(2):
+            hold.add_orders_from_executor(lp.executor_info)
+        self.assertEqual(hold.volume_traded_quote, Decimal("2"))
+        self.assertEqual(hold.net_amount_base, Decimal("0.03"))
+        self.assertEqual(hold.avg_entry_price, Decimal("100"))
+        self.assertEqual(hold.cum_fees_quote, Decimal("0.03"))
+
+    def test_lp_volume_without_net_inventory_conversion(self):
+        lp = self._build_lp_volume_executor()
+        order = lp.executor_info.custom_info["held_position_orders"][0]
+        order["executed_amount_base"] = Decimal("0")
+        order["executed_amount_quote"] = Decimal("0")
+        self.orchestrator.active_executors = {"test": [lp]}
+        self.orchestrator.positions_held = {"test": []}
+        report = self.orchestrator.get_all_reports()["test"]["performance"]
+        self.assertEqual(report.volume_traded, Decimal("65"))
+        self.assertEqual(self.orchestrator.positions_held["test"][0].net_amount_base, Decimal("0"))
+
+    @patch.object(MarketsRecorder, "get_instance")
+    def test_lp_non_hold_volume_and_pnl_survive_archival(self, recorder_mock):
+        lp = self._build_lp_volume_executor()
+        lp.executor_info.close_type = CloseType.COMPLETED
+        self.orchestrator.active_executors = {"test": [lp]}
+        for stage in ("completed", "archived"):
+            with self.subTest(stage=stage):
+                report = self.orchestrator.get_all_reports()["test"]["performance"]
+                self.assertEqual(report.volume_traded, Decimal("65"))
+                self.assertEqual(report.realized_pnl_quote, Decimal("7"))
+            if stage == "completed":
+                self.orchestrator.store_executor(StoreExecutorAction(controller_id="test", executor_id=lp.config.id))
 
     def test_oneway_perpetual_only_one_position_per_pair(self):
         """In ONEWAY mode, opposite-side executors must merge into a single net position."""
@@ -1168,3 +1331,183 @@ class TestExecutorOrchestrator(unittest.TestCase):
         self.assertEqual(len(result["controller2"]["executors"]), 0)
         self.assertEqual(len(result["controller3"]["executors"]), 0)
         self.assertEqual(len(result["controller3"]["positions"]), 0)
+
+    @patch.object(MarketsRecorder, "get_instance")
+    def test_auto_store_terminated_executors_during_runtime(self, markets_recorder_mock):
+        """Terminated executors are persisted as soon as get_all_reports() runs, without a stop()/shutdown (GitHub #8042)."""
+        mock_recorder = MagicMock(spec=MarketsRecorder)
+        markets_recorder_mock.return_value = mock_recorder
+
+        config = PositionExecutorConfig(
+            timestamp=1234, trading_pair="ETH-USDT", connector_name="binance",
+            side=TradeType.BUY, amount=Decimal(10), entry_price=Decimal(100),
+        )
+        config.id = "terminated_1"
+        executor = MagicMock(spec=PositionExecutor)
+        executor.status = RunnableStatus.TERMINATED
+        executor.config = config
+        executor.executor_info = ExecutorInfo(
+            id="terminated_1", timestamp=1234, type="position_executor",
+            status=RunnableStatus.TERMINATED, config=config,
+            filled_amount_quote=Decimal(1000), net_pnl_quote=Decimal(-50), net_pnl_pct=Decimal(-5),
+            cum_fees_quote=Decimal(5), is_trading=False, is_active=False,
+            custom_info={}, close_type=CloseType.STOP_LOSS,
+        )
+
+        self.orchestrator.active_executors = {"test": [executor]}
+        self.orchestrator.positions_held = {"test": []}
+        self.orchestrator.cached_performance = {"test": PerformanceReport()}
+
+        result = self.orchestrator.get_all_reports()
+
+        mock_recorder.store_or_update_executor.assert_called_once_with(executor)
+        self.assertEqual(self.orchestrator.active_executors["test"], [])
+        self.assertIn(executor, self.orchestrator.recently_terminated_executors["test"])
+        # Still visible in the unified report even though it left active_executors.
+        self.assertIn(executor.executor_info, result["test"]["executors"])
+
+    @patch.object(MarketsRecorder, "get_instance")
+    def test_get_executors_report_orders_by_timestamp_across_active_and_terminated(self, markets_recorder_mock):
+        """get_executors_report() must keep entries ordered by creation timestamp so the last entry
+        is always the most recently created executor, matching the pre-auto-store behavior where a
+        terminated executor stayed in active_executors (in creation order) until explicitly stored.
+        Controllers that index the report directly for a cooldown check (e.g. hedge_asset) rely on
+        this; concatenating active executors before recently-terminated ones breaks it as soon as a
+        new executor is created after an older one has already been auto-stored into history."""
+        markets_recorder_mock.return_value = MagicMock(spec=MarketsRecorder)
+
+        old_config = PositionExecutorConfig(
+            timestamp=1000, trading_pair="ETH-USDT", connector_name="binance",
+            side=TradeType.BUY, amount=Decimal(10), entry_price=Decimal(100),
+        )
+        old_config.id = "old_terminated"
+        old_executor = MagicMock(spec=PositionExecutor)
+        old_executor.config = old_config
+        old_executor.executor_info = ExecutorInfo(
+            id="old_terminated", timestamp=1000, type="position_executor",
+            status=RunnableStatus.TERMINATED, config=old_config,
+            filled_amount_quote=Decimal(0), net_pnl_quote=Decimal(0), net_pnl_pct=Decimal(0),
+            cum_fees_quote=Decimal(0), is_trading=False, is_active=False,
+            custom_info={}, close_type=CloseType.TIME_LIMIT,
+        )
+
+        new_config = PositionExecutorConfig(
+            timestamp=2000, trading_pair="ETH-USDT", connector_name="binance",
+            side=TradeType.BUY, amount=Decimal(10), entry_price=Decimal(100),
+        )
+        new_config.id = "new_active"
+        new_executor = MagicMock(spec=PositionExecutor)
+        new_executor.config = new_config
+        new_executor.executor_info = ExecutorInfo(
+            id="new_active", timestamp=2000, type="position_executor",
+            status=RunnableStatus.RUNNING, config=new_config,
+            filled_amount_quote=Decimal(0), net_pnl_quote=Decimal(0), net_pnl_pct=Decimal(0),
+            cum_fees_quote=Decimal(0), is_trading=True, is_active=True,
+            custom_info={}, close_type=None,
+        )
+
+        # Created after old_executor terminated, so it is active while old_executor already sits in
+        # the recently-terminated deque.
+        self.orchestrator.active_executors["test"] = [new_executor]
+        self.orchestrator.recently_terminated_executors["test"] = [old_executor]
+
+        report = self.orchestrator.get_executors_report()["test"]
+
+        self.assertEqual([info.id for info in report], ["old_terminated", "new_active"])
+
+    @patch.object(MarketsRecorder, "get_instance")
+    def test_auto_store_terminated_executors_no_pnl_double_counting(self, markets_recorder_mock):
+        markets_recorder_mock.return_value = MagicMock(spec=MarketsRecorder)
+
+        config = PositionExecutorConfig(
+            timestamp=1234, trading_pair="ETH-USDT", connector_name="binance",
+            side=TradeType.BUY, amount=Decimal(10), entry_price=Decimal(100),
+        )
+        config.id = "terminated_2"
+        executor = MagicMock(spec=PositionExecutor)
+        executor.status = RunnableStatus.TERMINATED
+        executor.config = config
+        executor.executor_info = ExecutorInfo(
+            id="terminated_2", timestamp=1234, type="position_executor",
+            status=RunnableStatus.TERMINATED, config=config,
+            filled_amount_quote=Decimal(1000), net_pnl_quote=Decimal(50), net_pnl_pct=Decimal(5),
+            cum_fees_quote=Decimal(5), is_trading=False, is_active=False,
+            custom_info={}, close_type=CloseType.TAKE_PROFIT,
+        )
+
+        self.orchestrator.active_executors = {"test": [executor]}
+        self.orchestrator.positions_held = {"test": []}
+        self.orchestrator.cached_performance = {"test": PerformanceReport()}
+
+        first = self.orchestrator.get_all_reports()["test"]["performance"]
+        self.assertEqual(first.realized_pnl_quote, Decimal(50))
+        self.assertEqual(first.volume_traded, Decimal(1000))
+
+        # The executor already left active_executors after the first call; repeated calls must not
+        # add its PnL/volume again on top of the cached performance that already absorbed it.
+        for _ in range(3):
+            report = self.orchestrator.get_all_reports()["test"]["performance"]
+            self.assertEqual(report.realized_pnl_quote, Decimal(50))
+            self.assertEqual(report.volume_traded, Decimal(1000))
+            self.assertEqual(report.close_type_counts[CloseType.TAKE_PROFIT], 1)
+
+    @patch.object(MarketsRecorder, "get_instance")
+    def test_auto_store_terminated_executors_preserves_position_hold_ordering(self, markets_recorder_mock):
+        """A POSITION_HOLD executor must have its position extracted before it is auto-stored and
+        removed from active_executors, and is itself auto-stored like any other terminated executor."""
+        mock_recorder = MagicMock(spec=MarketsRecorder)
+        markets_recorder_mock.return_value = mock_recorder
+
+        executor = self._build_position_hold_executor(
+            "position_hold_1", "binance", "ETH-USDT", TradeType.BUY, "BUY", Decimal("5"), Decimal("500"))
+        executor.status = RunnableStatus.TERMINATED
+
+        self.orchestrator.active_executors = {"test": [executor]}
+        self.orchestrator.positions_held = {"test": []}
+        self.orchestrator.executors_ids_position_held = []
+        self.orchestrator.cached_performance = {"test": PerformanceReport()}
+
+        self.orchestrator.get_all_reports()
+
+        self.assertEqual(len(self.orchestrator.positions_held["test"]), 1)
+        mock_recorder.store_or_update_executor.assert_called_once_with(executor)
+        self.assertEqual(self.orchestrator.active_executors["test"], [])
+        self.assertIn(executor, self.orchestrator.recently_terminated_executors["test"])
+
+    @patch.object(MarketsRecorder, "get_instance")
+    def test_auto_store_terminated_position_hold_executor_restores_after_later_session(self, markets_recorder_mock):
+        """What get_all_reports() auto-stores during runtime must still be there for a later session:
+        the executor row from the DB and the position flushed via store_all_positions()."""
+        recorder = MagicMock(spec=MarketsRecorder)
+        markets_recorder_mock.return_value = recorder
+        recorder.get_all_executors.return_value = []
+        recorder.get_all_positions.return_value = []
+
+        executor = self._build_position_hold_executor(
+            "position_hold_2", "binance", "ETH-USDT", TradeType.BUY, "BUY", Decimal("5"), Decimal("500"))
+        executor.status = RunnableStatus.TERMINATED
+        executor.config = executor.executor_info.config
+        executor.executor_info.controller_id = "test"
+
+        self.mock_strategy.controllers = {"test": MagicMock()}
+        self.mock_strategy.current_timestamp = 1234
+        self.orchestrator.active_executors = {"test": [executor]}
+        self.orchestrator.positions_held = {"test": []}
+        self.orchestrator.executors_ids_position_held = []
+        self.orchestrator.cached_performance = {"test": PerformanceReport()}
+
+        # Auto-stored during runtime: the executor row lands in the DB, the position stays in memory.
+        self.orchestrator.get_all_reports()
+        recorder.store_or_update_executor.assert_called_once_with(executor)
+        self.assertEqual(len(self.orchestrator.positions_held["test"]), 1)
+
+        # Flush the position (normally done at shutdown) to build the DB state a later session reads.
+        self.orchestrator.store_all_positions()
+        saved_position = recorder.update_or_store_position.call_args.args[0]
+        recorder.get_all_executors.return_value = [executor.executor_info]
+        recorder.get_all_positions.return_value = [saved_position]
+
+        restored = ExecutorOrchestrator(self.mock_strategy)
+        self.assertEqual(len(restored.positions_held["test"]), 1)
+        self.assertGreater(restored.positions_held["test"][0].net_amount_base, 0)
+        self.assertEqual(restored.cached_performance["test"].close_type_counts.get(CloseType.POSITION_HOLD), 1)
