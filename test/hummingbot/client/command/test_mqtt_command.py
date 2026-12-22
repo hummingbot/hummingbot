@@ -329,3 +329,40 @@ class RemoteIfaceMQTTTests(IsolatedAsyncioWrapperTestCase):
             delay, attempt = self.hbapp._next_autostart_retry_delay(attempt)
         self.assertEqual(delay, self.hbapp._mqtt_autostart_retry_max_interval)
         self.assertLess(attempt, 1024)
+
+    @patch('hummingbot.client.command.mqtt_command.MQTTCommand._mqtt_sleep_rate_connection_check', new_callable=PropertyMock)
+    @patch('hummingbot.client.command.mqtt_command.MQTTCommand._mqtt_sleep_rate_autostart_retry', new_callable=PropertyMock)
+    @patch('hummingbot.remote_iface.mqtt.MQTTGateway.health', new_callable=PropertyMock)
+    async def test_mqtt_stop_after_overlapping_restart_leaves_bridge_stopped(
+        self,
+        mqtt_health_mock: PropertyMock,
+        autostart_retry_mock: PropertyMock,
+        connection_check_mock: PropertyMock,
+    ):
+        mqtt_health_mock.side_effect = self._create_exception_and_unlock_test_with_event
+        autostart_retry_mock.return_value = 1.0
+        connection_check_mock.return_value = 0.1
+        prev_autostart = self.client_config_map.mqtt_bridge.mqtt_autostart
+        self.client_config_map.mqtt_bridge.mqtt_autostart = True
+        try:
+            self.hbapp.mqtt_start()
+            await self.async_run_with_timeout(self.resume_test_event.wait())
+            await self.wait_for_logged(
+                "ERROR",
+                f"Failed to connect MQTT Bridge: {self.fake_err_msg}. Retrying in 1.0 seconds."
+            )
+            connect_at = time.time() + 0.5
+            mqtt_health_mock.side_effect = lambda: time.time() >= connect_at
+            # Restart is issued first and stop second, while the start task is
+            # still pending: the later stop must win.
+            await asyncio.gather(
+                self.hbapp.restart_mqtt_async(),
+                self.hbapp.stop_mqtt_async(),
+            )
+            await self.wait_for_logged("INFO", "MQTT Bridge disconnected")
+            await asyncio.sleep(1.5)
+            self.assertIsNone(self.hbapp._mqtt)
+            self.assertIsNone(self.hbapp._mqtt_start_task)
+            self.assertFalse(self._is_logged("INFO", "MQTT Bridge connected with success."))
+        finally:
+            self.client_config_map.mqtt_bridge.mqtt_autostart = prev_autostart

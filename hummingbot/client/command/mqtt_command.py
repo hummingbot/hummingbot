@@ -18,6 +18,7 @@ class MQTTCommand:
     _mqtt_sleep_rate_autostart_retry: float = 10.0
     _mqtt_start_task: Optional[asyncio.Task] = None
     _mqtt_autostart_retry_max_interval: float = 60.0
+    _mqtt_stop_requests: int = 0
 
     def _next_autostart_retry_delay(self, attempt: int) -> Tuple[float, int]:
         # Exponential backoff off the base retry rate, capped, so a sustained
@@ -125,6 +126,7 @@ class MQTTCommand:
 
     async def stop_mqtt_async(self,  # type: HummingbotApplication
                               ):
+        self._mqtt_stop_requests += 1
         start_task = self._mqtt_start_task
         if start_task is asyncio.current_task():
             start_task = None
@@ -152,5 +154,11 @@ class MQTTCommand:
     async def restart_mqtt_async(self,  # type: HummingbotApplication
                                  timeout: float = 2.0
                                  ):
+        stop_requests = self._mqtt_stop_requests + 1
         await self.stop_mqtt_async()
+        if self._mqtt_stop_requests != stop_requests:
+            # Another stop (or restart) was requested while this one waited
+            # for the pending start to cancel: the later request decides
+            # whether the bridge comes back, so do not reconnect here.
+            return
         await self.start_mqtt_async(timeout)
