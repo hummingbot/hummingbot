@@ -56,17 +56,17 @@ FUNDING_PAYMENT_TYPE = "8"
 # -------------------------------------------
 # WEB SOCKET ENDPOINTS
 # -------------------------------------------
-WSS_PUBLIC_URLS = {DEFAULT_DOMAIN: f"wss://ws.okx.com:8443/ws/{REST_API_VERSION}/public",
-                   AWS_DOMAIN: f"wss://wsaws.okx.com:8443/ws/{REST_API_VERSION}/public",
-                   DEMO_DOMAIN: f"wss://wspap.okx.com:8443/ws/{REST_API_VERSION}/public?brokerId=9999"}
+WSS_PUBLIC_URLS = {DEFAULT_DOMAIN: f"wss://ws.okx.com/ws/{REST_API_VERSION}/public",
+                   AWS_DOMAIN: f"wss://wsaws.okx.com/ws/{REST_API_VERSION}/public",
+                   DEMO_DOMAIN: f"wss://wspap.okx.com/ws/{REST_API_VERSION}/public?brokerId=9999"}
 
-WSS_PRIVATE_URLS = {DEFAULT_DOMAIN: f"wss://ws.okx.com:8443/ws/{REST_API_VERSION}/private",
-                    AWS_DOMAIN: f"wss://wsaws.okx.com:8443/ws/{REST_API_VERSION}/private",
-                    DEMO_DOMAIN: f"wss://wspap.okx.com:8443/ws/{REST_API_VERSION}/private?brokerId=9999"}
+WSS_PRIVATE_URLS = {DEFAULT_DOMAIN: f"wss://ws.okx.com/ws/{REST_API_VERSION}/private",
+                    AWS_DOMAIN: f"wss://wsaws.okx.com/ws/{REST_API_VERSION}/private",
+                    DEMO_DOMAIN: f"wss://wspap.okx.com/ws/{REST_API_VERSION}/private?brokerId=9999"}
 
-WSS_BUSINESS_URLS = {DEFAULT_DOMAIN: f"wss://ws.okx.com:8443/ws/{REST_API_VERSION}/business",
-                     AWS_DOMAIN: f"wss://wsaws.okx.com:8443/ws/{REST_API_VERSION}/business",
-                     DEMO_DOMAIN: f"wss://wspap.okx.com:8443/ws/{REST_API_VERSION}/business?brokerId=9999"}
+WSS_BUSINESS_URLS = {DEFAULT_DOMAIN: f"wss://ws.okx.com/ws/{REST_API_VERSION}/business",
+                     AWS_DOMAIN: f"wss://wsaws.okx.com/ws/{REST_API_VERSION}/business",
+                     DEMO_DOMAIN: f"wss://wspap.okx.com/ws/{REST_API_VERSION}/business?brokerId=9999"}
 SECONDS_TO_WAIT_TO_RECEIVE_MESSAGE = 25
 WS_PING_REQUEST = "ping"
 WS_PONG_RESPONSE = "pong"
@@ -110,6 +110,8 @@ REST_GET_INSTRUMENTS = {METHOD: GET,
 # REST API Private General Endpoints
 REST_GET_WALLET_BALANCE = {METHOD: GET,
                            ENDPOINT: f"/api/{REST_API_VERSION}/account/balance"}
+REST_GET_ACCOUNT_CONFIG = {METHOD: GET,
+                           ENDPOINT: f"/api/{REST_API_VERSION}/account/config"}
 REST_SET_POSITION_MODE = {METHOD: POST,
                           ENDPOINT: f"/api/{REST_API_VERSION}/account/set-position-mode"}
 
@@ -174,6 +176,7 @@ RATE_LIMIT_SET_LEVERAGE = 20  # per 2 seconds
 RATE_LIMIT_USER_TRADE_RECORDS = 120  # per 60 seconds
 RATE_LIMIT_GET_POSITIONS = 10  # per 2 seconds
 RATE_LIMIT_GET_WALLET_BALANCE = 10  # per 2 seconds
+RATE_LIMIT_GET_ACCOUNT_CONFIG = 5  # per 2 seconds
 RATE_LIMIT_SET_POSITION_MODE = 5  # per 2 seconds
 RATE_LIMIT_BILLS_DETAILS = 5  # per 1 second
 RET_CODE_TIMESTAMP_HEADER_INVALID = "50112"

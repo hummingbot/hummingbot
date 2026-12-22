@@ -61,7 +61,10 @@ class BybitPerpetualDerivative(PerpetualDerivativePyBase):
 
     @property
     def name(self) -> str:
-        return CONSTANTS.EXCHANGE_NAME
+        if self._domain == CONSTANTS.DEFAULT_DOMAIN:
+            return CONSTANTS.EXCHANGE_NAME
+        else:
+            return self._domain
 
     @property
     def authenticator(self) -> BybitPerpetualAuth:
@@ -395,7 +398,8 @@ class BybitPerpetualDerivative(PerpetualDerivativePyBase):
                     f"Error fetching status update for the order {active_order.client_order_id}: {resp}.",
                     app_warning_msg=f"Failed to fetch status update for the order {active_order.client_order_id}."
                 )
-                await self._order_tracker.process_order_not_found(active_order.client_order_id)
+                if self._is_status_update_error_counted_as_not_found(order=active_order, error=resp):
+                    await self._order_tracker.process_order_not_found(active_order.client_order_id)
 
         for order_status in parsed_status_responses:
             self._process_order_event_message(order_status["list"][0])
@@ -770,6 +774,25 @@ class BybitPerpetualDerivative(PerpetualDerivativePyBase):
 
         price = float(resp_json["result"]["list"][0]["lastPrice"])
         return price
+
+    async def _execute_set_position_mode(self, mode: PositionMode):
+        """Bybit sets position mode per-symbol, so we must loop over all trading pairs."""
+        async with self._set_position_mode_lock:
+            all_success = True
+            msg = ""
+            for trading_pair in self.trading_pairs:
+                success, msg = await self._trading_pair_position_mode_set(mode, trading_pair)
+                if not success:
+                    all_success = False
+                    self.logger().network(f"Error switching {trading_pair} mode to {mode}: {msg}")
+                    break
+
+            if all_success:
+                self._perpetual_trading.set_position_mode(mode)
+                self.logger().info(f"Position mode switched to {mode}.")
+            else:
+                self.logger().error(f"Failed to set position mode to {mode}: {msg}")
+            self._fire_position_mode_events(mode, success=all_success, message=msg)
 
     async def _trading_pair_position_mode_set(self, mode: PositionMode, trading_pair: str) -> Tuple[bool, str]:
         msg = ""
