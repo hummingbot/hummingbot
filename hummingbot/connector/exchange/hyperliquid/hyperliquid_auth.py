@@ -254,35 +254,6 @@ class HyperliquidAuth(AuthBase):
             "vaultAddress": self._vault_address,
         }
 
-    def _sign_approve_builder_fee_params(self, params, base_url, nonce_ms):
-        """
-        Signs ApproveBuilderFee, a user-signed action: only the account owner's key can authorise a
-        builder fee, an API (agent) wallet cannot.
-        """
-        is_mainnet = CONSTANTS.BASE_URL in base_url
-        action = {
-            "type": "approveBuilderFee",
-            "hyperliquidChain": "Mainnet" if is_mainnet else "Testnet",
-            "signatureChainId": "0xa4b1" if is_mainnet else "0x66eee",
-            "maxFeeRate": params["maxFeeRate"],
-            "builder": params["builder"],
-            "nonce": nonce_ms,
-        }
-        payload_types = [
-            {"name": "hyperliquidChain", "type": "string"},
-            {"name": "maxFeeRate", "type": "string"},
-            {"name": "builder", "type": "address"},
-            {"name": "nonce", "type": "uint64"},
-        ]
-        signature = self.sign_user_signed_action(
-            self.wallet,
-            action,
-            payload_types,
-            "HyperliquidTransaction:ApproveBuilderFee",
-            is_mainnet,
-        )
-        return {"action": action, "nonce": nonce_ms, "signature": signature}
-
     def add_auth_to_params_post(self, params: str, base_url: str) -> str:
         """
         Adds authentication to a request.
@@ -298,8 +269,6 @@ class HyperliquidAuth(AuthBase):
             payload = self._sign_cancel_params(request_params, base_url, nonce_ms)
         elif request_type == "updateLeverage":
             payload = self._sign_update_leverage_params(request_params, base_url, nonce_ms)
-        elif request_type == "approveBuilderFee":
-            payload = self._sign_approve_builder_fee_params(request_params, base_url, nonce_ms)
         else:
             payload = {"action": request_params, "nonce": nonce_ms}
 

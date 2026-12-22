@@ -105,51 +105,6 @@ class HyperliquidAuthTests(TestCase):
             "Signatures must differ to avoid duplicate nonce issues"
         )
 
-    def test_approve_builder_fee_is_signed_by_the_account_owner(self):
-        # ApproveBuilderFee is a user-signed action: the EIP-712 signature must recover to the
-        # account owner's address, on the Hyperliquid signing domain (Arbitrum One chain id).
-        from eth_account import Account
-        from eth_account.messages import encode_typed_data
-
-        builder = "0x10ba451e6439efc6a17dc20d21121aa838100705"
-        payload = json.loads(self.auth.add_auth_to_params_post(
-            json.dumps({"type": "approveBuilderFee", "builder": builder, "maxFeeRate": "0.01%"}),
-            "https://api.hyperliquid.xyz/exchange",
-        ))
-
-        action = payload["action"]
-        self.assertEqual("approveBuilderFee", action["type"])
-        self.assertEqual("Mainnet", action["hyperliquidChain"])
-        self.assertEqual("0xa4b1", action["signatureChainId"])
-        self.assertEqual("0.01%", action["maxFeeRate"])
-        self.assertEqual(builder, action["builder"])
-        self.assertEqual(payload["nonce"], action["nonce"])
-        self.assertNotIn("vaultAddress", payload)
-
-        signable = encode_typed_data(full_message={
-            "domain": {
-                "name": "HyperliquidSignTransaction",
-                "version": "1",
-                "chainId": 42161,
-                "verifyingContract": "0x0000000000000000000000000000000000000000",
-            },
-            "types": {
-                "HyperliquidTransaction:ApproveBuilderFee": [
-                    {"name": "hyperliquidChain", "type": "string"},
-                    {"name": "maxFeeRate", "type": "string"},
-                    {"name": "builder", "type": "address"},
-                    {"name": "nonce", "type": "uint64"},
-                ],
-            },
-            "primaryType": "HyperliquidTransaction:ApproveBuilderFee",
-            "message": action,
-        })
-        signature = payload["signature"]
-        recovered = Account.recover_message(
-            signable, vrs=(signature["v"], int(signature["r"], 16), int(signature["s"], 16))
-        )
-        self.assertEqual(self.api_address.lower(), recovered.lower())
-
     @patch("hummingbot.connector.exchange.hyperliquid.hyperliquid_auth._NonceManager.next_ms")
     def test_approve_agent(self, ts_mock: MagicMock):
         ts_mock.return_value = 1234567890000
