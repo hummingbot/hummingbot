@@ -99,7 +99,7 @@ class TestFundingRateArbitrage(IsolatedAsyncioWrapperTestCase):
 
 class TestV2FundingRateArb(TestCase):
     def setUp(self):
-        self.strategy = object.__new__(FundingRateArbitrage)
+        self.strategy = FundingRateArbitrage.__new__(FundingRateArbitrage)
         self.strategy.config = FundingRateArbitrageConfig(tokens={"ETH"})
         self.strategy.active_funding_arbitrages = {}
         self.strategy.stopped_funding_arbitrages = {"ETH": []}
@@ -107,7 +107,7 @@ class TestV2FundingRateArb(TestCase):
         # normalize to exactly the same per-second rate, so the spread is 0.
         self.zero_spread_report = {
             "hyperliquid_perpetual": SimpleNamespace(rate=Decimal("0.0000125"),
-                                                   next_funding_utc_timestamp=3600, funding_interval_hours=None),
+                                                     next_funding_utc_timestamp=3600, funding_interval_hours=None),
             "binance_perpetual": SimpleNamespace(rate=Decimal("0.0001"),
                                                  next_funding_utc_timestamp=28800, funding_interval_hours=None),
         }
@@ -119,7 +119,6 @@ class TestV2FundingRateArb(TestCase):
 
     def test_format_status_does_not_crash_when_spread_is_zero(self):
         self.strategy.ready_to_trade = True
-        self.strategy.current_timestamp = 0
         with patch.object(StrategyV2Base, "format_status", return_value="base status"):
             status = self.strategy.format_status()
         self.assertIn("ETH", status)
