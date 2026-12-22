@@ -454,8 +454,13 @@ class CandlesBase(NetworkBase):
                 ws = None
                 ws = await self._connected_websocket_assistant()
                 await self._subscribe_channels(ws)
-                retry_delay = 1.0
-                await self._process_websocket_messages(websocket_assistant=ws)
+                try:
+                    await self._process_websocket_messages(websocket_assistant=ws)
+                finally:
+                    # Only a session that delivered candles resets the backoff. One that connects and
+                    # subscribes but drops before any candle arrives keeps backing off.
+                    if self._ws_candle_available.is_set():
+                        retry_delay = 1.0
             except asyncio.CancelledError:
                 raise
             except ConnectionError as connection_exception:
