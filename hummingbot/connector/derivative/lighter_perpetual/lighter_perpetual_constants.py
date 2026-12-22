@@ -324,7 +324,7 @@ MARKET_ORDER_SLIPPAGE = Decimal(str(DEFAULT_MARKET_ORDER_SLIPPAGE))
 INTEGRATOR_ENABLED = True
 # The Hummingbot Foundation's Lighter *account index* (an integer). Lighter exposes no
 # address->index lookup for integrators (see the partner-integration docs:
-# https://apidocs.lighter.xyz/docs/partner-integration), so the index is configured
+# https://docs.lighter.xyz/developers/integration-guides/partner-attribution), so the index is configured
 # directly here. 734601 is the Foundation's Lighter mainnet account, owned by L1 address
 # 0x10BA451e6439Efc6a17dc20d21121Aa838100705. Set to 0 to disable attribution.
 FOUNDATION_INTEGRATOR_ACCOUNT_INDEX = 734601
