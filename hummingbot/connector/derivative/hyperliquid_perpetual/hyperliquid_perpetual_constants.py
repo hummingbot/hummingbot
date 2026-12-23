@@ -126,6 +126,8 @@ ORDER_STATE = {
     "insufficientSpotBalanceRejected": OrderState.FAILED,
     "oracleRejected": OrderState.FAILED,
     "perpMaxPositionRejected": OrderState.FAILED,
+    # Returned by the exchange, although not listed in the documented status table.
+    "tooManyOpenOrdersRejected": OrderState.FAILED,
 }
 
 HEARTBEAT_TIME_INTERVAL = 30.0
