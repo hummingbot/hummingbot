@@ -146,7 +146,9 @@ class KucoinPerpetualDerivative(PerpetualDerivativePyBase):
             trading_rule: TradingRule = self._trading_rules[trading_pair]
             contract_value = Decimal(number * trading_rule.min_base_amount_increment)
         else:
-            contract_value = Decimal(number * 0.001)
+            # Decimal(number * 0.001) would capture binary float error of 0.001
+            # (e.g. 0.007000000000000000145...); keep the value exact.
+            contract_value = Decimal(number) * Decimal("0.001")
         return contract_value
 
     def start(self, clock: Clock, timestamp: float):
@@ -398,7 +400,8 @@ class KucoinPerpetualDerivative(PerpetualDerivativePyBase):
                     f"Error fetching status update for the order {active_order.client_order_id}: {resp}.",
                     app_warning_msg=f"Failed to fetch status update for the order {active_order.client_order_id}."
                 )
-                await self._order_tracker.process_order_not_found(active_order.client_order_id)
+                if self._is_status_update_error_counted_as_not_found(order=active_order, error=resp):
+                    await self._order_tracker.process_order_not_found(active_order.client_order_id)
 
         for order_status in parsed_status_responses:
             self._process_order_event_message(order_status)
