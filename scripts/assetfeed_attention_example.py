@@ -12,8 +12,8 @@ The file has two parts that talk through the MQTT external events plugin:
    without a bot or an MQTT broker.
 
    It reads the daily number of news and social mentions of every coin from the AssetFeed API
-   (https://assetfeed.com/api), compares the last finished UTC day with the average of the previous
-   days, and publishes an `attention.spike` external event when the ratio is high enough.
+   (https://assetfeed.com/api), compares the latest day that has data with the average of the days
+   before it (the data arrives with a delay), and publishes an `attention.spike` external event when the ratio is high enough.
 
 2. Strategy script (in the Hummingbot client run `create --v2-config assetfeed_attention_example`
    once, then `start --v2 <the config file that was created>`): it listens to `attention.spike`
@@ -43,7 +43,9 @@ from hummingbot.strategy.strategy_v2_base import StrategyV2Base, StrategyV2Confi
 SPIKE_EVENT_NAME = "attention.spike"
 DEFAULT_SPIKE_RATIO = 2.0
 MIN_BASELINE_MENTIONS = 5.0
-MIN_BASELINE_DAYS = 7
+MIN_BASELINE_DAYS = 3
+HISTORY_DAYS = 7
+MAX_SPIKE_AGE_DAYS = 3  # the data arrives with a delay, an older spike is not news
 SKIPPABLE_STATUSES = (404, 422)
 
 
@@ -76,10 +78,10 @@ class AssetFeedClient:
             await self._session.close()
             self._session = None
 
-    async def fetch_mentions(self, coin: str, days: int = 30) -> List[Dict[str, Any]]:
+    async def fetch_mentions(self, coin: str, days: int = HISTORY_DAYS) -> List[Dict[str, Any]]:
         """
         Returns the daily mention counts of a coin as a list of `{"date": "YYYY-MM-DD", "value": number|None}`.
-        The point of the current UTC day is included and still incomplete.
+        The latest day can be a few days old.
         """
         if self._session is None:
             raise RuntimeError("AssetFeedClient must be used as an async context manager")
@@ -103,23 +105,25 @@ def detect_attention_spike(
         today: Optional[date] = None,
 ) -> Optional[Dict[str, Any]]:
     """
-    Compares the last finished UTC day with the average of the days before it.
-    The last finished day has to be yesterday, so a delayed feed never repeats an old spike.
+    Compares the latest day that has data with the average of the days before it.
+    The data arrives with a delay, so that day is usually not yesterday. A day older than
+    `MAX_SPIKE_AGE_DAYS` is not reported, so a feed that stopped moving does not repeat an old spike.
 
     :param coin: coin symbol, used for the result
     :param series: daily points as returned by `AssetFeedClient.fetch_mentions`
     :param spike_ratio: how many times above the average the last day has to be
     :param min_baseline: coins with a lower average are ignored, tiny numbers jump around too much
-    :param today: current UTC date; the point of this day is dropped because the day is not finished
+    :param today: current UTC date; a point of this day is dropped because the day is not finished
     :return: a dict with coin, date, mentions, baseline and ratio, or None when there is no spike
     """
     today = today or datetime.now(timezone.utc).date()
-    yesterday = (today - timedelta(days=1)).isoformat()
-    finished = sorted((p for p in series if p["date"] < today.isoformat()), key=lambda p: p["date"])
-    if not finished or finished[-1]["date"] != yesterday or finished[-1]["value"] is None:
+    oldest = (today - timedelta(days=MAX_SPIKE_AGE_DAYS)).isoformat()
+    finished = sorted(
+        (p for p in series if p["date"] < today.isoformat() and p["value"] is not None), key=lambda p: p["date"])
+    if not finished or finished[-1]["date"] < oldest:
         return None
     latest = finished[-1]
-    history = [p["value"] for p in finished[:-1] if p["value"] is not None]
+    history = [p["value"] for p in finished[:-1]]
     if len(history) < MIN_BASELINE_DAYS:
         return None
     baseline = sum(history) / len(history)
@@ -263,6 +267,8 @@ class AssetFeedAttentionExample(StrategyV2Base):
         if not coin:
             self.logger().warning(f"Ignoring {name} event without a coin: {data}")
             return
+        if data.get("date") and data.get("date") == self.spikes.get(coin, {}).get("date"):
+            return  # the publisher ran again before newer data arrived
         self.spikes[coin] = data
         self.logger().info(
             f"Attention spike for {coin}: {data.get('mentions')} mentions on {data.get('date')}, "

@@ -24,8 +24,8 @@ from scripts.assetfeed_attention_example import (
 TODAY = date(2026, 12, 10)
 
 
-def make_series(values, end=date(2026, 12, 9)):
-    """Daily points ending on `end`; None keeps a gap in the data."""
+def make_series(values, end=date(2026, 12, 8)):
+    """Daily points ending on `end`, by default two days before TODAY; None keeps a gap in the data."""
     points = []
     for offset, value in enumerate(reversed(values)):
         day = date.fromordinal(end.toordinal() - offset)
@@ -34,56 +34,58 @@ def make_series(values, end=date(2026, 12, 9)):
 
 
 class TestDetectAttentionSpike(IsolatedAsyncioWrapperTestCase):
-    def test_returns_spike_when_last_full_day_is_far_above_baseline(self):
-        series = make_series([100] * 29 + [300])
+    def test_returns_spike_when_the_latest_day_is_far_above_baseline(self):
+        series = make_series([100] * 6 + [300])
 
         spike = detect_attention_spike("BTC", series, today=TODAY)
 
         self.assertEqual("BTC", spike["coin"])
-        self.assertEqual("2026-12-09", spike["date"])
+        self.assertEqual("2026-12-08", spike["date"])
         self.assertEqual(300, spike["mentions"])
         self.assertEqual(100, spike["baseline"])
         self.assertEqual(3.0, spike["ratio"])
 
     def test_returns_none_when_attention_is_normal(self):
-        series = make_series([100] * 29 + [150])
+        series = make_series([100] * 6 + [150])
 
         self.assertIsNone(detect_attention_spike("BTC", series, today=TODAY))
 
     def test_ignores_today_because_the_day_is_not_finished(self):
-        series = make_series([100] * 29 + [5000], end=TODAY)
+        series = make_series([100] * 6 + [5000], end=TODAY)
 
         self.assertIsNone(detect_attention_spike("BTC", series, today=TODAY))
 
     def test_returns_none_when_baseline_is_too_thin(self):
-        series = make_series([1] * 29 + [10])
+        series = make_series([1] * 6 + [10])
 
         self.assertIsNone(detect_attention_spike("TINY", series, today=TODAY))
 
     def test_skips_gaps_when_computing_baseline(self):
-        series = make_series([None] * 10 + [100] * 19 + [400])
+        series = make_series([None, None, 100, 100, 100, 100, 400])
 
         spike = detect_attention_spike("ETH", series, today=TODAY)
 
         self.assertEqual(100, spike["baseline"])
         self.assertEqual(4.0, spike["ratio"])
 
-    def test_returns_none_when_last_full_day_has_no_value(self):
-        series = make_series([100] * 29 + [None])
+    def test_a_last_day_without_a_value_is_left_out(self):
+        series = make_series([100] * 5 + [300, None])
 
-        self.assertIsNone(detect_attention_spike("BTC", series, today=TODAY))
+        self.assertEqual("2026-12-07", detect_attention_spike("BTC", series, today=TODAY)["date"])
+        self.assertIsNone(detect_attention_spike("BTC", make_series([None] * 7), today=TODAY))
 
-    def test_returns_none_when_yesterday_is_missing_and_the_newest_point_is_older(self):
-        series = make_series([100] * 29 + [400], end=date(2026, 12, 8))
+    def test_does_not_report_a_day_that_is_too_old(self):
+        series = make_series([100] * 6 + [400], end=date(2026, 12, 6))
 
         self.assertIsNone(detect_attention_spike("BTC", series, today=TODAY))
 
     def test_returns_none_for_short_or_empty_series(self):
         self.assertIsNone(detect_attention_spike("BTC", [], today=TODAY))
-        self.assertIsNone(detect_attention_spike("BTC", make_series([100, 400]), today=TODAY))
+        self.assertIsNone(detect_attention_spike("BTC", make_series([100, 100, 400]), today=TODAY))
+        self.assertIsNotNone(detect_attention_spike("BTC", make_series([100, 100, 100, 400]), today=TODAY))
 
     def test_custom_ratio_threshold(self):
-        series = make_series([100] * 29 + [150])
+        series = make_series([100] * 6 + [150])
 
         spike = detect_attention_spike("BTC", series, spike_ratio=1.5, today=TODAY)
 
@@ -94,10 +96,10 @@ class TestAssetFeedClient(IsolatedAsyncioWrapperTestCase):
     URL = "https://api.assetfeed.com/api/v2/get_chart_data"
 
     async def test_fetch_mentions_returns_series_and_sends_bearer_key(self):
-        series = make_series([10, 20, 30])
+        series = make_series([10, 20, 30, 10, 20, 30, 10])
         with aioresponses() as mocked:
             mocked.get(
-                f"{self.URL}?class=crypto&days=30&identifier=btc&kind=mentions",
+                f"{self.URL}?class=crypto&days=7&identifier=btc&kind=mentions",
                 payload={"success": True, "data": {"series": series}},
             )
 
@@ -111,7 +113,7 @@ class TestAssetFeedClient(IsolatedAsyncioWrapperTestCase):
     async def test_fetch_mentions_raises_with_status_on_http_error(self):
         with aioresponses() as mocked:
             mocked.get(
-                f"{self.URL}?class=crypto&days=30&identifier=btc&kind=mentions",
+                f"{self.URL}?class=crypto&days=7&identifier=btc&kind=mentions",
                 status=401,
                 payload={"success": False, "message": "Unauthenticated"},
             )
@@ -125,7 +127,7 @@ class TestAssetFeedClient(IsolatedAsyncioWrapperTestCase):
     async def test_fetch_mentions_raises_when_payload_is_not_successful(self):
         with aioresponses() as mocked:
             mocked.get(
-                f"{self.URL}?class=crypto&days=30&identifier=btc&kind=mentions",
+                f"{self.URL}?class=crypto&days=7&identifier=btc&kind=mentions",
                 payload={"success": False},
             )
 
@@ -136,7 +138,7 @@ class TestAssetFeedClient(IsolatedAsyncioWrapperTestCase):
     async def test_fetch_mentions_raises_when_series_is_missing(self):
         with aioresponses() as mocked:
             mocked.get(
-                f"{self.URL}?class=crypto&days=30&identifier=btc&kind=mentions",
+                f"{self.URL}?class=crypto&days=7&identifier=btc&kind=mentions",
                 payload={"success": True, "data": {}},
             )
 
@@ -155,8 +157,8 @@ class TestPublishAttentionSpikes(IsolatedAsyncioWrapperTestCase):
     async def test_publishes_only_coins_with_a_spike(self):
         client = MagicMock()
         client.fetch_mentions = AsyncMock(side_effect=[
-            make_series([100] * 29 + [400]),
-            make_series([100] * 29 + [110]),
+            make_series([100] * 6 + [400]),
+            make_series([100] * 6 + [110]),
         ])
         publish = AsyncMock()
 
@@ -170,7 +172,7 @@ class TestPublishAttentionSpikes(IsolatedAsyncioWrapperTestCase):
         client = MagicMock()
         client.fetch_mentions = AsyncMock(side_effect=[
             AssetFeedError("no data", status=404),
-            make_series([100] * 29 + [400]),
+            make_series([100] * 6 + [400]),
         ])
         publish = AsyncMock()
 
@@ -279,6 +281,13 @@ class TestAssetFeedAttentionExample(IsolatedAsyncioWrapperTestCase):
 
         self.assertEqual(5.0, self.strategy.spikes["BTC"]["ratio"])
         self.assertEqual(1, len(self.strategy.spikes))
+
+    def test_ignores_a_repeated_event_for_the_same_day(self):
+        with patch.object(self.strategy, "logger") as logger:
+            for _ in range(2):
+                self.strategy.on_attention_spike(self.event(coin="BTC", date="2026-12-08", ratio=4.0), "attention.spike")
+
+        logger.return_value.info.assert_called_once()
 
     def test_ignores_event_without_coin(self):
         self.strategy.on_attention_spike(self.event(mentions=400), "attention.spike")
