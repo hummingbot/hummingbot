@@ -1,0 +1,52 @@
+import unittest
+from decimal import Decimal
+
+from hummingbot.core.data_type.common import TradeType
+from hummingbot.strategy_v2.backtesting.backtesting_engine_base import BacktestingEngineBase
+from hummingbot.strategy_v2.models.executors import CloseType
+
+
+class _Executor:
+    def __init__(self, net_pnl_quote):
+        self._net_pnl_quote = Decimal(str(net_pnl_quote))
+
+    def to_dict(self):
+        return {
+            "close_type": CloseType.TAKE_PROFIT,
+            "net_pnl_quote": self._net_pnl_quote,
+            "cum_fees_quote": Decimal("0"),
+            "filled_amount_quote": Decimal("100"),
+            "side": TradeType.BUY,
+            "timestamp": 0,
+        }
+
+
+def _sharpe(pnl_path):
+    executors = [_Executor(1)]
+    timeseries = [{"total_pnl": pnl} for pnl in pnl_path]
+    result = BacktestingEngineBase.summarize_results(
+        executors, total_amount_quote=1000, pnl_timeseries=timeseries
+    )
+    return result["sharpe_ratio"]
+
+
+class TestBacktestingSharpeRatio(unittest.TestCase):
+    def test_steady_path_scores_far_above_volatile_path_with_same_drift(self):
+        steady = [float(i + 1) for i in range(100)]
+        volatile = []
+        pnl = 0.0
+        for i in range(100):
+            pnl += 11 if i % 2 == 0 else -9
+            volatile.append(pnl)
+        self.assertGreater(_sharpe(steady), 10)
+        self.assertLess(_sharpe(volatile), 0.5)
+
+    def test_single_gain_timing_does_not_change_the_score_much(self):
+        late = [0.0] * 99 + [100.0]
+        early = [0.0] + [100.0] * 99
+        self.assertAlmostEqual(_sharpe(late), _sharpe(early), delta=0.05)
+        self.assertAlmostEqual(_sharpe(late), 0.1, delta=0.05)
+
+
+if __name__ == "__main__":
+    unittest.main()
