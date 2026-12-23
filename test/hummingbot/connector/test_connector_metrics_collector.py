@@ -283,6 +283,7 @@ class TradeVolumeMetricCollectorTests(TestCase):
         self.assertEqual(1, len(self.metrics_collector._collected_events))
 
     def test_process_tick_starts_metrics_collection_if_activation_interval_reached(self):
+        self.rate_oracle._prices = {"HBOT-USDT": Decimal("100")}
         event = OrderFilledEvent(
             timestamp=1000,
             order_id="OID1",
@@ -302,6 +303,9 @@ class TradeVolumeMetricCollectorTests(TestCase):
         self.assertEqual(15, self.metrics_collector._last_process_tick_timestamp)
         self.assertNotEqual(last_executed_collection_process, self.metrics_collector._last_executed_collection_process)
         self.assertEqual([], self.metrics_collector._collected_events)
+        # Finish the collection here: left pending on the shared event loop, it runs during a later test.
+        self.async_run_with_timeout(self.metrics_collector._last_executed_collection_process)
+        self.dispatcher_mock.request.assert_called_once()
 
     def test_collect_metrics_does_not_dispatch_anything_when_no_events_registered(self):
         self.collect(self.metrics_collector)
