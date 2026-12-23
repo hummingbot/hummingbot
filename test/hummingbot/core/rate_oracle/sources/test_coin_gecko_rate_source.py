@@ -1,3 +1,4 @@
+import asyncio
 import json
 from decimal import Decimal
 from test.isolated_asyncio_wrapper_test_case import IsolatedAsyncioWrapperTestCase
@@ -21,6 +22,10 @@ class CoinGeckoRateSourceTest(IsolatedAsyncioWrapperTestCase):
         cls.extra_token = "EXTRA"
         cls.trading_pair = combine_to_hb_trading_pair(base=cls.target_token, quote=cls.global_token)
         cls.extra_trading_pair = combine_to_hb_trading_pair(base=cls.extra_token, quote=cls.global_token)
+
+    def setUp(self) -> None:
+        super().setUp()
+        CoinGeckoRateSource.get_prices.cache_clear()
 
     def get_coin_markets_data_mock(self, price: float):
         data = [
@@ -298,3 +303,42 @@ class CoinGeckoRateSourceTest(IsolatedAsyncioWrapperTestCase):
         new_tokens = ["ethereum", "solana"]
         rate_source.extra_token_ids = new_tokens
         self.assertEqual(new_tokens, rate_source.extra_token_ids)
+
+    @aioresponses()
+    async def test_get_prices_releases_lock_on_cancellation_and_error(self, mock_api: aioresponses):
+        err_source = CoinGeckoRateSource(extra_token_ids=[])
+        with self.assertRaises(NotImplementedError):
+            await err_source.get_prices(quote_token=None)
+        self.assertFalse(err_source._lock.locked())
+
+        self.setup_responses(mock_api=mock_api, expected_rate=Decimal("10"))
+        rate_source = CoinGeckoRateSource(extra_token_ids=[])
+        rate_source._ensure_data_feed()
+        orig_supported = rate_source._coin_gecko_data_feed.get_supported_vs_tokens
+        calls = 0
+
+        async def slow_then_fast():
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                await asyncio.sleep(5.0)
+            return await orig_supported()
+
+        with patch.object(
+            rate_source._coin_gecko_data_feed,
+            "get_supported_vs_tokens",
+            side_effect=slow_then_fast,
+        ):
+            with self.assertRaises(asyncio.TimeoutError):
+                await asyncio.wait_for(
+                    rate_source.get_prices(quote_token=self.global_token),
+                    timeout=0.02,
+                )
+            self.assertFalse(rate_source._lock.locked())
+
+            prices = await asyncio.wait_for(
+                rate_source.get_prices(quote_token=self.global_token),
+                timeout=1.0,
+            )
+        self.assertIn(self.trading_pair, prices)
+        self.assertEqual(Decimal("10"), prices[self.trading_pair])

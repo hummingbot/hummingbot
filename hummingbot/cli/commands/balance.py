@@ -23,12 +23,26 @@ async def _all_prices() -> Tuple[Dict[str, Decimal], str]:
     return prices, ro.quote_token
 
 
+async def _exchange_rates(
+    ub,
+    connector: str,
+    total: Dict[str, Decimal],
+    timeout: float,
+    prices: Dict[str, Decimal],
+) -> Dict[str, Optional[Decimal]]:
+    tokens = [t.upper() for t, bal in total.items() if Decimal(str(bal)) != Decimal(0)]
+    if not tokens:
+        return {}
+    return await ub.exchange_rates(connector, tokens, timeout=timeout, oracle_prices=prices)
+
+
 def _exchange_assets(connector: str, total: Dict[str, Decimal], available: Dict[str, Decimal],
-                     prices: Dict[str, Decimal], quote_token: str) -> Tuple[List[dict], Decimal, Decimal]:
+                     prices: Dict[str, Decimal], quote_token: str,
+                     exchange_rates: Optional[Dict[str, Optional[Decimal]]] = None) -> Tuple[List[dict], Decimal, Decimal]:
     """Build per-asset rows (with global-token value + allocated %) for one connector.
 
     Mirrors ``HummingbotApplication.exchange_balances_extra_df``: CEX hides zero balances, gateway
-    connectors show them; values come from the pre-fetched rate-oracle prices via ``find_rate``.
+    connectors show them; non-common tokens use venue rates first and fall back to ``find_rate``.
     """
     from hummingbot.client.settings import AllConnectorSettings
     from hummingbot.connector.utils import combine_to_hb_trading_pair
@@ -44,12 +58,21 @@ def _exchange_assets(connector: str, total: Dict[str, Decimal], available: Dict[
         if bal == Decimal(0) and not is_gateway:
             continue
         allocated = "0%" if bal == Decimal(0) else f"{(bal - avai) / bal:.0%}"
-        rate = find_rate(prices, combine_to_hb_trading_pair(base=token, quote=quote_token))
-        rate = Decimal("0") if rate is None else rate
-        value = rate * bal
-        allocated_total += rate * (bal - avai)
-        usd_total += value
-        assets.append({"asset": token.upper(), "total": bal, "available": avai,
+        token_upper = token.upper()
+        if bal == Decimal(0):
+            value: Optional[Decimal] = Decimal("0")
+        else:
+            if exchange_rates is not None and token_upper in exchange_rates:
+                rate = exchange_rates[token_upper]
+            else:
+                rate = find_rate(prices, combine_to_hb_trading_pair(base=token, quote=quote_token))
+            if rate is None or rate <= Decimal("0"):
+                value = None
+            else:
+                value = rate * bal
+                allocated_total += rate * (bal - avai)
+                usd_total += value
+        assets.append({"asset": token_upper, "total": bal, "available": avai,
                        "value": value, "allocated": allocated})
     assets.sort(key=lambda a: a["asset"])
     return assets, allocated_total, usd_total
@@ -79,9 +102,13 @@ async def _fetch_all(ccm, timeout: float, with_prices: bool = True) -> Dict[str,
     all_avai = ub.all_available_balances_all_exchanges()
     # --units-only skips the rate-oracle price fetch (the slowest part) and positions.
     prices, quote = (await _all_prices()) if with_prices else ({}, "")
-    result = {ex: dict(zip(("assets", "allocated_total", "usd_total"),
-                           _exchange_assets(ex, total, all_avai.get(ex, {}), prices, quote)))
-              for ex, total in all_total.items()}
+    result = {}
+    for ex, total in all_total.items():
+        ex_rates = await _exchange_rates(ub, ex, total, timeout, prices) if with_prices else {}
+        result[ex] = dict(zip(
+            ("assets", "allocated_total", "usd_total"),
+            _exchange_assets(ex, total, all_avai.get(ex, {}), prices, quote, ex_rates),
+        ))
     # A unified-account venue reports one wallet through several connectors, each in full. Mark
     # the repeats so the total counts each wallet once.
     for ex, primary in ub.duplicate_account_sources(all_total.keys()).items():
@@ -101,7 +128,8 @@ async def _fetch_one(ccm, connector: str, timeout: float,
     total = ub.all_balances(connector)
     avai = ub.all_available_balances_all_exchanges().get(connector, {})
     prices, quote = (await _all_prices()) if with_prices else ({}, "")
-    assets, alloc, usd = _exchange_assets(connector, total, avai, prices, quote)
+    ex_rates = await _exchange_rates(ub, connector, total, timeout, prices) if with_prices else {}
+    assets, alloc, usd = _exchange_assets(connector, total, avai, prices, quote, ex_rates)
     result = {connector: {"assets": assets, "allocated_total": alloc, "usd_total": usd}}
     if with_prices:
         await _attach_positions(ub, result, timeout)
@@ -134,7 +162,8 @@ def _render(result: Dict[str, dict], sym: str, units_only: bool = False) -> str:
                 section += render_table(rows)
             else:
                 rows = [{"asset": a["asset"], "total": float(a["total"]),
-                         f"value({sym})": float(a["value"]), "allocated": a["allocated"]} for a in assets]
+                         f"value({sym})": "unpriced" if a["value"] is None else float(a["value"]),
+                         "allocated": a["allocated"]} for a in assets]
                 pct = (data["allocated_total"] / usd) if usd != Decimal("0") else 0
                 section += render_table(rows) + f"\n\nbalances: {sym}{rnd(usd)} | allocated: {pct:.2%}"
         if positions:
@@ -162,13 +191,14 @@ def _render(result: Dict[str, dict], sym: str, units_only: bool = False) -> str:
 
 
 def _json_payload(result: Dict[str, dict], quote: str, units_only: bool) -> dict:
-    """The --json shape: raw numbers per connector (no Markdown, no rendering-only fields)."""
+    """The --json shape: raw numbers per connector (unpriced assets emit value=null and are excluded from totals)."""
     payload: dict = {"quote": None if units_only else quote, "connectors": {}}
     total = Decimal("0")
     for ex, data in result.items():
         entry: dict = {"assets": [
             {"asset": a["asset"], "total": float(a["total"]), "available": float(a["available"]),
-             **({} if units_only else {"value": float(a["value"])})} for a in data["assets"]]}
+             **({} if units_only else {"value": None if a["value"] is None else float(a["value"])})}
+            for a in data["assets"]]}
         if not units_only:
             entry["balances_value"] = float(data["usd_total"])
             entry["allocated_value"] = float(data["allocated_total"])

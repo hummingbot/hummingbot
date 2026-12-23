@@ -101,42 +101,40 @@ class CoinGeckoRateSource(RateSourceBase):
         :param quote_token: The quote token for which to fetch prices
         :return A dictionary of trading pairs and prices
         """
-        await self._lock.acquire()
+        async with self._lock:
+            if quote_token is None:
+                raise NotImplementedError("Must supply a quote token to fetch prices for CoinGecko")
+            self._ensure_data_feed()
+            vs_currency = quote_token.lower()
+            results = {}
+            if not self._coin_gecko_supported_vs_tokens:
+                self._coin_gecko_supported_vs_tokens = await self.try_event(
+                    self._coin_gecko_data_feed.get_supported_vs_tokens)()
 
-        if quote_token is None:
-            raise NotImplementedError("Must supply a quote token to fetch prices for CoinGecko")
-        self._ensure_data_feed()
-        vs_currency = quote_token.lower()
-        results = {}
-        if not self._coin_gecko_supported_vs_tokens:
-            self._coin_gecko_supported_vs_tokens = await self.try_event(
-                self._coin_gecko_data_feed.get_supported_vs_tokens)()
+            if vs_currency not in self._coin_gecko_supported_vs_tokens:
+                vs_currency = "usd"
 
-        if vs_currency not in self._coin_gecko_supported_vs_tokens:
-            vs_currency = "usd"
+            # Extra tokens
+            r = await self.try_event(self._get_coin_gecko_extra_token_prices)(vs_currency)
+            results.update(r)
 
-        # Extra tokens
-        r = await self.try_event(self._get_coin_gecko_extra_token_prices)(vs_currency)
-        results.update(r)
+            # Coin Gecko returns 250 assets max per page, 2500th is around 500K USD market cap (as of 2/2023)
+            tasks: List[Task] = []
+            for page_no in range(1, 8):
+                tasks.append(asyncio.create_task(self._get_coin_gecko_prices_by_page(vs_currency, page_no, None)))
 
-        # Coin Gecko returns 250 assets max per page, 2500th is around 500K USD market cap (as of 2/2023)
-        tasks: List[Task] = []
-        for page_no in range(1, 8):
-            tasks.append(asyncio.create_task(self._get_coin_gecko_prices_by_page(vs_currency, page_no, None)))
+            try:
+                task_results = await self.try_event(safe_gather)(*tasks, return_exceptions=False)
+            except Exception:
+                self.logger().error(
+                    "Unexpected error while retrieving rates from Coingecko. Check the log file for more info.")
+                raise
 
-        try:
-            task_results = await self.try_event(safe_gather)(*tasks, return_exceptions=False)
-        except Exception:
-            self.logger().error(
-                "Unexpected error while retrieving rates from Coingecko. Check the log file for more info.")
-            raise
+            # Collect the results
+            for i, task_result in enumerate(task_results):
+                results.update(task_result)
 
-        # Collect the results
-        for i, task_result in enumerate(task_results):
-            results.update(task_result)
-
-        self._lock.release()
-        return results
+            return results
 
     def _ensure_data_feed(self):
         if self._coin_gecko_data_feed is None:

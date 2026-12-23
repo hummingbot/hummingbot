@@ -1379,6 +1379,48 @@ class KrakenExchangeTests(AbstractExchangeConnectorTests.ExchangeConnectorTests)
         mock_exchange_symbol.assert_any_call(trading_pairs[1])
 
     @aioresponses()
+    async def test_get_last_traded_prices_multiple_pairs_resolves_canonical_ticker_keys(self, mock_api):
+        self.exchange._initialize_trading_pair_symbols_from_exchange_info({
+            "XXBTZUSD": {"altname": "XBTUSD", "wsname": "XBT/USD"},
+            "ZEURZUSD": {"altname": "EURUSD", "wsname": "EUR/USD"},
+        })
+        url = web_utils.public_rest_url(CONSTANTS.TICKER_PATH_URL)
+        regex_url = re.compile(f"^{url}".replace(".", r"\.").replace("?", r"\?"))
+        mock_response = {
+            "error": [],
+            "result": {
+                "XXBTZUSD": {"c": ["65432.1", "0.5"]},
+                "ZEURZUSD": {"c": ["1.085", "100.0"]},
+            },
+        }
+        mock_api.get(regex_url, body=json.dumps(mock_response))
+
+        prices = await self.exchange.get_last_traded_prices(["BTC-USD", "EUR-USD"])
+
+        self.assertEqual({"BTC-USD": 65432.1, "EUR-USD": 1.085}, prices)
+
+    @aioresponses()
+    async def test_get_last_traded_prices_multiple_pairs_skips_malformed_rows(self, mock_api):
+        self.exchange._initialize_trading_pair_symbols_from_exchange_info({
+            "XXBTZUSD": {"altname": "XBTUSD", "wsname": "XBT/USD"},
+            "ZEURZUSD": {"altname": "EURUSD", "wsname": "EUR/USD"},
+        })
+        url = web_utils.public_rest_url(CONSTANTS.TICKER_PATH_URL)
+        regex_url = re.compile(f"^{url}".replace(".", r"\.").replace("?", r"\?"))
+        mock_response = {
+            "error": [],
+            "result": {
+                "XXBTZUSD": {"c": ["65432.1", "0.5"]},
+                "ZEURZUSD": {"c": [""]},
+            },
+        }
+        mock_api.get(regex_url, body=json.dumps(mock_response))
+
+        prices = await self.exchange.get_last_traded_prices(["BTC-USD", "EUR-USD"])
+
+        self.assertEqual({"BTC-USD": 65432.1}, prices)
+
+    @aioresponses()
     async def test_get_ticker_data(self, mock_api):
         # Test _get_ticker_data method
         url = web_utils.public_rest_url(CONSTANTS.TICKER_PATH_URL)

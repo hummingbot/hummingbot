@@ -90,6 +90,7 @@ class BalanceCommandTest(unittest.TestCase):
             _markets={"binance_perpetual": self.market},
             update_exchange_balance=AsyncMock(return_value=None),
             all_balances=Mock(return_value={"USDT": Decimal("100")}),
+            exchange_rates=AsyncMock(return_value={}),
             # Connectors that are several views onto one exchange account report it once; a
             # single connector has nothing to deduplicate.
             duplicate_account_sources=Mock(return_value={}),
@@ -227,6 +228,63 @@ class BalanceCommandTest(unittest.TestCase):
     def test_single_connector_timeout(self):
         self.ub.update_exchange_balance = AsyncMock(side_effect=asyncio.TimeoutError)
         self.assertEqual(self._fail("binance_perpetual"), int(ExitCode.TIMEOUT))
+
+    def test_shared_ticker_uses_venue_rate_and_marks_unpriced_in_markdown_and_json(self):
+        self.conn.uses_gateway_generic_connector.return_value = False
+        patch("hummingbot.client.settings.AllConnectorSettings.get_connector_settings",
+              return_value={"kraken": self.conn}).start()
+        self.oracle._source.get_prices = AsyncMock(return_value={"USDT-USD": Decimal("1"), "HDX-USD": Decimal("354.38")})
+        self.ub.all_balances_all_exchanges = AsyncMock(return_value={
+            "kraken": {"USDT": Decimal("100"), "HDX": Decimal("200"), "DEAD": Decimal("50")},
+        })
+        self.ub.all_available_balances_all_exchanges = Mock(return_value={
+            "kraken": {"USDT": Decimal("100"), "HDX": Decimal("100"), "DEAD": Decimal("25")},
+        })
+        self.ub.all_balances = Mock(return_value={
+            "USDT": Decimal("100"), "HDX": Decimal("200"), "DEAD": Decimal("50"),
+        })
+        self.ub.exchange_rates = AsyncMock(return_value={"HDX": Decimal("0.006"), "DEAD": None})
+        self.ub._markets = {}
+
+        md_out = self._run()
+        self.assertIn("unpriced", md_out)
+        self.assertNotIn("70876", md_out)
+
+        self.oracle._source.get_prices.reset_mock()
+        payload = json.loads(self._run("kraken", as_json=True))
+        entry = payload["connectors"]["kraken"]
+        assets = {a["asset"]: a for a in entry["assets"]}
+        self.assertAlmostEqual(assets["HDX"]["value"], 1.2)
+        self.assertIsNone(assets["DEAD"]["value"])
+        self.assertAlmostEqual(entry["balances_value"], 101.2)
+        self.assertAlmostEqual(entry["allocated_value"], 0.6)
+        self.assertAlmostEqual(entry["net_value"], 101.2)
+        self.assertAlmostEqual(payload["net_value_total"], 101.2)
+        self.oracle._source.get_prices.assert_awaited_once()
+        self.ub.exchange_rates.assert_awaited_with(
+            "kraken",
+            ["USDT", "HDX", "DEAD"],
+            timeout=1.0,
+            oracle_prices={"USDT-USD": Decimal("1"), "HDX-USD": Decimal("354.38")},
+        )
+
+    def test_gateway_zero_balance_stays_zero_not_unpriced(self):
+        self.conn.uses_gateway_generic_connector.return_value = True
+        self.ub._markets = {}
+        self.ub.all_balances_all_exchanges = AsyncMock(return_value={
+            "binance_perpetual": {"ZED": Decimal("0"), "DEAD": Decimal("5")},
+        })
+        self.ub.all_available_balances_all_exchanges = Mock(return_value={"binance_perpetual": {}})
+        self.ub.exchange_rates = AsyncMock(return_value={"DEAD": None})
+
+        md_out = self._run()
+        self.assertIn("| ZED | 0 | 0 |", _squash(md_out))
+        self.assertIn("| DEAD | 5 | unpriced |", _squash(md_out))
+
+        payload = json.loads(self._run(as_json=True))
+        assets = {a["asset"]: a for a in payload["connectors"]["binance_perpetual"]["assets"]}
+        self.assertEqual(assets["ZED"]["value"], 0.0)
+        self.assertIsNone(assets["DEAD"]["value"])
 
 
 if __name__ == "__main__":

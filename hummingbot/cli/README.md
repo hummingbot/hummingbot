@@ -216,7 +216,9 @@ Every command emits compact **Markdown** by default — a table for a list of re
 block for a single record — on stdout. Errors print to stderr as `Error: <message> (code N)`. The
 run/observe commands (`deploy`, `start`, `stop`, `status`, `logs`, `config`, `balance`) also take
 **`--json`** to emit a machine-readable object with raw values (e.g. `hbot status --json` →
-`{"running": true, "pid": …, "errors": {…}, …}`). Either way, the machine contract for *outcomes* is
+`{"running": true, "pid": …, "errors": {…}, …}`). In `hbot balance`, assets without a reliable
+price render as `unpriced` in Markdown and `"value": null` in `--json` (excluded from totals).
+Either way, the machine contract for *outcomes* is
 the **exit code** — branch on it, not on the text:
 
 | code | name | meaning |

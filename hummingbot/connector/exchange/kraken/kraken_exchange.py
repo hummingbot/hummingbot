@@ -57,6 +57,7 @@ class KrakenExchange(ExchangePyBase):
         self._trading_pairs = trading_pairs
         self._kraken_api_tier = KrakenAPITier(kraken_api_tier.upper() if kraken_api_tier else "STARTER")
         self._asset_pairs = {}
+        self._ticker_symbols: Dict[str, str] = {}
         self._client_order_id_nonce_provider = NonceCreator.for_microseconds()
         self._rate_limits_share_pct = rate_limits_share_pct
         self._throttler = self._build_async_throttler(api_tier=self._kraken_api_tier)
@@ -639,8 +640,14 @@ class KrakenExchange(ExchangePyBase):
 
     def _initialize_trading_pair_symbols_from_exchange_info(self, exchange_info: Dict[str, Any]):
         mapping = bidict()
-        for symbol_data in filter(web_utils.is_exchange_information_valid, exchange_info.values()):
-            mapping[symbol_data["altname"]] = convert_from_exchange_trading_pair(symbol_data["wsname"])
+        ticker_symbols: Dict[str, str] = {}
+        for canonical_symbol, symbol_data in exchange_info.items():
+            if not web_utils.is_exchange_information_valid(symbol_data):
+                continue
+            altname = symbol_data["altname"]
+            mapping[altname] = convert_from_exchange_trading_pair(symbol_data["wsname"])
+            ticker_symbols[canonical_symbol] = altname
+        self._ticker_symbols = ticker_symbols
         self._set_trading_pair_symbol_map(mapping)
 
     async def get_last_traded_prices(self, trading_pairs: List[str] = None) -> Dict[str, float]:
@@ -658,11 +665,16 @@ class KrakenExchange(ExchangePyBase):
         exchange_symbols = [await self.exchange_symbol_associated_to_pair(tp) for tp in trading_pairs]
         # Create a mapping from exchange symbols to trading pairs to avoid repeated async calls
         symbol_to_pair = {symbol: tp for symbol, tp in zip(exchange_symbols, trading_pairs)}
-        return {
-            symbol_to_pair[symbol]: float(data["c"][0])
-            for symbol, data in resp_json.items()
-            if symbol in symbol_to_pair
-        }
+        prices = {}
+        for symbol, data in resp_json.items():
+            mapped_symbol = self._ticker_symbols.get(symbol, symbol)
+            if mapped_symbol not in symbol_to_pair:
+                continue
+            try:
+                prices[symbol_to_pair[mapped_symbol]] = float(data["c"][0])
+            except (KeyError, IndexError, TypeError, ValueError):
+                continue
+        return prices
 
     async def _get_ticker_data(self, trading_pair: str = None) -> Dict[str, Any]:
         """
