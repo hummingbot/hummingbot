@@ -3957,6 +3957,12 @@ class HyperliquidPerpetualDerivativeTests(AbstractPerpetualDerivativeTests.Perpe
         self.assertTrue(order.is_failure)
         self.assertNotIn(order.client_order_id, self.exchange.in_flight_orders)
 
+    def test_user_stream_too_many_open_orders_rejected_order_is_marked_failed(self):
+        # This status is not in the documented table, but the exchange returns it.
+        order = self._process_order_status_update("tooManyOpenOrdersRejected")
+        self.assertTrue(order.is_failure)
+        self.assertNotIn(order.client_order_id, self.exchange.in_flight_orders)
+
 
 class HyperliquidPerpetualBuilderCodeTests(TestCase):
     """Builder-code support (HGP-87) on the Hyperliquid perpetual connector."""
