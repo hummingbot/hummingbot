@@ -1434,7 +1434,7 @@ class DydxV4PerpetualDerivativeTests(AbstractPerpetualDerivativeTests.PerpetualD
                 "INFO",
                 f"Order {order_id} has failed. Order Update: OrderUpdate(trading_pair='{self.trading_pair}', "
                 f"update_timestamp={self.exchange.current_timestamp}, new_state={repr(OrderState.FAILED)}, "
-                f"client_order_id='{order_id}', exchange_order_id=None, misc_updates=None)",
+                f"client_order_id='{order_id}', exchange_order_id=None, misc_updates={{}})",
             )
         )
 
@@ -1534,12 +1534,22 @@ class DydxV4PerpetualDerivativeTests(AbstractPerpetualDerivativeTests.PerpetualD
         self.assertEqual(OrderType.LIMIT, failure_event.order_type)
         self.assertEqual(order_id_for_invalid_order, failure_event.order_id)
 
+        error_message = (
+            f"Order amount 0.0001 is lower than minimum order size 0.01 for the pair {self.trading_pair}. "
+            "The order will not be created."
+        )
+        invalid_order_misc_updates = {
+            "error_message": error_message,
+            "error_type": "ValueError",
+        }
         self.assertTrue(
             self.is_logged(
-                "WARNING",
-                "Buy order amount 0.0001 is lower than the minimum order "
-                "size 0.01. The order will not be created, increase the "
-                "amount to be higher than the minimum order size."
+                "INFO",
+                f"Order {order_id_for_invalid_order} has failed. Order Update: "
+                f"OrderUpdate(trading_pair='{self.trading_pair}', "
+                f"update_timestamp={self.exchange.current_timestamp}, new_state={repr(OrderState.FAILED)}, "
+                f"client_order_id='{order_id_for_invalid_order}', exchange_order_id=None, "
+                f"misc_updates={repr(invalid_order_misc_updates)})"
             )
         )
         self.assertTrue(
@@ -1547,7 +1557,7 @@ class DydxV4PerpetualDerivativeTests(AbstractPerpetualDerivativeTests.PerpetualD
                 "INFO",
                 f"Order {order_id} has failed. Order Update: OrderUpdate(trading_pair='{self.trading_pair}', "
                 f"update_timestamp={self.exchange.current_timestamp}, new_state={repr(OrderState.FAILED)}, "
-                f"client_order_id='{order_id}', exchange_order_id=None, misc_updates=None)"
+                f"client_order_id='{order_id}', exchange_order_id=None, misc_updates={{}})"
             )
         )
 
@@ -1676,6 +1686,33 @@ class DydxV4PerpetualDerivativeTests(AbstractPerpetualDerivativeTests.PerpetualD
             self.target_funding_info_next_funding_utc_timestamp, funding_info.next_funding_utc_timestamp
         )
         self.assertEqual(self.target_funding_info_rate, funding_info.rate)
+
+    def test_process_order_fills_parses_iso_createdat_to_float(self):
+        # Regression: dYdX returns fill createdAt as an ISO-8601 string.
+        # It must be parsed to epoch-seconds float so
+        # InFlightOrder.last_update_timestamp keeps its declared float type
+        # (a raw string crashes downstream max()/arithmetic consumers).
+        self.exchange.start_tracking_order(
+            order_id=self.client_order_id_prefix + "1",
+            exchange_order_id=self.expected_exchange_order_id,
+            trading_pair=self.trading_pair,
+            order_type=OrderType.LIMIT,
+            trade_type=TradeType.BUY,
+            price=Decimal("10000"),
+            amount=Decimal("1"),
+        )
+        order = self.exchange.in_flight_orders[self.client_order_id_prefix + "1"]
+        fill_data = {
+            "id": "fill-1",
+            "side": "BUY",
+            "fee": "0.1",
+            "price": "10000",
+            "size": "1",
+            "createdAt": "2021-01-04T23:44:59.690Z",
+        }
+        trade_update = self.exchange._process_order_fills(fill_data=fill_data, order=order)
+        self.assertIsInstance(trade_update.fill_timestamp, float)
+        self.assertAlmostEqual(trade_update.fill_timestamp, 1609803899.69, places=2)
 
     def test_non_trading_connector_initialization_empty_mnemonic(self):
         connector = DydxV4PerpetualDerivative(
