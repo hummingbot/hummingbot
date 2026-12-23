@@ -17,11 +17,13 @@ from hummingbot.strategy_v2.executors.arbitrage_executor.arbitrage_executor impo
 from hummingbot.strategy_v2.executors.data_types import PositionSummary
 from hummingbot.strategy_v2.executors.dca_executor.dca_executor import DCAExecutor
 from hummingbot.strategy_v2.executors.grid_executor.grid_executor import GridExecutor
+from hummingbot.strategy_v2.executors.lp_amm_executor.lp_amm_executor import LPAmmExecutor
 from hummingbot.strategy_v2.executors.lp_executor.lp_executor import LPExecutor
 from hummingbot.strategy_v2.executors.order_executor.order_executor import OrderExecutor
 from hummingbot.strategy_v2.executors.position_executor.position_executor import PositionExecutor
 from hummingbot.strategy_v2.executors.twap_executor.twap_executor import TWAPExecutor
 from hummingbot.strategy_v2.executors.xemm_executor.xemm_executor import XEMMExecutor
+from hummingbot.strategy_v2.models.base import RunnableStatus
 from hummingbot.strategy_v2.models.executor_actions import (
     CreateExecutorAction,
     ExecutorAction,
@@ -136,8 +138,10 @@ class PositionHold:
             # Snapshot before
             prev_net = self.net_amount_base
 
-            # Update volume traded in quote
-            self.volume_traded_quote += executed_amount_quote
+            # LP net trades summarize inventory conversion, not additional swaps.
+            # The LP executor reports its accumulated swap volume separately.
+            if not order.get("lp_net_trade", False):
+                self.volume_traded_quote += executed_amount_quote
 
             # Update buy/sell totals (for logging/diagnostics)
             if is_buy:
@@ -211,6 +215,7 @@ class ExecutorOrchestrator:
         "xemm_executor": XEMMExecutor,
         "order_executor": OrderExecutor,
         "lp_executor": LPExecutor,
+        "lp_amm_executor": LPAmmExecutor,
     }
 
     @classmethod
@@ -228,6 +233,7 @@ class ExecutorOrchestrator:
         self.executors_update_interval = executors_update_interval
         self.executors_max_retries = executors_max_retries
         self.active_executors = {}
+        self.recently_terminated_executors: Dict[str, deque] = {}
         self.positions_held = {}
         self.executors_ids_position_held = deque(maxlen=50)
         self.cached_performance = {}
@@ -277,6 +283,8 @@ class ExecutorOrchestrator:
         # Only add to realized PnL if not a position hold (consistent with generate_performance_report)
         if executor_info.close_type != CloseType.POSITION_HOLD:
             report.realized_pnl_quote += executor_info.net_pnl_quote
+        # Held LP inventory does not carry the executor's accumulated swap volume.
+        if executor_info.close_type != CloseType.POSITION_HOLD or executor_info.type in ("lp_executor", "lp_amm_executor"):
             report.volume_traded += executor_info.filled_amount_quote
         if executor_info.close_type:
             report.close_type_counts[executor_info.close_type] = report.close_type_counts.get(executor_info.close_type,
@@ -364,20 +372,97 @@ class ExecutorOrchestrator:
                 self.logger().info(f"Created initial position for controller {controller_id}: {position_config.amount} "
                                    f"{position_config.side.name} {position_config.trading_pair} on {position_config.connector_name}")
 
+    def _all_executors_done(self) -> bool:
+        return all(executor.executor_info.is_done
+                   for executors_list in self.active_executors.values()
+                   for executor in executors_list)
+
+    def _executors_shutdown_signature(self) -> tuple:
+        """
+        Observable shutdown progress across all executors. Any change — a status or
+        close_type transition, an executor finishing, or an internal state advance the
+        executor reports through custom_info["state"] (e.g. an LP unwind moving from
+        CLOSING to SWAPPING) — counts as progress and earns the shutdown wait more time.
+        """
+        signature = []
+        for executors_list in self.active_executors.values():
+            for executor in executors_list:
+                info = executor.executor_info
+                signature.append((
+                    executor.config.id,
+                    executor.status,
+                    info.is_done,
+                    executor.close_type,
+                    str(info.custom_info.get("state")),
+                ))
+        return tuple(signature)
+
     async def stop(self, max_executors_close_attempts: int = 3):
         """
         Stop the orchestrator task and all active executors.
+
+        Executors that are already SHUTTING_DOWN keep the close_type their controller
+        chose; the wait extends while executors make observable progress (an on-chain
+        unwind takes several ticks); and any executor still unfinished at the deadline
+        is force-stopped synchronously, converting whatever it executed into a
+        position hold so no exposure goes untracked.
         """
-        # first we stop all active executors
         for controller_id, executors_list in self.active_executors.items():
             for executor in executors_list:
-                if not executor.is_closed:
-                    executor.early_stop()
-        for i in range(max_executors_close_attempts):
-            if all([executor.executor_info.is_done for executors_list in self.active_executors.values()
-                    for executor in executors_list]):
-                break  # All executors are done, exit early
-            await asyncio.sleep(2.0)
+                if executor.is_closed or executor.status == RunnableStatus.SHUTTING_DOWN:
+                    # A SHUTTING_DOWN executor already had its close_type chosen (by a
+                    # StopExecutorAction or its own logic). Calling early_stop again
+                    # would overwrite it with this type's default keep_position — e.g.
+                    # flipping an LP mid-unwind from EARLY_STOP to POSITION_HOLD, which
+                    # silently skips its close-out swap.
+                    continue
+                executor.early_stop()
+
+        # Wait for executors to finish, extending the deadline while any of them makes
+        # observable progress. max_executors_close_attempts keeps its historical
+        # meaning as a budget of ~2s units, but the budget now bounds *stall* time
+        # rather than total time: a draining grid or a mid-swap LP keeps earning time,
+        # while a hung executor still hits the deadline.
+        poll_interval = 1.0
+        stall_budget = max_executors_close_attempts * 2.0
+        hard_cap = max(30.0, stall_budget)
+        elapsed = stalled = 0.0
+        last_signature = None
+        while not self._all_executors_done():
+            if stalled >= stall_budget or elapsed >= hard_cap:
+                break
+            if last_signature is None:
+                last_signature = self._executors_shutdown_signature()
+            await asyncio.sleep(poll_interval)
+            elapsed += poll_interval
+            signature = self._executors_shutdown_signature()
+            if signature != last_signature:
+                stalled = 0.0
+                last_signature = signature
+            else:
+                stalled += poll_interval
+
+        unfinished_executors = [
+            (controller_id, executor)
+            for controller_id, executors_list in self.active_executors.items()
+            for executor in executors_list
+            if not executor.executor_info.is_done
+        ]
+        if unfinished_executors:
+            executor_ids = [executor.config.id for _, executor in unfinished_executors]
+            self.logger().error(
+                f"Executors {executor_ids} did not finish closing before shutdown. "
+                f"Force-stopping them and converting executed exposure into position holds.")
+            for controller_id, executor in unfinished_executors:
+                try:
+                    executor.force_stop_with_position_hold()
+                except Exception:
+                    self.logger().exception(
+                        f"Error forcing executor {executor.config.id} for controller {controller_id} to stop.")
+
+        # Convert executors that ended holding exposure into persisted position records
+        # while connector prices and strategy market registrations are still available.
+        self._update_positions_from_done_executors()
         # Store all positions and executors
         self.store_all_positions()
         self.store_all_executors()
@@ -500,9 +585,49 @@ class ExecutorOrchestrator:
             (executor for executor in self.active_executors[controller_id] if executor.config.id == executor_id),
             None)
         if not executor:
+            if self._is_already_terminated(controller_id, executor_id):
+                # Already auto-stored by _auto_store_terminated_executors (GitHub #8042); it is still
+                # reported via get_executors_report() for recent-history lookups until it ages out of
+                # the deque, which is why a strategy iterating that report (e.g. check_manual_kill_switch)
+                # can request it be stopped again. It's already terminated, so this is a no-op.
+                return
             self.logger().error(f"Executor ID {executor_id} not found for controller {controller_id}.")
             return
         executor.early_stop(action.keep_position)
+
+    def _is_already_terminated(self, controller_id: str, executor_id: str) -> bool:
+        """
+        Whether executor_id has already been auto-stored into the recently-terminated deque for
+        controller_id, i.e. it is no longer in active_executors but still appears in
+        get_executors_report() for recent-history lookups.
+        """
+        recently_terminated = self.recently_terminated_executors.get(controller_id, [])
+        return any(executor.config.id == executor_id for executor in recently_terminated)
+
+    def _auto_store_terminated_executors(self):
+        """
+        Persist terminated executors to the database as soon as they finish, instead of only on
+        shutdown (GitHub #8042). A stored executor is moved out of active_executors into a bounded
+        deque per controller so that strategies inspecting the last N terminated executors (e.g. for
+        cooldown or pricing logic) don't lose that data.
+        """
+        for controller_id, executors_list in self.active_executors.items():
+            stored = []
+            for executor in executors_list:
+                if executor.status != RunnableStatus.TERMINATED:
+                    continue
+                try:
+                    MarketsRecorder.get_instance().store_or_update_executor(executor)
+                    self._update_cached_performance(controller_id, executor.executor_info)
+                    stored.append(executor)
+                except Exception as e:
+                    self.logger().error(f"Error auto-storing terminated executor {executor.config.id}: {str(e)}")
+            if not stored:
+                continue
+            recently_terminated = self.recently_terminated_executors.setdefault(controller_id, deque(maxlen=50))
+            for executor in stored:
+                executors_list.remove(executor)
+                recently_terminated.append(executor)
 
     def _update_positions_from_done_executors(self):
         """
@@ -627,6 +752,16 @@ class ExecutorOrchestrator:
             (executor for executor in self.active_executors[controller_id] if executor.config.id == executor_id),
             None)
         if not executor:
+            recently_terminated = self.recently_terminated_executors.get(controller_id)
+            already_stored = next(
+                (executor for executor in recently_terminated or [] if executor.config.id == executor_id), None)
+            if already_stored:
+                # Already persisted by _auto_store_terminated_executors (GitHub #8042); it is still
+                # reported via get_executors_report() for recent-history lookups until it ages out of
+                # the deque, which is why store_actions_proposal() can request it again. Drop it here
+                # instead of re-storing or logging a false "not found" error.
+                recently_terminated.remove(already_stored)
+                return
             self.logger().error(f"Executor ID {executor_id} not found for controller {controller_id}.")
             return
         if executor.is_active:
@@ -645,11 +780,18 @@ class ExecutorOrchestrator:
 
     def get_executors_report(self) -> Dict[str, List[ExecutorInfo]]:
         """
-        Generate a report of all executors.
+        Generate a report of all executors, including recently terminated ones still held in the
+        bounded deque after being auto-stored. Sorted by creation timestamp so the last entry is
+        always the most recently created executor, matching the pre-auto-store ordering that
+        controllers (e.g. hedge_asset's cooldown check) rely on when indexing the list directly.
         """
         report = {}
         for controller_id, executors_list in self.active_executors.items():
-            report[controller_id] = [executor.executor_info for executor in executors_list if executor]
+            active = [executor.executor_info for executor in executors_list if executor]
+            recently_terminated = [
+                executor.executor_info for executor in self.recently_terminated_executors.get(controller_id, [])
+            ]
+            report[controller_id] = sorted(active + recently_terminated, key=lambda info: info.timestamp)
         return report
 
     def get_positions_report(self) -> Dict[str, List[PositionSummary]]:
@@ -671,8 +813,12 @@ class ExecutorOrchestrator:
         Generate a unified report containing executors, positions, and performance for all controllers.
         Returns a dictionary with controller_id as key and a dict containing all reports as value.
         """
-        # Update any pending position holds from done executors
+        # Update any pending position holds from done executors before any of them get auto-stored
+        # and removed from active_executors below.
         self._update_positions_from_done_executors()
+
+        # Persist terminated executors to the database as soon as they finish, instead of only on shutdown.
+        self._auto_store_terminated_executors()
 
         # Generate all reports
         executors_report = self.get_executors_report()
@@ -680,6 +826,7 @@ class ExecutorOrchestrator:
 
         # Get all controller IDs
         all_controller_ids = set(list(self.active_executors.keys()) +
+                                 list(self.recently_terminated_executors.keys()) +
                                  list(self.positions_held.keys()) +
                                  list(self.cached_performance.keys()))
 
@@ -717,6 +864,8 @@ class ExecutorOrchestrator:
                 # Position holds will be counted separately to avoid double counting
                 if executor_info.close_type != CloseType.POSITION_HOLD:
                     report.realized_pnl_quote += executor_info.net_pnl_quote
+                # Ordinary held fills are counted by positions; LP swap volume is not.
+                if executor_info.close_type != CloseType.POSITION_HOLD or executor_info.type in ("lp_executor", "lp_amm_executor"):
                     report.volume_traded += executor_info.filled_amount_quote
                 if executor_info.close_type:
                     report.close_type_counts[executor_info.close_type] = report.close_type_counts.get(executor_info.close_type, 0) + 1
