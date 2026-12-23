@@ -238,6 +238,35 @@ class TestLPAmmExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         self.assertEqual(kwargs["position_address"], "nft1")
         self.assertEqual(kwargs["percentage"], 100.0)
 
+    async def test_close_position_reports_nonzero_fees_earned(self):
+        """Reserves grew from 1.0/100.0 to 1.0/102.0 at an unchanged price - that
+        growth is LP fees, not price movement, and must survive the close as a
+        non-zero realized_fees_earned_quote/fees_earned_quote (see CORR-848:
+        fee tracking is derived from reserve growth against the no-fee curve,
+        not from a connector-provided fees-collected field)."""
+        executor = self.get_executor()
+        executor.lp_position_state.position_opened = True
+        executor.lp_position_state.position_nft_address = "nft1"
+        executor.lp_position_state.base_amount = Decimal("1.0")
+        executor.lp_position_state.quote_amount = Decimal("102.0")
+        executor.lp_position_state.initial_base_amount = Decimal("1.0")
+        executor.lp_position_state.initial_quote_amount = Decimal("100.0")
+        executor._current_price = Decimal("100")
+        executor.close_type = CloseType.EARLY_STOP
+
+        connector = self.strategy.connectors["solana-mainnet-beta"]
+        connector.get_position_info_fresh = AsyncMock(return_value=make_position_info(
+            price=100.0, base=1.0, quote=102.0,
+            positions=[make_position_detail("nft1", 1.0, 102.0)],
+        ))
+        connector._amm_remove_liquidity = AsyncMock(return_value="sig-close")
+
+        await executor._close_position()
+
+        self.assertEqual(executor.lp_position_state.state, LPAmmExecutorStates.COMPLETE)
+        self.assertEqual(executor.lp_position_state.realized_fees_earned_quote, Decimal("2"))
+        self.assertEqual(executor.get_custom_info()["fees_earned_quote"], 2.0)
+
     async def test_close_position_forwards_slippage_pct(self):
         """Without this, the executor's configured max_slippage_pct (and its widened
         retry tolerance) has no effect on a withdrawal at all - Gateway falls back to

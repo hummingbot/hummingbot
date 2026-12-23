@@ -1221,6 +1221,38 @@ class TestGateIoExchange(IsolatedAsyncioWrapperTestCase):
         self.assertTrue(order.is_open)
 
     @aioresponses()
+    def test_update_order_status_timeout_does_not_count_towards_losing_the_order(self, mock_api):
+        # A timeout on the order-status GET itself says nothing about the order's state on the exchange,
+        # so it must be retried like any other transient request error, not counted towards losing the order.
+        self.exchange._set_current_timestamp(1640780000)
+
+        self.exchange.start_tracking_order(
+            order_id="OID1",
+            exchange_order_id="EOID1",
+            trading_pair=self.trading_pair,
+            order_type=OrderType.LIMIT,
+            trade_type=TradeType.BUY,
+            price=Decimal("10000"),
+            amount=Decimal("1"),
+        )
+        order: InFlightOrder = self.exchange.in_flight_orders["OID1"]
+
+        order_trade_updates_url = f"{CONSTANTS.REST_URL}/{CONSTANTS.MY_TRADES_PATH_URL}"
+        regex_order_trade_updates_url = re.compile(
+            f"^{order_trade_updates_url}".replace(".", r"\.").replace("?", r"\?"))
+        mock_api.get(regex_order_trade_updates_url, body=json.dumps([]))
+
+        order_status_url = (f"{CONSTANTS.REST_URL}/"
+                            f"{CONSTANTS.ORDER_STATUS_PATH_URL.format(order_id=order.exchange_order_id)}")
+        regex_order_status_url = re.compile(f"^{order_status_url}".replace(".", r"\.").replace("?", r"\?"))
+        mock_api.get(regex_order_status_url, exception=asyncio.TimeoutError())
+
+        self.async_run_with_timeout(self.exchange._update_order_status())
+
+        self.assertTrue(order.is_open)
+        self.assertNotIn(order.client_order_id, self.exchange._order_tracker._order_not_found_records)
+
+    @aioresponses()
     def test_update_order_status_registers_order_not_found(self, mock_api):
         self.exchange._set_current_timestamp(1640780000)
 

@@ -713,7 +713,10 @@ class KucoinPerpetualDerivativeTests(AbstractPerpetualDerivativeTests.PerpetualD
         url = web_utils.get_rest_url_for_endpoint(
             endpoint=CONSTANTS.QUERY_ORDER_BY_EXCHANGE_ORDER_ID_PATH_URL.format(orderid=order.exchange_order_id)
         )
-        regex_url = re.compile(url + r"\?.*")
+        # This endpoint is requested with no query string, unlike QUERY_ALL_ORDER_PATH_URL/ACTIVE_ORDER_PATH_URL
+        # below: a pattern requiring "?" after the url never matches, and the request falls through to a real,
+        # unmocked connection.
+        regex_url = re.compile(f"^{url}")
         response = self._order_status_request_open_mock_response(order=order)
         mock_api.get(regex_url, body=json.dumps(response), callback=callback)
         return url
@@ -727,7 +730,7 @@ class KucoinPerpetualDerivativeTests(AbstractPerpetualDerivativeTests.PerpetualD
         url = web_utils.get_rest_url_for_endpoint(
             endpoint=CONSTANTS.QUERY_ORDER_BY_EXCHANGE_ORDER_ID_PATH_URL.format(orderid=order.exchange_order_id)
         )
-        regex_url = re.compile(url + r"\?.*")
+        regex_url = re.compile(f"^{url}")
         mock_api.get(regex_url, status=404, callback=callback)
         return url
 
@@ -1088,6 +1091,32 @@ class KucoinPerpetualDerivativeTests(AbstractPerpetualDerivativeTests.PerpetualD
                 "settleCurrency": "XBT"               # Currency used to clear and settle the trades
             }
         }
+
+    @aioresponses()
+    def test_update_order_status_transient_error_does_not_count_towards_losing_the_order(self, mock_api):
+        self.exchange._set_current_timestamp(1640780000)
+
+        self.exchange.start_tracking_order(
+            order_id=self.client_order_id_prefix + "1",
+            exchange_order_id=str(self.expected_exchange_order_id),
+            trading_pair=self.trading_pair,
+            order_type=OrderType.LIMIT,
+            trade_type=TradeType.BUY,
+            price=Decimal("10000"),
+            amount=Decimal("1"),
+        )
+        order = self.exchange.in_flight_orders[self.client_order_id_prefix + "1"]
+
+        url = web_utils.get_rest_url_for_endpoint(
+            endpoint=CONSTANTS.QUERY_ORDER_BY_EXCHANGE_ORDER_ID_PATH_URL.format(orderid=order.exchange_order_id)
+        )
+        regex_url = re.compile(f"^{url}")
+        mock_api.get(regex_url, status=503)
+
+        self.async_run_with_timeout(self.exchange._update_order_status())
+
+        self.assertTrue(order.is_open)
+        self.assertNotIn(order.client_order_id, self.exchange._order_tracker._order_not_found_records)
 
     def test_create_order_with_invalid_position_action_raises_value_error(self):
         self._simulate_trading_rules_initialized()
@@ -1858,3 +1887,12 @@ class KucoinPerpetualDerivativeTests(AbstractPerpetualDerivativeTests.PerpetualD
                 message=f"Error setting leverage {target_leverage} for {self.trading_pair}: Max leverage for {self.trading_pair} is {max_leverage}.",
             )
         )
+
+    def test_get_value_of_contracts_fallback_is_exact_decimal(self):
+        # Regression: the no-trading-rules fallback used Decimal(number * 0.001),
+        # capturing the binary float error of 0.001 into an inexact Decimal that
+        # then flowed into fill_base_amount / fill_quote_amount accounting.
+        self.exchange._trading_rules = {}
+        contract_value = self.exchange.get_value_of_contracts(self.trading_pair, 7)
+        self.assertEqual(contract_value, Decimal("0.007"))
+        self.assertEqual(str(contract_value), "0.007")
