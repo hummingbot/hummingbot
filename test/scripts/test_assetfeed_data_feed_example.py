@@ -8,10 +8,10 @@ from scripts.assetfeed_data_feed_example import AssetFeedDataFeedExample, AssetF
 
 
 def make_series(values):
-    """Daily points ending yesterday (UTC)."""
-    yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
+    """Daily points ending the day before yesterday (UTC)."""
+    latest = datetime.now(timezone.utc).date() - timedelta(days=2)
     return [
-        {"date": date.fromordinal(yesterday.toordinal() - offset).isoformat(), "value": value}
+        {"date": date.fromordinal(latest.toordinal() - offset).isoformat(), "value": value}
         for offset, value in enumerate(reversed(values))
     ][::-1]
 
@@ -92,7 +92,7 @@ class TestAssetFeedDataFeedExample(IsolatedAsyncioWrapperTestCase):
 
         strategy.data_feed.ready = True
         strategy.data_feed.coins = ["BTC", "ETH", "DOGE"]
-        series = make_series([100] * 29 + [300])
+        series = make_series([100] * 6 + [300])
         strategy.data_feed.get_mentions.side_effect = lambda coin: series if coin == "BTC" else []
         strategy.data_feed.get_spike.side_effect = lambda coin: {"ratio": 3.0} if coin == "BTC" else None
 
@@ -107,7 +107,7 @@ class TestAssetFeedDataFeedExample(IsolatedAsyncioWrapperTestCase):
         strategy.data_feed.ready = True
         strategy.data_feed.coins = ["BTC"]
         today = datetime.now(timezone.utc).date().isoformat()
-        series = make_series([100, 200]) + [{"date": today, "value": 5}]
+        series = make_series([100] * 6 + [200]) + [{"date": today, "value": 5}]
         strategy.data_feed.get_mentions.side_effect = lambda coin: series
         strategy.data_feed.get_spike.side_effect = lambda coin: None
 

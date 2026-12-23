@@ -1,6 +1,6 @@
 import asyncio
 import re
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from test.isolated_asyncio_wrapper_test_case import IsolatedAsyncioWrapperTestCase
 from test.logger_mixin_for_test import LoggerMixinForTest, LogLevel
 from unittest.mock import AsyncMock, patch
@@ -18,8 +18,8 @@ from hummingbot.data_feed.assetfeed_data_feed import (
 TODAY = date(2026, 12, 10)
 
 
-def make_series(values, end=date(2026, 12, 9)):
-    """Daily points ending on `end`; None keeps a gap in the data."""
+def make_series(values, end=date(2026, 12, 8)):
+    """Daily points ending on `end`, by default two days before TODAY; None keeps a gap in the data."""
     points = []
     for offset, value in enumerate(reversed(values)):
         day = date.fromordinal(end.toordinal() - offset)
@@ -36,39 +36,43 @@ def mentions_payload(series):
 
 
 class TestDetectAttentionSpike(IsolatedAsyncioWrapperTestCase):
-    def test_returns_spike_when_last_full_day_is_far_above_baseline(self):
-        spike = detect_attention_spike("btc", make_series([100] * 29 + [300]), today=TODAY)
+    def test_returns_spike_when_the_latest_day_is_far_above_baseline(self):
+        spike = detect_attention_spike("btc", make_series([100] * 6 + [300]), today=TODAY)
 
-        self.assertEqual({"coin": "BTC", "date": "2026-12-09", "mentions": 300, "baseline": 100.0, "ratio": 3.0}, spike)
+        self.assertEqual({"coin": "BTC", "date": "2026-12-08", "mentions": 300, "baseline": 100.0, "ratio": 3.0}, spike)
 
     def test_returns_none_when_attention_is_normal(self):
-        self.assertIsNone(detect_attention_spike("BTC", make_series([100] * 29 + [150]), today=TODAY))
+        self.assertIsNone(detect_attention_spike("BTC", make_series([100] * 6 + [150]), today=TODAY))
 
     def test_ignores_today_because_the_day_is_not_finished(self):
-        self.assertIsNone(detect_attention_spike("BTC", make_series([100] * 29 + [5000], end=TODAY), today=TODAY))
+        self.assertIsNone(detect_attention_spike("BTC", make_series([100] * 6 + [5000], end=TODAY), today=TODAY))
 
-    def test_returns_none_when_yesterday_is_missing(self):
-        series = make_series([100] * 29 + [400], end=date(2026, 12, 8))
+    def test_uses_the_latest_day_that_arrived(self):
+        series = make_series([100] * 6 + [400], end=date(2026, 12, 7))
 
-        self.assertIsNone(detect_attention_spike("BTC", series, today=TODAY))
+        self.assertEqual("2026-12-07", detect_attention_spike("BTC", series, today=TODAY)["date"])
 
     def test_returns_none_when_baseline_is_too_thin(self):
-        self.assertIsNone(detect_attention_spike("BTC", make_series([1] * 29 + [10]), today=TODAY))
+        self.assertIsNone(detect_attention_spike("BTC", make_series([1] * 6 + [10]), today=TODAY))
 
     def test_returns_none_for_short_or_empty_series(self):
         self.assertIsNone(detect_attention_spike("BTC", [], today=TODAY))
-        self.assertIsNone(detect_attention_spike("BTC", make_series([100, 400]), today=TODAY))
+        self.assertIsNone(detect_attention_spike("BTC", make_series([100, 100, 400]), today=TODAY))
+        self.assertIsNotNone(detect_attention_spike("BTC", make_series([100, 100, 100, 400]), today=TODAY))
 
-    def test_returns_none_when_last_day_has_no_value(self):
-        self.assertIsNone(detect_attention_spike("BTC", make_series([100] * 29 + [None]), today=TODAY))
+    def test_a_last_day_without_a_value_is_left_out(self):
+        series = make_series([100] * 5 + [300, None])
+
+        self.assertEqual("2026-12-07", detect_attention_spike("BTC", series, today=TODAY)["date"])
+        self.assertIsNone(detect_attention_spike("BTC", make_series([None] * 7), today=TODAY))
 
     def test_gaps_in_history_are_left_out_of_the_baseline(self):
-        series = make_series([100] * 14 + [None] * 5 + [100] * 10 + [300])
+        series = make_series([100, 100, None, None, 100, 100, 300])
 
         self.assertEqual(3.0, detect_attention_spike("BTC", series, today=TODAY)["ratio"])
 
     def test_spike_ratio_can_be_changed(self):
-        series = make_series([100] * 29 + [150])
+        series = make_series([100] * 6 + [150])
 
         self.assertIsNotNone(detect_attention_spike("BTC", series, spike_ratio=1.5, today=TODAY))
 
@@ -76,7 +80,7 @@ class TestDetectAttentionSpike(IsolatedAsyncioWrapperTestCase):
         with patch("hummingbot.data_feed.assetfeed_data_feed.assetfeed_data_feed.datetime") as datetime_mock:
             datetime_mock.now.return_value.date.return_value = TODAY
 
-            spike = detect_attention_spike("BTC", make_series([100] * 29 + [300]))
+            spike = detect_attention_spike("BTC", make_series([100] * 6 + [300]))
 
         self.assertEqual(3.0, spike["ratio"])
 
@@ -102,7 +106,7 @@ class TestAssetFeedDataFeed(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
 
     @aioresponses()
     async def test_refresh_stores_mentions_and_spikes(self, mock_api):
-        mock_api.get(mentions_url(), payload=mentions_payload(make_series([100] * 29 + [300])), repeat=True)
+        mock_api.get(mentions_url(), payload=mentions_payload(make_series([100] * 6 + [300])), repeat=True)
 
         with patch("hummingbot.data_feed.assetfeed_data_feed.assetfeed_data_feed.datetime") as datetime_mock:
             datetime_mock.now.return_value.date.return_value = TODAY
@@ -113,12 +117,12 @@ class TestAssetFeedDataFeed(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
             self.assertIsNone(self.data_feed.get_spike("doge"))
 
         self.assertTrue(self.data_feed.ready)
-        self.assertEqual(30, len(self.data_feed.get_mentions("btc")))
+        self.assertEqual(7, len(self.data_feed.get_mentions("btc")))
         self.assertEqual([], self.data_feed.get_mentions("doge"))
 
     @aioresponses()
-    async def test_spikes_are_hidden_once_their_day_is_no_longer_yesterday(self, mock_api):
-        mock_api.get(mentions_url(), payload=mentions_payload(make_series([100] * 29 + [300])), repeat=True)
+    async def test_spikes_are_hidden_once_their_day_is_too_old(self, mock_api):
+        mock_api.get(mentions_url(), payload=mentions_payload(make_series([100] * 6 + [300])), repeat=True)
 
         with patch("hummingbot.data_feed.assetfeed_data_feed.assetfeed_data_feed.datetime") as datetime_mock:
             datetime_mock.now.return_value.date.return_value = TODAY
@@ -126,7 +130,9 @@ class TestAssetFeedDataFeed(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
             self.assertEqual({"BTC", "ETH"}, set(self.data_feed.spikes))
 
             datetime_mock.now.return_value.date.return_value = date(2026, 12, 11)
+            self.assertEqual({"BTC", "ETH"}, set(self.data_feed.spikes))
 
+            datetime_mock.now.return_value.date.return_value = date(2026, 12, 12)
             self.assertEqual({}, self.data_feed.spikes)
             self.assertIsNone(self.data_feed.get_spike("btc"))
 
@@ -141,13 +147,25 @@ class TestAssetFeedDataFeed(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         self.assertEqual("GET", method)
         self.assertEqual("Bearer test-key", calls[0].kwargs["headers"]["Authorization"])
         self.assertEqual(
-            {"class": "crypto", "identifier": "BTC", "kind": "mentions", "days": str(CONSTANTS.HISTORY_DAYS)},
+            {"class": "crypto", "identifier": "BTC", "kind": "mentions", "days": "7"},
             dict(url.query))
+
+    @aioresponses()
+    async def test_refresh_finds_a_spike_in_seven_days_ending_the_day_before_yesterday(self, mock_api):
+        end = datetime.now(timezone.utc).date() - timedelta(days=2)
+        feed = AssetFeedDataFeed(coins=["btc"], api_key="test-key")
+        mock_api.get(mentions_url(), payload=mentions_payload(make_series([100] * 6 + [300], end=end)))
+
+        await feed._refresh()
+
+        self.assertEqual(7, len(feed.get_mentions("btc")))
+        self.assertEqual(end.isoformat(), feed.get_spike("btc")["date"])
+        self.assertEqual(3.0, feed.get_spike("btc")["ratio"])
 
     @aioresponses()
     async def test_refresh_removes_a_spike_that_is_over(self, mock_api):
         self.data_feed._spikes["BTC"] = {"coin": "BTC"}
-        mock_api.get(mentions_url(), payload=mentions_payload(make_series([100] * 30)), repeat=True)
+        mock_api.get(mentions_url(), payload=mentions_payload(make_series([100] * 7)), repeat=True)
 
         with patch("hummingbot.data_feed.assetfeed_data_feed.assetfeed_data_feed.datetime") as datetime_mock:
             datetime_mock.now.return_value.date.return_value = TODAY
@@ -158,12 +176,12 @@ class TestAssetFeedDataFeed(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
     @aioresponses()
     async def test_refresh_skips_coins_the_api_does_not_know(self, mock_api):
         mock_api.get(mentions_url(), status=404)
-        mock_api.get(mentions_url(), payload=mentions_payload(make_series([100] * 30)))
+        mock_api.get(mentions_url(), payload=mentions_payload(make_series([100] * 7)))
 
         await self.data_feed._refresh()
 
         self.assertEqual([], self.data_feed.get_mentions("btc"))
-        self.assertEqual(30, len(self.data_feed.get_mentions("eth")))
+        self.assertEqual(7, len(self.data_feed.get_mentions("eth")))
         self.assertTrue(self.data_feed.ready)
 
     @aioresponses()
@@ -177,7 +195,7 @@ class TestAssetFeedDataFeed(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
     @aioresponses()
     async def test_refresh_drops_data_and_spike_of_a_coin_the_api_no_longer_knows(self, mock_api):
         feed = AssetFeedDataFeed(coins=["btc"], api_key="test-key")
-        mock_api.get(mentions_url(), payload=mentions_payload(make_series([100] * 29 + [300])))
+        mock_api.get(mentions_url(), payload=mentions_payload(make_series([100] * 6 + [300])))
         mock_api.get(mentions_url(), status=404)
 
         with patch("hummingbot.data_feed.assetfeed_data_feed.assetfeed_data_feed.datetime") as datetime_mock:
@@ -211,22 +229,22 @@ class TestAssetFeedDataFeed(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
     @aioresponses()
     async def test_refresh_updates_the_other_coins_when_one_coin_fails(self, mock_api):
         mock_api.get(mentions_url(), status=500)
-        mock_api.get(mentions_url(), payload=mentions_payload(make_series([100] * 30)))
+        mock_api.get(mentions_url(), payload=mentions_payload(make_series([100] * 7)))
 
         with self.assertRaises(AssetFeedError) as context:
             await self.data_feed._refresh()
 
         self.assertEqual(500, context.exception.status)
         self.assertEqual([], self.data_feed.get_mentions("btc"))
-        self.assertEqual(30, len(self.data_feed.get_mentions("eth")))
+        self.assertEqual(7, len(self.data_feed.get_mentions("eth")))
         self.assertTrue(self.data_feed.ready)
 
     @aioresponses()
     async def test_refresh_keeps_the_last_data_of_a_coin_that_failed(self, mock_api):
-        old_series = make_series([100] * 30)
+        old_series = make_series([100] * 7)
         self.data_feed._mentions_dict["BTC"] = old_series
         mock_api.get(mentions_url(), status=500)
-        mock_api.get(mentions_url(), payload=mentions_payload(make_series([200] * 30)))
+        mock_api.get(mentions_url(), payload=mentions_payload(make_series([200] * 7)))
 
         with self.assertRaises(AssetFeedError):
             await self.data_feed._refresh()
@@ -237,7 +255,7 @@ class TestAssetFeedDataFeed(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         for status in (CONSTANTS.UNAUTHORIZED_STATUSES[0], CONSTANTS.RATE_LIMITED_STATUS):
             with self.subTest(status=status), aioresponses() as mock_api:
                 feed = AssetFeedDataFeed(coins=["btc", "eth", "sol"], api_key="test-key")
-                mock_api.get(mentions_url(), payload=mentions_payload(make_series([100] * 30)))
+                mock_api.get(mentions_url(), payload=mentions_payload(make_series([100] * 7)))
                 mock_api.get(mentions_url(), status=status, repeat=True)
 
                 with self.assertRaises(AssetFeedError) as context:
@@ -245,7 +263,7 @@ class TestAssetFeedDataFeed(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
 
                 self.assertEqual(status, context.exception.status)
                 self.assertEqual(2, sum(len(calls) for calls in mock_api.requests.values()))
-                self.assertEqual(30, len(feed.get_mentions("btc")))
+                self.assertEqual(7, len(feed.get_mentions("btc")))
                 self.assertEqual([], feed.get_mentions("sol"))
                 self.assertTrue(feed.ready)
 

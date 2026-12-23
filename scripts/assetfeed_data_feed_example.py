@@ -6,8 +6,8 @@ before starting the client, then run `create --v2-config assetfeed_data_feed_exa
 `start --v2 <the config file that was created>`.
 
 The script starts `AssetFeedDataFeed`, which reads the daily number of news and social mentions of each coin.
-When a coin was mentioned much more than usual on the last finished UTC day, the script logs it once and lists it
-in `status`. It places no orders. `on_attention_spike` is the place for your own reaction, for example pausing a
+The data arrives with a delay, so the script works with the latest day that has data. When a coin was mentioned
+much more than usual on that day, the script logs it once and lists it in `status`. It places no orders. `on_attention_spike` is the place for your own reaction, for example pausing a
 market maker or widening spreads.
 
 A spike says that people write about a coin much more than usual. It does not say which way the price will go.
@@ -77,7 +77,7 @@ class AssetFeedDataFeedExample(StrategyV2Base):
         if not self.data_feed.ready:
             return "Waiting for the first AssetFeed update."
         today = datetime.now(timezone.utc).date().isoformat()
-        lines = ["AssetFeed mentions (last finished UTC day):"]
+        lines = ["AssetFeed mentions (latest day with data):"]
         for coin in self.data_feed.coins:
             finished = [p for p in self.data_feed.get_mentions(coin) if p["date"] < today and p["value"] is not None]
             if not finished:

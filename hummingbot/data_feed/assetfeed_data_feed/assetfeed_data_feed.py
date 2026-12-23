@@ -41,23 +41,23 @@ def detect_attention_spike(
         today: Optional[date] = None,
 ) -> Optional[Dict[str, Any]]:
     """
-    Compares the last finished UTC day with the average of the days before it.
-    The last finished day has to be yesterday, so a delayed feed never repeats an old spike.
+    Compares the latest day that has data with the average of the days before it.
+    The data arrives with a delay, so that day is usually not yesterday.
 
     :param coin: coin symbol, used for the result
     :param series: daily points as `{"date": "YYYY-MM-DD", "value": number or None}`
     :param spike_ratio: how many times above the average the last day has to be
     :param min_baseline: coins with a lower average are ignored, tiny numbers jump around too much
-    :param today: current UTC date; the point of this day is dropped because the day is not finished
+    :param today: current UTC date; a point of this day is dropped because the day is not finished
     :return: a dict with coin, date, mentions, baseline and ratio, or None when there is no spike
     """
     today = today or datetime.now(timezone.utc).date()
-    yesterday = (today - timedelta(days=1)).isoformat()
-    finished = sorted((p for p in series if p["date"] < today.isoformat()), key=lambda p: p["date"])
-    if not finished or finished[-1]["date"] != yesterday or finished[-1]["value"] is None:
+    finished = sorted(
+        (p for p in series if p["date"] < today.isoformat() and p["value"] is not None), key=lambda p: p["date"])
+    if not finished:
         return None
     latest = finished[-1]
-    history = [p["value"] for p in finished[:-1] if p["value"] is not None]
+    history = [p["value"] for p in finished[:-1]]
     if len(history) < CONSTANTS.MIN_BASELINE_DAYS:
         return None
     baseline = sum(history) / len(history)
@@ -80,7 +80,7 @@ class AssetFeedDataFeed(DataFeedBase):
     Data feed with the daily number of news and social mentions of crypto coins from AssetFeed.
 
     It does not provide prices. Every `update_interval` seconds it reads the mention history of each coin and
-    keeps it in `mentions_dict`. `spikes` holds the coins whose last finished UTC day was at least `spike_ratio`
+    keeps it in `mentions_dict`. `spikes` holds the coins whose latest day with data was at least `spike_ratio`
     times above the average of the days before it.
 
     Needs an AssetFeed API key (https://assetfeed.com/market-data/api).
@@ -129,18 +129,19 @@ class AssetFeedDataFeed(DataFeedBase):
 
     @property
     def mentions_dict(self) -> Dict[str, List[Dict[str, Any]]]:
-        """Daily mention points of each coin, oldest first. The point of the current UTC day is not finished."""
+        """Daily mention points of each coin as the API sent them. The latest day can be a few days old."""
         return self._mentions_dict
 
     @property
     def spikes(self) -> Dict[str, Dict[str, Any]]:
         """
         The coins that are mentioned much more than usual, see `detect_attention_spike`.
-        A spike is only listed while its day is still the last finished UTC day, so one that was found before
-        midnight disappears when the data could not be updated since.
+        A spike is only listed while its day is at most `MAX_SPIKE_AGE_DAYS` old, so an old one disappears
+        when the data stops moving or cannot be updated.
         """
-        yesterday = (datetime.now(timezone.utc).date() - timedelta(days=1)).isoformat()
-        return {coin: spike for coin, spike in self._spikes.items() if spike["date"] == yesterday}
+        today = datetime.now(timezone.utc).date()
+        oldest = (today - timedelta(days=CONSTANTS.MAX_SPIKE_AGE_DAYS)).isoformat()
+        return {coin: spike for coin, spike in self._spikes.items() if spike["date"] >= oldest}
 
     def get_mentions(self, coin: str) -> List[Dict[str, Any]]:
         return self._mentions_dict.get(coin.upper(), [])

@@ -13,10 +13,11 @@ RATE_LIMITS = [
 ]
 
 DEFAULT_UPDATE_INTERVAL = 6 * 60 * 60  # seconds
-HISTORY_DAYS = 30
+HISTORY_DAYS = 7
 DEFAULT_SPIKE_RATIO = 2.0
 MIN_BASELINE_MENTIONS = 5.0
-MIN_BASELINE_DAYS = 7
+MIN_BASELINE_DAYS = 3
+MAX_SPIKE_AGE_DAYS = 3  # the data arrives with a delay, an older spike is not news
 
 SKIPPABLE_STATUSES = (404, 422)  # the API has no data for this coin
 UNAUTHORIZED_STATUSES = (401, 403)
