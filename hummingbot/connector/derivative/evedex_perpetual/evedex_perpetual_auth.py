@@ -175,7 +175,7 @@ class EvedexPerpetualAuth(AuthBase):
         :param leverage: Leverage multiplier
         :param quantity: Order quantity
         :param limit_price: Limit price
-        :param chain_id: Blockchain chain ID (default: 161803)
+        :param chain_id: Blockchain chain ID (default: 42161, Arbitrum One)
         :return: Hex signature string
         """
         if not self._wallet:
@@ -225,7 +225,7 @@ class EvedexPerpetualAuth(AuthBase):
         :param time_in_force: Time in force (e.g., "IOC")
         :param leverage: Leverage multiplier
         :param cash_quantity: Cash quantity for the order
-        :param chain_id: Blockchain chain ID (default: 161803)
+        :param chain_id: Blockchain chain ID (default: 42161, Arbitrum One)
         :return: Hex signature string
         """
         if not self._wallet:
@@ -271,7 +271,7 @@ class EvedexPerpetualAuth(AuthBase):
         :param instrument: Trading instrument (e.g., "XRPUSD")
         :param leverage: Leverage multiplier
         :param quantity: Quantity to close
-        :param chain_id: Blockchain chain ID (default: 161803)
+        :param chain_id: Blockchain chain ID (default: 42161, Arbitrum One)
         :return: Hex signature string
         """
         if not self._wallet:

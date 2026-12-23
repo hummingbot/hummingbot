@@ -189,7 +189,10 @@ class TestEvedexPerpetualAuthSigning(unittest.TestCase):
             quantity=Decimal("1.5"),
             limit_price=Decimal("100.25"),
         )
-        self.assertTrue(signature.startswith("0x"))
+        self.assertEqual(
+            "0xe6f8bb14a3010a63a27794b3801358136780508ce1bceddc9e9fab132a54e8062d6adf6b8eee0b46f082884ddb68ddd886a2e39568ca6080d94f58c887ffb2ee1b",  # noqa: mock
+            signature,
+        )
 
     def test_sign_market_order(self):
         signature = self.auth.sign_market_order(
@@ -200,7 +203,10 @@ class TestEvedexPerpetualAuthSigning(unittest.TestCase):
             leverage=3,
             cash_quantity=Decimal("250"),
         )
-        self.assertTrue(signature.startswith("0x"))
+        self.assertEqual(
+            "0x16cbb95632f94ad2bdc048faf83c396cf7f672344c3e2efe926689f71fabe05c5d7c926f6eb693bf5f92ed8326017fe58600de7052e7cfb374e309b5eb411e9c1c",  # noqa: mock
+            signature,
+        )
 
     def test_sign_position_close(self):
         signature = self.auth.sign_position_close(
