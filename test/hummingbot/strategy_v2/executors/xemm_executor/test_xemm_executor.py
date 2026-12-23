@@ -243,7 +243,9 @@ class TestXEMMExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
 
     async def test_control_task_shut_down_process(self):
         self.executor.maker_order = Mock(spec=TrackedOrder)
+        self.executor.maker_order.order_id = "OID-BUY-1"
         self.executor.maker_order.is_done = True
+        self.executor._record_maker_order_closed(self.executor.maker_order, Decimal("0"))
         self.executor.taker_order = Mock(spec=TrackedOrder)
         self.executor.taker_order.is_done = True
         self.executor._status = RunnableStatus.SHUTTING_DOWN
@@ -614,6 +616,65 @@ class TestXEMMExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         self.executor.process_order_filled_event(1, MagicMock(), self._filled_event("OID-BUY-1", Decimal("0.7")))
         self.assertEqual(self.strategy.sell.call_count, 1)
         self.assertEqual(self.strategy.sell.call_args.args[2], Decimal("1.2"))
+
+    async def test_amount_rounded_off_a_hedge_is_carried_into_the_next_one(self):
+        # The taker connector rounds amounts down to its step of 0.1. Fills of 1.05 and
+        # 0.15 must be hedged as 1.0 and 0.2, not 1.0 and 0.1.
+        kucoin = self.strategy.connectors["kucoin"]
+        kucoin.trading_rules = {"ETH-USDT": TradingRule(
+            trading_pair="ETH-USDT", min_order_size=Decimal("0.1"), min_notional_size=Decimal("10"))}
+        kucoin.quantize_order_amount.side_effect = (
+            lambda trading_pair, amount: (amount // Decimal("0.1")) * Decimal("0.1"))
+        self.executor._status = RunnableStatus.RUNNING
+        self.executor.maker_order = TrackedOrder(order_id="OID-BUY-1")
+        self.executor.process_order_canceled_event(
+            1, MagicMock(), OrderCancelledEvent(timestamp=1234, order_id="OID-BUY-1"))
+
+        self.executor.process_order_filled_event(1, MagicMock(), self._filled_event("OID-BUY-1", Decimal("1.05")))
+        self.assertEqual(self.strategy.sell.call_args.args[2], Decimal("1.0"))
+        self.executor.process_order_completed_event(1, MagicMock(), SellOrderCompletedEvent(
+            base_asset="ETH", quote_asset="USDT", base_asset_amount=Decimal("1.0"),
+            quote_asset_amount=Decimal("100"), order_type=OrderType.MARKET,
+            timestamp=1234, order_id="OID-SELL-1"))
+        # The 0.05 left over is below the step, so it waits for the next fill.
+        self.assertEqual(self.strategy.sell.call_count, 1)
+
+        self.executor.process_order_filled_event(1, MagicMock(), self._filled_event("OID-BUY-1", Decimal("0.15")))
+        self.assertEqual(self.strategy.sell.call_count, 2)
+        self.assertEqual(self.strategy.sell.call_args.args[2], Decimal("0.2"))
+
+    async def test_shutdown_waits_for_the_completed_event_of_a_filled_replacement(self):
+        # The replacement's fills reach its order amount before its completed event is
+        # processed. The executor must not terminate in between: that would drop the
+        # listener, and the replacement's 100 would never be hedged.
+        self.strategy.current_timestamp = 1000.0
+        self.executor._status = RunnableStatus.RUNNING
+        self.executor.maker_order = TrackedOrder(order_id="OID-BUY-1")
+        self.executor.process_order_canceled_event(
+            1, MagicMock(), OrderCancelledEvent(timestamp=1234, order_id="OID-BUY-1"))
+        self.executor.maker_order = TrackedOrder(order_id="OID-BUY-2")
+        self.executor.maker_order.order = self._in_flight_order(
+            "OID-BUY-2", TradeType.BUY, Decimal("100"), Decimal("99"), OrderState.OPEN)
+
+        self.executor.process_order_filled_event(1, MagicMock(), self._filled_event("OID-BUY-1", Decimal("40")))
+        self.executor.taker_order.order = self._in_flight_order(
+            "OID-SELL-1", TradeType.SELL, Decimal("40"), Decimal("101"), OrderState.FILLED)
+        self.executor.process_order_completed_event(1, MagicMock(), SellOrderCompletedEvent(
+            base_asset="ETH", quote_asset="USDT", base_asset_amount=Decimal("40"),
+            quote_asset_amount=Decimal("4040"), order_type=OrderType.MARKET,
+            timestamp=1234, order_id="OID-SELL-1"))
+
+        await self.executor.control_task()
+        self.assertEqual(self.executor.status, RunnableStatus.SHUTTING_DOWN)
+        # A filled order has nothing left to cancel.
+        self.strategy.cancel.assert_not_called()
+
+        self.executor.process_order_completed_event(1, MagicMock(), BuyOrderCompletedEvent(
+            base_asset="ETH", quote_asset="USDT", base_asset_amount=Decimal("100"),
+            quote_asset_amount=Decimal("9900"), order_type=OrderType.LIMIT,
+            timestamp=1234, order_id="OID-BUY-2"))
+        self.assertEqual(self.strategy.sell.call_count, 2)
+        self.assertEqual(self.strategy.sell.call_args.args[2], Decimal("100"))
 
     async def test_fill_below_the_taker_minimum_notional_is_not_sent(self):
         self.executor._status = RunnableStatus.RUNNING

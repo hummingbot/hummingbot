@@ -228,12 +228,14 @@ class XEMMExecutor(ExecutorBase):
         self.logger().info(f"Created maker order {order_id} at price {self._maker_target_price}.")
 
     async def control_shutdown_process(self):
-        if self._is_maker_order_live():
-            # A maker order is still resting while the executor shuts down, for example
-            # a replacement posted before a late fill of the previous order arrived.
-            # Nothing reprices it any more, so cancel it. Its fills are hedged when the
-            # cancel is confirmed.
-            self._request_maker_cancel()
+        if self.maker_order is not None and self.maker_order.order_id not in self._closed_maker_order_ids:
+            # A maker order is not settled yet, for example a replacement posted before a
+            # late fill of the previous order arrived. Nothing reprices it any more, so
+            # cancel it if it is still resting. Its fills are hedged when its cancelled or
+            # completed event arrives. An order can be done before that event is
+            # processed, so wait for the event: stopping now would leave them unhedged.
+            if self._is_maker_order_live():
+                self._request_maker_cancel()
             return
         taker_done = self.taker_order is None or self.taker_order.is_done
         if taker_done and self._hedge_in_flight_amount == Decimal("0"):
@@ -397,7 +399,10 @@ class XEMMExecutor(ExecutorBase):
         unhedged_amount = self._maker_executed_amount() - self._maker_hedged_amount
         if unhedged_amount <= Decimal("0"):
             return False
-        if not self._is_above_taker_minimum(unhedged_amount):
+        # The taker connector rounds the amount down to its step. Only what it will send
+        # counts as hedged; the rest stays pending and goes into the next hedge.
+        hedge_amount = self._quantize_taker_amount(unhedged_amount)
+        if not self._is_above_taker_minimum(hedge_amount):
             # The taker exchange would reject this order, and retrying the same amount
             # would use up the retries. Keep it pending: it is hedged together with
             # the next fill.
@@ -405,31 +410,35 @@ class XEMMExecutor(ExecutorBase):
                 f"Unhedged maker fill of {unhedged_amount} is below the minimum order on "
                 f"{self.taker_connector} {self.taker_trading_pair}. Waiting for more fills to hedge it.")
             return False
-        self._maker_hedged_amount += unhedged_amount
-        self._hedge_in_flight_amount = unhedged_amount
+        self._maker_hedged_amount += hedge_amount
+        self._hedge_in_flight_amount = hedge_amount
         taker_order_id = self.place_order(
             connector_name=self.taker_connector,
             trading_pair=self.taker_trading_pair,
             order_type=OrderType.MARKET,
             side=self.taker_order_side,
-            amount=unhedged_amount)
+            amount=hedge_amount)
         self.taker_order = TrackedOrder(order_id=taker_order_id)
         return True
 
+    def _quantize_taker_amount(self, amount: Decimal) -> Decimal:
+        if self.is_amm_connector(exchange=self.taker_connector):
+            return amount
+        return self.connectors[self.taker_connector].quantize_order_amount(self.taker_trading_pair, amount)
+
     def _is_above_taker_minimum(self, amount: Decimal) -> bool:
-        """Whether the taker exchange accepts a market order of this amount."""
+        """Whether the taker exchange accepts a market order of this quantized amount."""
         if self.is_amm_connector(exchange=self.taker_connector):
             return True
         connector = self.connectors[self.taker_connector]
         trading_rule = self.get_trading_rules(self.taker_connector, self.taker_trading_pair)
-        quantized_amount = connector.quantize_order_amount(self.taker_trading_pair, amount)
         # The price the connector itself uses to value a market order in its minimum
         # notional check. The quote for the full order amount can be worse than this
         # and would hold back a hedge the exchange accepts.
         price = connector.get_price(self.taker_trading_pair, False)
-        return (quantized_amount > Decimal("0")
-                and quantized_amount >= trading_rule.min_order_size
-                and quantized_amount * price >= trading_rule.min_notional_size)
+        return (amount > Decimal("0")
+                and amount >= trading_rule.min_order_size
+                and amount * price >= trading_rule.min_notional_size)
 
     def process_order_failed_event(self, _, market, event: MarketOrderFailureEvent):
         if self.maker_order and self.maker_order.order_id == event.order_id:
