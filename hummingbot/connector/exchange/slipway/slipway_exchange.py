@@ -70,7 +70,9 @@ class SlipwayExchange(ExchangePyBase):
         self._signer = SlipwayAuth(private_key_hex=slipway_private_key, access_code=slipway_access_code)
         self.access_code = self._signer.access_code
         self.address = self._signer.address
-        self._max_network_fee = Decimal(str(slipway_max_network_fee))
+        # MarketDataProvider makes public-data connectors with "" for every setting: use the default limit then
+        fee_limit = CONSTANTS.MAX_NETWORK_FEE if slipway_max_network_fee in (None, "") else slipway_max_network_fee
+        self._max_network_fee = Decimal(str(fee_limit))
         self._chain_info: Optional[Dict[str, Any]] = None
         self._next_sequence: Optional[int] = None
         self._outbox: List[Tuple[str, bytes, asyncio.Future, bool]] = []

@@ -436,6 +436,14 @@ class SlipwayExchangeTests(IsolatedAsyncioWrapperTestCase):
         self.assertEqual("F2", (await ex._send_msgs([signer.cancel_order_msg(ADDRESS, 1)]))["hash"])
         self.assertIn(b"87500000", self.broadcasts(mock_api)[0])
 
+    def test_public_data_connector_has_no_settings(self):
+        # MarketDataProvider passes "" for every setting when only prices and order books are wanted
+        ex = SlipwayExchange(slipway_private_key="", slipway_access_code="", slipway_api_url="",
+                             slipway_max_network_fee="", trading_pairs=[self.pair], trading_required=False)
+        self.assertEqual(CONSTANTS.MAX_NETWORK_FEE, ex._max_network_fee)
+        self.assertEqual(CONSTANTS.REST_URL, ex.domain)
+        self.assertFalse(ex.is_trading_required)
+
     # ---- callers that stop waiting ----
 
     async def test_timed_out_caller_does_not_break_the_rest_of_its_batch(self):
