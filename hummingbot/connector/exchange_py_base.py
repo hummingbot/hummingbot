@@ -492,6 +492,14 @@ class ExchangePyBase(ExchangeBase, ABC):
                 exception=ValueError(f"{order_type} is not in the list of supported order types"))
             return
 
+        elif order_type in [OrderType.LIMIT, OrderType.LIMIT_MAKER] and (
+                price is None or not price.is_finite() or price <= s_decimal_0):
+            self._update_order_after_failure(
+                order_id=order_id, trading_pair=trading_pair,
+                exception=ValueError(f"Limit order price {price} is not finite or not above zero "
+                                     f"for the pair {trading_pair}. The order will not be created."))
+            return
+
         elif quantized_amount < trading_rule.min_order_size:
             self._update_order_after_failure(
                 order_id=order_id, trading_pair=trading_pair,
