@@ -308,7 +308,7 @@ class ExchangePyBaseCreateOrderPriceValidationTest(unittest.TestCase):
         self.exchange.get_price = lambda trading_pair, is_buy: Decimal("100")
         self.exchange._place_order = AsyncMock(return_value=("someExchangeOrderId", 1640000000.0))
 
-    def _create_order(self, order_type: OrderType, price: Decimal) -> InFlightOrder:
+    def _create_order(self, order_type: OrderType, price: Optional[Decimal]) -> InFlightOrder:
         self.ev_loop.run_until_complete(asyncio.wait_for(
             self.exchange._create_order(
                 trade_type=TradeType.BUY,
@@ -319,6 +319,11 @@ class ExchangePyBaseCreateOrderPriceValidationTest(unittest.TestCase):
                 price=price,
             ), timeout=1))
         return self.exchange._order_tracker.all_orders["someClientOrderId"]
+
+    def test_limit_order_with_none_price_fails_without_placing_order(self):
+        order = self._create_order(OrderType.LIMIT, None)
+        self.assertEqual(OrderState.FAILED, order.current_state)
+        self.exchange._place_order.assert_not_called()
 
     def test_limit_order_with_zero_price_fails_without_placing_order(self):
         order = self._create_order(OrderType.LIMIT, Decimal("0"))
