@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 import aiohttp
 
 from hummingbot.connector.exchange_py_base import ExchangePyBase
+from hummingbot.connector.trading_rule import TradingRule
 from hummingbot.core.data_type.common import OrderType, TradeType
 from hummingbot.core.data_type.in_flight_order import InFlightOrder, OrderState, TradeUpdate
 from hummingbot.core.data_type.trade_fee import AddedToCostTradeFee
@@ -28,6 +29,7 @@ class MockExchangePyBase(ExchangePyBase):
     """
 
     place_cancel_exception: Optional[Exception] = None
+    place_order_exception: Optional[Exception] = None
 
     @property
     def name(self) -> str:
@@ -98,7 +100,9 @@ class MockExchangePyBase(ExchangePyBase):
         self, order_id: str, trading_pair: str, amount: Decimal, trade_type: TradeType,
         order_type: OrderType, price: Decimal, **kwargs,
     ) -> Tuple[str, float]:
-        raise NotImplementedError
+        if self.place_order_exception is not None:
+            raise self.place_order_exception
+        return "someExchangeOrderId", self.current_timestamp
 
     def _get_fee(
         self, base_currency: str, quote_currency: str, order_type: OrderType, order_side: TradeType,
@@ -277,3 +281,80 @@ class ExchangePyBaseTransientErrorTest(unittest.TestCase):
         self.exchange.place_cancel_exception = asyncio.TimeoutError()
         self.async_run_with_timeout(self.exchange._execute_order_cancel(order=order))
         self.assertEqual(1, self._not_found_count(order))
+
+
+class ExchangePyBaseCreateOrderTransientErrorTest(unittest.TestCase):
+    level = 0
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.ev_loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(cls.ev_loop)
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.log_records = []
+        self.exchange = MockExchangePyBase()
+        self.exchange._set_current_timestamp(1640000000.0)
+        self.exchange.logger().setLevel(1)
+        self.exchange.logger().addHandler(self)
+        self.exchange._trading_rules["COINALPHA-HBOT"] = TradingRule(
+            trading_pair="COINALPHA-HBOT",
+            min_order_size=Decimal("0.01"),
+            min_price_increment=Decimal("0.01"),
+            min_base_amount_increment=Decimal("0.01"),
+            min_notional_size=Decimal("1"),
+        )
+
+    def handle(self, record):
+        self.log_records.append(record)
+
+    def async_run_with_timeout(self, coroutine: Awaitable, timeout: float = 1):
+        return self.ev_loop.run_until_complete(asyncio.wait_for(coroutine, timeout))
+
+    def _create_order_with_error(self, error: Optional[Exception]) -> InFlightOrder:
+        self.exchange.place_order_exception = error
+        self.async_run_with_timeout(self.exchange._create_order(
+            trade_type=TradeType.BUY,
+            order_id="someClientOrderId",
+            trading_pair="COINALPHA-HBOT",
+            amount=Decimal("1"),
+            order_type=OrderType.LIMIT,
+            price=Decimal("10"),
+        ))
+        return self.exchange._order_tracker.fetch_order(client_order_id="someClientOrderId")
+
+    def test_successful_create_opens_order(self):
+        order = self._create_order_with_error(None)
+        self.assertEqual(OrderState.OPEN, order.current_state)
+
+    def test_timeout_on_create_keeps_order_pending(self):
+        order = self._create_order_with_error(asyncio.TimeoutError())
+        self.assertEqual(OrderState.PENDING_CREATE, order.current_state)
+        self.assertIn(order.client_order_id, self.exchange._order_tracker.active_orders)
+
+    def test_http_5xx_on_create_keeps_order_pending(self):
+        order = self._create_order_with_error(IOError("Error executing request POST /order. HTTP status is 500."))
+        self.assertEqual(OrderState.PENDING_CREATE, order.current_state)
+        self.assertIn(order.client_order_id, self.exchange._order_tracker.active_orders)
+
+    def test_server_disconnect_on_create_keeps_order_pending(self):
+        order = self._create_order_with_error(aiohttp.ServerDisconnectedError())
+        self.assertEqual(OrderState.PENDING_CREATE, order.current_state)
+        self.assertIn(order.client_order_id, self.exchange._order_tracker.active_orders)
+
+    def test_connection_refused_on_create_fails_order(self):
+        order = self._create_order_with_error(aiohttp.ClientConnectionError("Connection refused: POST /order"))
+        self.assertEqual(OrderState.FAILED, order.current_state)
+        self.assertNotIn(order.client_order_id, self.exchange._order_tracker.active_orders)
+
+    def test_http_429_on_create_fails_order(self):
+        order = self._create_order_with_error(IOError("Error executing request POST /order. HTTP status is 429."))
+        self.assertEqual(OrderState.FAILED, order.current_state)
+        self.assertNotIn(order.client_order_id, self.exchange._order_tracker.active_orders)
+
+    def test_http_400_on_create_fails_order(self):
+        order = self._create_order_with_error(IOError("Error executing request POST /order. HTTP status is 400."))
+        self.assertEqual(OrderState.FAILED, order.current_state)
+        self.assertNotIn(order.client_order_id, self.exchange._order_tracker.active_orders)

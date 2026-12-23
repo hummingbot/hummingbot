@@ -256,6 +256,13 @@ class ExchangePyBase(ExchangeBase, ABC):
             return True  # includes the get_exchange_order_id() timeout; the order may never have been created
         return not self._is_transient_request_error(request_exception=error)
 
+    CREATION_RESULT_UNKNOWN_HTTP_STATUS_PATTERN = re.compile(r"HTTP status is 5\d\d\b")
+
+    def _is_order_creation_result_unknown(self, exception: Exception) -> bool:
+        """True when the exchange may have accepted the order even though the request raised."""
+        return (isinstance(exception, (asyncio.TimeoutError, aiohttp.ServerDisconnectedError))
+                or self.CREATION_RESULT_UNKNOWN_HTTP_STATUS_PATTERN.search(str(exception)) is not None)
+
     def _is_post_only_rejection_error(self, order_type: OrderType, exception: Exception) -> bool:
         """
         Whether `exception` is the exchange's rejection of a LIMIT_MAKER order that would have
@@ -511,6 +518,12 @@ class ExchangePyBase(ExchangeBase, ABC):
         except asyncio.CancelledError:
             raise
         except Exception as ex:
+            if self._is_order_creation_result_unknown(exception=ex):
+                self.logger().warning(
+                    f"Creation of order {order_id} returned a transient error ({ex}). Its state on the exchange "
+                    f"is unknown, so it stays pending until a status update confirms or rejects it."
+                )
+                return
             self._on_order_failure(
                 order_id=order_id,
                 trading_pair=trading_pair,
