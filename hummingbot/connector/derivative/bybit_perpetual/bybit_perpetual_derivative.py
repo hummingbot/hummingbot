@@ -61,7 +61,10 @@ class BybitPerpetualDerivative(PerpetualDerivativePyBase):
 
     @property
     def name(self) -> str:
-        return CONSTANTS.EXCHANGE_NAME
+        if self._domain == CONSTANTS.DEFAULT_DOMAIN:
+            return CONSTANTS.EXCHANGE_NAME
+        else:
+            return self._domain
 
     @property
     def authenticator(self) -> BybitPerpetualAuth:
@@ -395,7 +398,8 @@ class BybitPerpetualDerivative(PerpetualDerivativePyBase):
                     f"Error fetching status update for the order {active_order.client_order_id}: {resp}.",
                     app_warning_msg=f"Failed to fetch status update for the order {active_order.client_order_id}."
                 )
-                await self._order_tracker.process_order_not_found(active_order.client_order_id)
+                if self._is_status_update_error_counted_as_not_found(order=active_order, error=resp):
+                    await self._order_tracker.process_order_not_found(active_order.client_order_id)
 
         for order_status in parsed_status_responses:
             self._process_order_event_message(order_status["list"][0])
@@ -412,17 +416,18 @@ class BybitPerpetualDerivative(PerpetualDerivativePyBase):
         unified_wallet_balance = [d for d in unified_wallet_response["result"]["list"][0]["coin"] if
                                   Decimal(d["equity"]) > 0]
 
-        self._account_available_balances.clear()
+        total_balances = {asset["coin"]: Decimal(asset["equity"]) for asset in unified_wallet_balance}
+
+        available_balances = {}
+        for coin in total_balances:
+            available_balances[coin] = await self._fetch_available_balance(coin)
+
+        # Swap in the new balances only once all requests have completed, so that concurrent
+        # readers (e.g. budget checks) never see a partially populated balance map
         self._account_balances.clear()
-
-        for asset in unified_wallet_balance:
-            self._account_balances[asset["coin"]] = Decimal(asset["equity"])
-
-        available_coins = self._account_balances.keys()
-
-        for coin in available_coins:
-            available_balance = await self._fetch_available_balance(coin)
-            self._account_available_balances[coin] = available_balance
+        self._account_balances.update(total_balances)
+        self._account_available_balances.clear()
+        self._account_available_balances.update(available_balances)
 
     async def _fetch_available_balance(self, coin: str):
         available_balance_resp = await self._api_get(path_url=CONSTANTS.GET_TRANSFERABLE_AMOUNT_PATH_URL,
