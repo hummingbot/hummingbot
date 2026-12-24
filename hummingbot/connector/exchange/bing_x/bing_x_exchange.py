@@ -235,10 +235,14 @@ class BingXExchange(ExchangePyBase):
         cancel_result = await self._api_post(
             path_url=CONSTANTS.CANCEL_ORDER_PATH_URL,
             params=api_params,
-            is_auth_required=True
+            is_auth_required=True,
+            # Keep the raw error payload so the explicit code check below can
+            # distinguish "order not found" from request failures.
+            return_err=True,
         )
 
-        if isinstance(cancel_result, dict) and cancel_result.get("code") == 0:
+        code = cancel_result.get("code") if isinstance(cancel_result, dict) else None
+        if code == 0:
             self._order_tracker.process_order_update(OrderUpdate(
                 client_order_id=tracked_order.client_order_id,
                 exchange_order_id=tracked_order.exchange_order_id,
@@ -248,10 +252,28 @@ class BingXExchange(ExchangePyBase):
             ))
 
             return True
-        else:
+        elif self._is_order_not_found_cancel_response(cancel_result):
             await self._order_tracker.process_order_not_found(tracked_order.client_order_id)
 
             return False
+        else:
+            # Any other failure (HTTP error, rate limit, signature, server error)
+            # says nothing about the order: report it as a failed request so the
+            # order is not counted as missing.
+            msg = cancel_result.get("msg") if isinstance(cancel_result, dict) else cancel_result
+            raise IOError(
+                f"Error executing request POST {CONSTANTS.CANCEL_ORDER_PATH_URL}. "
+                f"BingX error code is {code}. Error: {msg}")
+
+    @staticmethod
+    def _is_order_not_found_cancel_response(cancel_result: Any) -> bool:
+        if not isinstance(cancel_result, dict):
+            return False
+        code = cancel_result.get("code")
+        message = str(cancel_result.get("msg", "")).lower()
+        return (code == CONSTANTS.ORDER_NOT_EXIST_ERROR_CODE
+                or (code == CONSTANTS.INVALID_REQUEST_ERROR_CODE
+                    and "order" in message and "not exist" in message))
 
     async def _format_trading_rules(self, exchange_info_dict: Dict[str, Any]) -> List[TradingRule]:
         """
@@ -553,6 +575,17 @@ class BingXExchange(ExchangePyBase):
                     headers=local_headers,
                     throttler_limit_id=limit_id if limit_id else path_url,
                 )
+                # BingX answers API errors with HTTP 200 and a payload without
+                # the "data" key, e.g. {"code": 100001, "msg": "..."}. Surface
+                # them as request errors here instead of letting callers crash
+                # with KeyError: 'data' on the missing key.
+                if (not return_err
+                        and isinstance(request_result, dict)
+                        and request_result.get("code", 0) != 0):
+                    raise IOError(
+                        f"Error executing request {method.name} {path_url}. "
+                        f"BingX error code is {request_result.get('code')}. "
+                        f"Error: {request_result.get('msg')}")
                 return request_result
             except IOError as request_exception:
                 last_exception = request_exception
