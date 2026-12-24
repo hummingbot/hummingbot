@@ -332,6 +332,7 @@ class ArbitrageExecutor(ExecutorBase):
                 lines.extend([f"Total Profit (%): {self.net_pnl_pct * 100:.2f} | Total Profit ({quote}): {self.net_pnl_quote:.4f}"])
             return lines
         else:
-            msg = ["There was an error while formatting the status for the executor."]
+            msg = "There was an error while formatting the status for the executor."
             self.logger().warning(msg)
-            return lines.extend(msg)
+            lines.append(msg)
+            return lines
