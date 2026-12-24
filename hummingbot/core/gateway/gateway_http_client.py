@@ -127,6 +127,30 @@ def _body(request: Any) -> Dict[str, Any]:
     }
 
 
+def _build_swap_request(
+    request_model: Any,
+    trading_type: str,
+    pool_address: Optional[str],
+    **fields: Any,
+) -> Any:
+    """Build a unified swap request, pinning poolAddress only when requested.
+
+    Only the pool-scoped route models (clmm/amm) declare ``poolAddress``; router
+    models forbid extra fields. Refuse a pinned pool on a route that cannot honor it
+    instead of silently dropping the pin and trading wherever Gateway resolves the
+    pair. With ``pool_address=None`` the request is byte-for-byte the upstream one.
+    """
+    if pool_address is not None:
+        aliases = {field.alias for field in request_model.model_fields.values()}
+        if "poolAddress" not in aliases:
+            raise ValueError(
+                f"pool_address is not supported for trading type '{trading_type}' "
+                "(only pool-scoped clmm/amm routes accept poolAddress)"
+            )
+        fields["poolAddress"] = pool_address
+    return request_model(**fields)
+
+
 class GatewayStatus(Enum):
     ONLINE = 1
     OFFLINE = 2
@@ -879,6 +903,7 @@ class GatewayHttpClient:
         slippage_pct: Optional[Decimal] = None,
         chain: Optional[str] = None,
         fail_silently: bool = False,
+        pool_address: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Get a swap quote from the specified DEX via /trading/{router,clmm,amm}/quote-swap.
@@ -893,6 +918,7 @@ class GatewayHttpClient:
         :param slippage_pct: Optional slippage percentage
         :param chain: Chain name (e.g., "solana", "ethereum"); combined with a short network to form the "chain-network" the endpoint requires.
         :param fail_silently: Whether to fail silently on error
+        :param pool_address: Optional pool contract address to pin the quote to (clmm/amm only; omitted = Gateway resolves the pool)
         :return: Quote response with price, amountIn, amountOut
         """
         if side not in [TradeType.BUY, TradeType.SELL]:
@@ -914,7 +940,10 @@ class GatewayHttpClient:
                 f"Unknown trading type '{trading_type}' — expected one of "
                 f"{', '.join(_QUOTE_SWAP_REQUESTS)}"
             )
-        request = request_model(
+        request = _build_swap_request(
+            request_model,
+            trading_type,
+            pool_address,
             chainNetwork=self._to_chain_network(network, chain),
             connector=dex,
             baseToken=base_asset,
@@ -988,6 +1017,7 @@ class GatewayHttpClient:
         slippage_pct: Optional[Decimal] = None,
         wallet_address: Optional[str] = None,
         chain: Optional[str] = None,
+        pool_address: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Execute a swap on the specified DEX via /trading/{router,clmm,amm}/execute-swap.
@@ -1002,6 +1032,7 @@ class GatewayHttpClient:
         :param slippage_pct: Optional slippage percentage
         :param wallet_address: Wallet address to execute the swap
         :param chain: Chain name; combined with a short network to form the "chain-network" the endpoint requires.
+        :param pool_address: Optional pool contract address to pin the swap to (clmm/amm only; omitted = Gateway resolves the pool)
         """
         if side not in [TradeType.BUY, TradeType.SELL]:
             raise ValueError("Only BUY and SELL prices are supported.")
@@ -1020,7 +1051,10 @@ class GatewayHttpClient:
                 f"Unknown trading type '{trading_type}' — expected one of "
                 f"{', '.join(_EXECUTE_SWAP_REQUESTS)}"
             )
-        request = request_model(
+        request = _build_swap_request(
+            request_model,
+            trading_type,
+            pool_address,
             chainNetwork=self._to_chain_network(network, chain),
             connector=dex,
             baseToken=base_asset,
