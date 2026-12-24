@@ -115,6 +115,7 @@ class GatewayInFlightOrderUnitTests(unittest.TestCase):
             amount=Decimal("1000"),
             creation_timestamp=1652324823,
             initial_state=OrderState.PENDING_CREATE,
+            protocol="jupiter/router",
         )
         base_order.last_update_timestamp = 1652324824
 
@@ -122,3 +123,5 @@ class GatewayInFlightOrderUnitTests(unittest.TestCase):
         derived_order = GatewayInFlightOrder.from_json(order_json)
 
         self.assertEqual(base_order, derived_order)
+        # A restored order keeps the protocol its volume is reported under.
+        self.assertEqual("jupiter/router", derived_order.protocol)

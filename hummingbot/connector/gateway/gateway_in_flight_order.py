@@ -30,6 +30,7 @@ class GatewayInFlightOrder(InFlightOrder):
         initial_state: OrderState = OrderState.PENDING_CREATE,
         leverage: int = 1,
         position: PositionAction = PositionAction.NIL,
+        protocol: Optional[str] = None,
     ):
         super().__init__(
             client_order_id=client_order_id,
@@ -52,6 +53,8 @@ class GatewayInFlightOrder(InFlightOrder):
         if self.creation_transaction_hash is not None:
             self._creation_transaction_hash_update_event.set()
         self._cancel_tx_hash: Optional[str] = None
+        # Gateway protocol that executes the order, as "connector/type" (e.g. "jupiter/router").
+        self.protocol: Optional[str] = protocol
 
     @property
     def gas_price(self) -> Decimal:
@@ -194,6 +197,7 @@ class GatewayInFlightOrder(InFlightOrder):
             leverage=int(data["leverage"]),
             position=PositionAction(data["position"]),
             creation_timestamp=data.get("creation_timestamp", -1),
+            protocol=data.get("protocol"),
         )
         order.executed_amount_base = Decimal(data["executed_amount_base"])
         order.executed_amount_quote = Decimal(data["executed_amount_quote"])
@@ -235,6 +239,7 @@ class GatewayInFlightOrder(InFlightOrder):
             "cancel_tx_hash": self._cancel_tx_hash,
             "creation_transaction_hash": self._creation_transaction_hash,
             "gas_price": str(self._gas_price),
+            "protocol": self.protocol,
         }
 
 
