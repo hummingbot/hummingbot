@@ -125,7 +125,7 @@ class DydxPerpetualV4Client:
 
     async def latest_block(self) -> tendermint_query.GetLatestBlockResponse:
         '''
-        Get lastest block
+        Get latest block
 
         :returns: Response, containing block information
 
