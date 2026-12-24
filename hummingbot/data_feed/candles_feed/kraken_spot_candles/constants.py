@@ -11,6 +11,7 @@ WSS_URL = "wss://ws.kraken.com"
 KRAKEN_TO_HB_MAP = {
     "XBT": "BTC",
     "XDG": "DOGE",
+    "NANO": "XNO",
 }
 
 INTERVALS = bidict({

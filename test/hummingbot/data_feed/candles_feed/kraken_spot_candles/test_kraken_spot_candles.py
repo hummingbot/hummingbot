@@ -98,6 +98,11 @@ class TestKrakenSpotCandles(TestCandlesBase):
         }
         return data
 
+    def test_get_exchange_trading_pair_for_nano(self):
+        # Kraken lists Nano as NANO, while the Hummingbot trading pair uses XNO
+        self.assertEqual("NANOUSD", self.data_feed.get_exchange_trading_pair("XNO-USD"))
+        self.assertEqual("NANO/USD", self.data_feed.get_exchange_trading_pair("XNO-USD", delimiter="/"))
+
     @aioresponses()
     def test_fetch_candles_raises_exception(self, mock_api):
         regex_url = re.compile(f"^{self.data_feed.candles_url}".replace(".", r"\.").replace("?", r"\?"))
