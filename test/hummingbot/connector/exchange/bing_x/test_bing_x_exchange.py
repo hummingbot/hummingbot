@@ -182,6 +182,11 @@ class TestBingXExchange(unittest.TestCase):
 
         self.assertRaises(asyncio.CancelledError, self.async_run_with_timeout, self.exchange.check_network())
 
+    def _mock_all_last_traded_prices(self, mock_api, prices):
+        url = web_utils.rest_url(CONSTANTS.LAST_TRADED_PRICE_PATH)
+        resp = {"code": 0, "data": [{"symbol": symbol, "lastPrice": price} for symbol, price in prices.items()]}
+        mock_api.get(url, body=json.dumps(resp))
+
     @aioresponses()
     def test_update_trading_rules(self, mock_api):
         self.exchange._set_current_timestamp(1000)
@@ -189,21 +194,68 @@ class TestBingXExchange(unittest.TestCase):
         url = web_utils.rest_url(CONSTANTS.EXCHANGE_INFO_PATH_URL)
         resp = self.get_exchange_rules_mock()
         mock_api.get(url, body=json.dumps(resp))
-
-        get_last_traded_price_url = web_utils.rest_url(CONSTANTS.LAST_TRADED_PRICE_PATH)
-        get_last_traded_price_url_regex_url = re.compile(f"^{get_last_traded_price_url}".replace(".", r"\.").replace("?", r"\?"))
-        resp = {
-            "data": [
-                {
-                    "lastPrice": 0.00001
-                }
-            ]
-        }
-        mock_api.get(get_last_traded_price_url_regex_url, body=json.dumps(resp))
+        self._mock_all_last_traded_prices(mock_api, {self.trading_pair: "0.05"})
 
         self.async_run_with_timeout(coroutine=self.exchange._update_trading_rules())
 
-        self.assertTrue(self.trading_pair in self.exchange._trading_rules)
+        # From minNotional and maxNotional, not from the deprecated minQty and maxQty
+        trading_rule = self.exchange._trading_rules[self.trading_pair]
+        self.assertEqual(Decimal("5"), trading_rule.min_notional_size)
+        self.assertEqual(Decimal("100"), trading_rule.min_order_size)
+        self.assertEqual(Decimal("400000"), trading_rule.max_order_size)
+        self.assertEqual(Decimal("0.000001"), trading_rule.min_price_increment)
+        self.assertEqual(Decimal("0.1"), trading_rule.min_base_amount_increment)
+
+    @aioresponses()
+    def test_update_trading_rules_includes_all_active_symbols(self, mock_api):
+        self.exchange._set_current_timestamp(1000)
+        url = web_utils.rest_url(CONSTANTS.EXCHANGE_INFO_PATH_URL)
+        resp = self.get_exchange_rules_mock()
+        resp["data"]["symbols"].append({
+            "symbol": "BTC-USDT",
+            "minQty": 0.000001,
+            "maxQty": 100,
+            "minNotional": 0.5,
+            "maxNotional": 20000,
+            "status": 1,
+            "tickSize": 0.01,
+            "stepSize": 0.000001,
+        })
+        mock_api.get(url, body=json.dumps(resp))
+        # Mocked once: every symbol has to be priced from this single response
+        self._mock_all_last_traded_prices(mock_api, {"AURA-USDT": "0.05", "BTC-USDT": "50000"})
+
+        self.async_run_with_timeout(coroutine=self.exchange._update_trading_rules())
+
+        self.assertEqual({"AURA-USDT", "BTC-USDT"}, set(self.exchange._trading_rules))
+
+    @aioresponses()
+    def test_update_trading_rules_skips_invalid_ticker_rows(self, mock_api):
+        self.exchange._set_current_timestamp(1000)
+        exchange_info_url = web_utils.rest_url(CONSTANTS.EXCHANGE_INFO_PATH_URL)
+        tickers_url = web_utils.rest_url(CONSTANTS.LAST_TRADED_PRICE_PATH)
+        exchange_info = self.get_exchange_rules_mock()
+        valid_rule = exchange_info["data"]["symbols"][0]
+        invalid_tickers = [
+            {"symbol": "ZERO-USDT", "lastPrice": "0"},
+            {"symbol": "NEGATIVE-USDT", "lastPrice": "-1"},
+            {"symbol": "NAN-USDT", "lastPrice": "NaN"},
+            {"symbol": "INFINITE-USDT", "lastPrice": "Infinity"},
+            {"symbol": "MALFORMED-USDT", "lastPrice": "bad"},
+            {"symbol": "NO-PRICE-USDT"},
+        ]
+        unavailable_symbols = [row["symbol"] for row in invalid_tickers] + ["MISSING-USDT"]
+        exchange_info["data"]["symbols"].extend({**valid_rule, "symbol": symbol} for symbol in unavailable_symbols)
+        mock_api.get(exchange_info_url, body=json.dumps(exchange_info))
+        mock_api.get(tickers_url, body=json.dumps({
+            "code": 0,
+            "data": invalid_tickers + [None, {"lastPrice": "1"}, {"symbol": self.trading_pair, "lastPrice": "0.05"}],
+        }))
+
+        self.async_run_with_timeout(coroutine=self.exchange._update_trading_rules())
+
+        self.assertEqual({self.trading_pair}, set(self.exchange._trading_rules))
+        self.assertEqual(Decimal("100"), self.exchange._trading_rules[self.trading_pair].min_order_size)
 
     @aioresponses()
     def test_update_trading_rules_ignores_rule_with_error(self, mock_api):
@@ -223,6 +275,7 @@ class TestBingXExchange(unittest.TestCase):
             }
         }
         mock_api.get(url, body=json.dumps(exchange_rules))
+        self._mock_all_last_traded_prices(mock_api, {"AURA-USDT": "0.05"})
 
         self.async_run_with_timeout(coroutine=self.exchange._update_trading_rules())
 

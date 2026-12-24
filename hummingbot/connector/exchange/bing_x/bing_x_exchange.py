@@ -1,6 +1,6 @@
 import asyncio
 import time
-from decimal import ROUND_DOWN, Decimal
+from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from types import MethodType
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -276,21 +276,28 @@ class BingXExchange(ExchangePyBase):
             }
         }
         """
-        trading_pair_rules = exchange_info_dict['data'].get("symbols", [])
-        trading_pair_rules = [item for item in trading_pair_rules if (item.get("symbol") in self.trading_pairs)]
+        trading_pair_rules = exchange_info_dict["data"].get("symbols", [])
+        trading_pair_rules = [
+            item for item in trading_pair_rules
+            if bing_x_utils.is_exchange_information_valid(item)
+        ]
+        last_traded_prices = await self._get_all_last_traded_prices()
         retval = []
         for rule in trading_pair_rules:
             try:
                 trading_pair = rule.get("symbol")
-
-                last_traded_price = Decimal(str(await self._get_last_traded_price(trading_pair)))
+                last_traded_price = last_traded_prices.get(trading_pair)
+                if last_traded_price is None:
+                    self.logger().warning(f"No valid BingX ticker price for {trading_pair}. Skipping trading rule.")
+                    continue
 
                 min_price_increment = Decimal(str(rule.get("tickSize")))
                 min_base_amount_increment = Decimal(str(rule.get("stepSize")))
                 min_notional_size = Decimal(str(rule.get("minNotional")))
                 max_notional_size = Decimal(str(rule.get("maxNotional")))
-                min_order_size = Decimal(min_notional_size / last_traded_price)  # rule.get("minQty") is deprecated for now
-                max_order_size = Decimal(max_notional_size / last_traded_price)  # rule.get("maxQty") is deprecated for now
+                # Derive size limits from notional, rather than the deprecated quantity fields.
+                min_order_size = min_notional_size / last_traded_price
+                max_order_size = max_notional_size / last_traded_price
 
                 retval.append(
                     TradingRule(
@@ -495,6 +502,27 @@ class BingXExchange(ExchangePyBase):
         for symbol_data in filter(bing_x_utils.is_exchange_information_valid, exchange_info["data"]["symbols"]):
             mapping[symbol_data["symbol"]] = symbol_data["symbol"]
         self._set_trading_pair_symbol_map(mapping)
+
+    async def _get_all_last_traded_prices(self) -> Dict[str, Decimal]:
+        # Without a symbol the endpoint returns the ticker of every trading pair in one response
+        resp_json = await self._api_request(
+            method=RESTMethod.GET,
+            path_url=CONSTANTS.LAST_TRADED_PRICE_PATH,
+        )
+        prices = {}
+        for ticker in resp_json["data"]:
+            if not isinstance(ticker, dict):
+                continue
+            symbol = ticker.get("symbol")
+            if not isinstance(symbol, str) or not symbol:
+                continue
+            try:
+                price = Decimal(str(ticker.get("lastPrice")))
+            except InvalidOperation:
+                continue
+            if price.is_finite() and price > 0:
+                prices[symbol] = price
+        return prices
 
     async def _get_last_traded_price(self, trading_pair: str) -> float:
         params = {
