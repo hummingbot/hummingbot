@@ -12,28 +12,14 @@ on the config) and formats the message the same way: ``<field> (<value>) must ..
 """
 
 from decimal import Decimal
-from typing import List, Optional, Sequence, Set, Tuple, Union
+from typing import Optional, Sequence, Tuple, Union
 
 from hummingbot.connector.utils import split_hb_trading_pair
 from hummingbot.core.data_type.common import OrderType, TradeType
+from hummingbot.core.rate_oracle.utils import are_tokens_equivalent
 
 Number = Union[int, float, Decimal]
 NamedValue = Tuple[str, Number]
-
-# Tokens that represent the same underlying asset across venues, so a pair quoted
-# with one of them can be traded against a pair quoted with the other.
-INTERCHANGEABLE_TOKENS: List[Set[str]] = [
-    {"WETH", "ETH"},
-    {"WBTC", "BTC"},
-    {"WBNB", "BNB"},
-    {"WPOL", "POL"},
-    {"WAVAX", "AVAX"},
-    {"WONE", "ONE"},
-    {"USDC", "USDC.E"},
-    {"USOL", "SOL"},
-    {"UETH", "ETH"},
-    {"UBTC", "BTC"},
-]
 
 
 def require_non_empty(field: str, value: Optional[str]) -> None:
@@ -148,22 +134,29 @@ def require_stop_price(side: TradeType, field: str, value: Optional[Decimal],
                 f"a short is stopped out by rising prices, so the stop has to sit above the range")
 
 
-def are_tokens_interchangeable(first_token: str, second_token: str) -> bool:
-    """Whether two tokens represent the same underlying asset."""
-    same_token_condition = first_token == second_token
-    tokens_interchangeable_condition = any(
-        {first_token, second_token} <= interchangeable_pair for interchangeable_pair in INTERCHANGEABLE_TOKENS)
+def are_tokens_interchangeable(first_token: str, second_token: str,
+                               first_connector_name: Optional[str] = None,
+                               second_connector_name: Optional[str] = None) -> bool:
+    """
+    Whether two tokens represent the same underlying asset. The connector names are the
+    venues the tokens trade on: with them, entries of ``equivalent_tokens`` in the client
+    config that are scoped to a connector apply.
+    """
+    same_asset_condition = are_tokens_equivalent(first_token, second_token,
+                                                 first_connector_name, second_connector_name)
     # for now, we will consider all the stablecoins interchangeable
     stable_coins_condition = "USD" in first_token and "USD" in second_token
-    return same_token_condition or tokens_interchangeable_condition or stable_coins_condition
+    return same_asset_condition or stable_coins_condition
 
 
-def require_interchangeable_pairs(field: str, trading_pair: str, other_field: str, other_trading_pair: str) -> None:
+def require_interchangeable_pairs(field: str, trading_pair: str, other_field: str, other_trading_pair: str,
+                                  connector_name: Optional[str] = None,
+                                  other_connector_name: Optional[str] = None) -> None:
     """Validate that two markets trade the same underlying asset, so one can be closed against the other."""
     require_trading_pair(field, trading_pair)
     require_trading_pair(other_field, other_trading_pair)
     base_asset, _ = split_hb_trading_pair(trading_pair)
     other_base_asset, _ = split_hb_trading_pair(other_trading_pair)
-    if not are_tokens_interchangeable(base_asset, other_base_asset):
+    if not are_tokens_interchangeable(base_asset, other_base_asset, connector_name, other_connector_name):
         raise ValueError(f"{field} ({trading_pair}) and {other_field} ({other_trading_pair}) are not interchangeable: "
                          f"the base assets {base_asset} and {other_base_asset} are different assets")
