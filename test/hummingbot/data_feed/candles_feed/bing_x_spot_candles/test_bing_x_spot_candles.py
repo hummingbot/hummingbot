@@ -1,6 +1,9 @@
 import asyncio
+import gzip
+import json
 from test.hummingbot.data_feed.candles_feed.test_candles_base import TestCandlesBase
 
+from hummingbot.core.web_assistant.connections.data_types import WSJSONRequest
 from hummingbot.data_feed.candles_feed.bing_x_spot_candles import BingXSpotCandles
 
 
@@ -101,9 +104,16 @@ class TestBingXSpotCandles(TestCandlesBase):
         self.assertIsNone(self.data_feed._parse_websocket_message("Ping"))
         self.assertIsNone(self.data_feed._parse_websocket_message(None))
 
+    def test_ws_parser_answers_heartbeats(self):
+        frame = gzip.compress(json.dumps({"ping": "f519b8e7", "time": "2026-12-24T23:26:34.190+0800"}).encode())
+        request = self.data_feed._parse_websocket_message(frame)
+        self.assertIsInstance(request, WSJSONRequest)
+        self.assertEqual({"pong": "f519b8e7", "time": "2026-12-24T23:26:34.190+0800"}, request.payload)
+
+    def test_ws_parser_ignores_incomplete_heartbeat(self):
+        self.assertIsNone(self.data_feed._parse_websocket_message({"ping": "f519b8e7"}))
+
     def test_ws_parser_decompresses_gzip_frames(self):
-        import gzip
-        import json
         frame = gzip.compress(json.dumps(self.get_candles_ws_data_mock_1()).encode())
         parsed = self.data_feed._parse_websocket_message(frame)
         self.assertEqual(parsed["timestamp"], 1718730000)

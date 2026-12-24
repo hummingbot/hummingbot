@@ -4,6 +4,7 @@ from typing import List, Optional
 
 from hummingbot.connector.exchange.bing_x.bing_x_utils import decompress_ws_message
 from hummingbot.core.network_iterator import NetworkStatus
+from hummingbot.core.web_assistant.connections.data_types import WSJSONRequest
 from hummingbot.data_feed.candles_feed.bing_x_spot_candles import constants as CONSTANTS
 from hummingbot.data_feed.candles_feed.candles_base import CandlesBase
 from hummingbot.logger import HummingbotLogger
@@ -108,6 +109,9 @@ class BingXSpotCandles(CandlesBase):
             data = decompress_ws_message(data)
         if not isinstance(data, dict):
             return None
+        if "ping" in data and "time" in data:
+            # BingX heartbeat: {"ping": <id>, "time": <time>}. CandlesBase sends the returned request.
+            return WSJSONRequest(payload={"pong": data["ping"], "time": data["time"]})
         payload = data.get("data")
         if not isinstance(payload, dict) or payload.get("e") != "kline":
             return None
