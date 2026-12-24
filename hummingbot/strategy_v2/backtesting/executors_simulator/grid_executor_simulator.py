@@ -1,6 +1,6 @@
 import math
 from decimal import Decimal
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Set
 
 import pandas as pd
 from pydantic import Field
@@ -117,6 +117,111 @@ class GridExecutorSimulator(ExecutorSimulatorBase):
             )
         return grid_levels
 
+    @staticmethod
+    def _rest_open_orders(config: GridExecutorConfig, level_prices: List[float], level_state: List[Optional[int]],
+                          resting: Set[int], mid: float, now: float, last_creation_ts: float) -> float:
+        """Place the orders live GridExecutor.get_open_orders_to_create() would.
+
+        order_frequency 0 allows another batch at the same timestamp, matching the
+        live check `last > now - frequency` (equal timestamps are allowed through).
+        A positive frequency places one batch per candle: on a 1m bar that matches
+        live, on a coarser bar live would place again every order_frequency seconds.
+
+        max_orders_per_batch None means no batch cap, same as live `[:None]`.
+        A batch is not clipped to the remaining slots. Live returns as soon as
+        len(resting) >= max_open_orders, so one batch can cross that cap.
+        """
+        frequency = int(config.order_frequency or 0)
+        max_open = int(config.max_open_orders)
+        # None = no batch cap. len(level_prices) is a stand-in for live `[:None]`.
+        batch = len(level_prices) if config.max_orders_per_batch is None else int(config.max_orders_per_batch)
+        bounds = float(config.activation_bounds) if config.activation_bounds else None
+        placed_ts = last_creation_ts
+        while True:
+            if placed_ts > now - frequency:
+                break
+            if len(resting) >= max_open:
+                break
+            candidates = [
+                idx for idx, state in enumerate(level_state)
+                if state is None and idx not in resting
+            ]
+            if bounds is not None:
+                if config.side == TradeType.BUY:
+                    floor = mid * (1 - bounds)
+                    candidates = [idx for idx in candidates if level_prices[idx] >= floor]
+                else:
+                    cap = mid * (1 + bounds)
+                    candidates = [idx for idx in candidates if level_prices[idx] <= cap]
+            candidates.sort(key=lambda idx: abs(level_prices[idx] - mid))
+            chosen = candidates[:batch]
+            if not chosen:
+                break
+            resting.update(chosen)
+            placed_ts = now
+            if frequency > 0:
+                break
+        return placed_ts
+
+    @staticmethod
+    def _limit_fill_price(side: TradeType, level_price: float, open_price: float, low_price: float,
+                          high_price: float, on_book_before_candle: bool) -> Optional[float]:
+        """Price at which a resting limit fills on this candle, or None.
+
+        An order placed on this candle fills only when the candle traded its
+        price. An order that was already on the book also fills when the candle
+        gaps through it, at the open when that price is better than the limit.
+        A buy at 100 fills at 94 when the candle opens at 94 and never trades
+        back to 100. Booking the fill at 100 would record a price this candle
+        did not print.
+        """
+        if on_book_before_candle:
+            if side == TradeType.BUY and low_price <= level_price:
+                return min(level_price, open_price)
+            if side == TradeType.SELL and high_price >= level_price:
+                return max(level_price, open_price)
+            return None
+        if low_price <= level_price <= high_price:
+            return level_price
+        return None
+
+    @staticmethod
+    def _fill_resting_orders(config: GridExecutorConfig, level_prices: List[float], level_amounts_quote: List[float],
+                             level_state: List[Optional[int]], resting: Set[int], active_levels_info: Dict,
+                             fill_events: List[Dict], row_idx: int, timestamp: float, open_price: float,
+                             low_price: float, high_price: float, on_book_before_candle: bool,
+                             only: Optional[Set[int]] = None) -> None:
+        """Move filled limits from `resting` into `active_levels_info`.
+
+        Base size stays the amount the live executor would have placed at the
+        level. A better gap fill spends less quote, so the stored notional is
+        scaled by fill_price / level_price. `only` limits the pass to orders
+        placed on this candle.
+        """
+        for lvl_idx in list(resting):
+            if only is not None and lvl_idx not in only:
+                continue
+            level_price = level_prices[lvl_idx]
+            fill_price = GridExecutorSimulator._limit_fill_price(
+                config.side, level_price, open_price, low_price, high_price, on_book_before_candle,
+            )
+            if fill_price is None:
+                continue
+            quote = level_amounts_quote[lvl_idx] * fill_price / level_price
+            resting.discard(lvl_idx)
+            level_state[lvl_idx] = row_idx
+            active_levels_info[lvl_idx] = {
+                'entry_price': fill_price,
+                'amount_quote': quote,
+            }
+            fill_events.append({
+                'timestamp': timestamp,
+                'price': fill_price,
+                'side': 'entry',
+                'level_idx': lvl_idx,
+                'amount_quote': quote,
+            })
+
     def simulate(self, df: pd.DataFrame, config: GridExecutorConfig, trade_cost: float,
                  trading_rules=None) -> ExecutorSimulation:
         """
@@ -196,7 +301,14 @@ class GridExecutorSimulator(ExecutorSimulatorBase):
         closes = df_filtered['close'].values
         highs = df_filtered['high'].values
         lows = df_filtered['low'].values
+        opens = df_filtered['open'].values if 'open' in df_filtered.columns else closes
         timestamps = df_filtered['timestamp'].values
+
+        # Resting orders follow live get_open_orders_to_create(). One batch may
+        # cross max_open_orders; the cap is checked only before the next batch.
+        # -inf so the first candle still places when its timestamp is 0.
+        resting_levels = set()
+        last_open_creation_ts = float("-inf")
 
         terminated = False
         close_row_idx = n_rows - 1
@@ -268,32 +380,31 @@ class GridExecutorSimulator(ExecutorSimulatorBase):
                 del active_levels_info[lvl_idx]
                 level_state[lvl_idx] = None  # Level recycled, available for re-entry
 
-            # --- Process entry fills for inactive levels ---
+            # --- Fill orders already on the book, then rest, then fill new ones ---
+            # A gap through an order placed on an earlier candle fills at the open
+            # when that price is better. Doing it before placement frees the slot
+            # for this candle. An order placed on this candle still needs a trade
+            # at its own price, so a level outside the candle is not invented.
             if not terminated:
-                for lvl_idx in range(len(grid_levels)):
-                    if level_state[lvl_idx] is not None:
-                        continue  # Already active
-
-                    level_price = level_prices[lvl_idx]
-                    entry_hit = False
-                    if config.side == TradeType.BUY:
-                        entry_hit = low_price <= level_price
-                    else:
-                        entry_hit = high_price >= level_price
-
-                    if entry_hit:
-                        level_state[lvl_idx] = row_idx
-                        active_levels_info[lvl_idx] = {
-                            'entry_price': level_price,
-                            'amount_quote': level_amounts_quote[lvl_idx],
-                        }
-                        fill_events.append({
-                            'timestamp': float(timestamps[row_idx]),
-                            'price': level_price,
-                            'side': 'entry',
-                            'level_idx': lvl_idx,
-                            'amount_quote': level_amounts_quote[lvl_idx],
-                        })
+                open_price = float(opens[row_idx])
+                bar_ts = float(timestamps[row_idx])
+                self._fill_resting_orders(
+                    config, level_prices, level_amounts_quote, level_state, resting_levels,
+                    active_levels_info, fill_events, row_idx, bar_ts,
+                    open_price, low_price, high_price, on_book_before_candle=True,
+                )
+                resting_before_place = set(resting_levels)
+                last_open_creation_ts = self._rest_open_orders(
+                    config, level_prices, level_state, resting_levels,
+                    open_price, bar_ts, last_open_creation_ts,
+                )
+                placed_now = resting_levels - resting_before_place
+                self._fill_resting_orders(
+                    config, level_prices, level_amounts_quote, level_state, resting_levels,
+                    active_levels_info, fill_events, row_idx, bar_ts,
+                    open_price, low_price, high_price, on_book_before_candle=False,
+                    only=placed_now,
+                )
 
             # --- Compute current unrealized PnL for active levels ---
             unrealized_pnl = 0.0
