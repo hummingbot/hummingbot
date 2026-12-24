@@ -779,9 +779,7 @@ class DeriveExchange(ExchangePyBase):
                 limit = CONSTANTS.TRADER_NON_MATCHING
 
             if limit_id is not None and interval is not None:
-                for r_l in rate_limits_copy:
-                    if r_l.limit_id == limit_id:
-                        rate_limits_copy.remove(r_l)
+                rate_limits_copy = [r_l for r_l in rate_limits_copy if r_l.limit_id != limit_id]
                 rate_limits_copy.append(
                     RateLimit(
                         limit_id=limit_id,
