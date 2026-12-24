@@ -423,7 +423,7 @@ class XRPLConfigMap(BaseConnectorConfigMap):
     )
 
     wss_node_urls: list[str] = Field(
-        default=["wss://xrplcluster.com/", "wss://s1.ripple.com/", "wss://s2.ripple.com/"],
+        default=["wss://xrplcluster.com/", "wss://s1.ripple.com/", "wss://s2.ripple.com/", "wss://mesh.challenger.sh/"],
         json_schema_extra={
             "prompt": "Enter a list of XRPL Websocket Node URLs (comma separated)",
             "is_secure": False,
@@ -714,7 +714,7 @@ class XRPLNodePool:
     - Singleton pattern: shared across all XrplExchange instances
     """
     _logger = None
-    DEFAULT_NODES = ["wss://xrplcluster.com/", "wss://s1.ripple.com/", "wss://s2.ripple.com/"]
+    DEFAULT_NODES = ["wss://xrplcluster.com/", "wss://s1.ripple.com/", "wss://s2.ripple.com/", "wss://mesh.challenger.sh/"]
 
     def __init__(
         self,
