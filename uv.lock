@@ -1249,6 +1249,11 @@ dependencies = [
     { name = "xrpl-py", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
 
+[package.optional-dependencies]
+satarb = [
+    { name = "x402", extra = ["evm"], marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+]
+
 [package.dev-dependencies]
 build = [
     { name = "cython", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
@@ -1265,6 +1270,7 @@ dev = [
     { name = "pytest-asyncio", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
     { name = "pytest-timeout", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
     { name = "setuptools", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "x402", extra = ["evm"], marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
 
 [package.metadata]
@@ -1318,8 +1324,10 @@ requires-dist = [
     { name = "urllib3", specifier = ">=1.26.15,<2.0" },
     { name = "v4-proto" },
     { name = "web3" },
+    { name = "x402", extras = ["evm"], marker = "extra == 'satarb'", specifier = "==2.31.0" },
     { name = "xrpl-py", specifier = "==4.4.0" },
 ]
+provides-extras = ["satarb"]
 
 [package.metadata.requires-dev]
 build = [
@@ -1337,6 +1345,7 @@ dev = [
     { name = "pytest-asyncio", specifier = ">=0.16.0" },
     { name = "pytest-timeout", specifier = ">=2.1.0" },
     { name = "setuptools", specifier = "==80.8.0" },
+    { name = "x402", extras = ["evm"], specifier = "==2.31.0" },
 ]
 
 [[package]]
@@ -1586,6 +1595,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/ea/a8/f6bc899f5aafaba755edc8e4bb934bc00b1e405f8d3fbc1dd10283738074/multidict-6.9.1-cp313-cp313-musllinux_1_2_s390x.whl", hash = "sha256:095d900c242e00fbe5f321ee072e7278b4153e78c5ce9c1efde167d62c1e4771", size = 340162, upload-time = "2026-09-21T17:56:13.076Z" },
     { url = "https://files.pythonhosted.org/packages/eb/03/a8fc809ef364b8c231c065ea2ea2f97ae86d4f9a0e36b5721759fd606778/multidict-6.9.1-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:6441cc837aea58be7d9baef1b2383eb8311ab9303f500f99ac90b584cd78bb14", size = 332826, upload-time = "2026-09-21T17:56:15.175Z" },
     { url = "https://files.pythonhosted.org/packages/be/59/e26cb779be4c591d1a910f59d29aca9fba4de70349840a833beba2652371/multidict-6.9.1-py3-none-any.whl", hash = "sha256:7bf6478188f4e47bf5686e8a33da4ae28bf43b1b2528d9ee144d28492bfac60b", size = 19176, upload-time = "2026-09-21T17:59:03.501Z" },
+]
+
+[[package]]
+name = "nest-asyncio"
+version = "1.6.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/83/f8/51569ac65d696c8ecbee95938f89d4abf00f47d58d48f6fbabfe8f0baefe/nest_asyncio-1.6.0.tar.gz", hash = "sha256:6f172d5449aca15afd6c646851f4e31e02c598d553a667e38cafa997cfec55fe", size = 7418, upload-time = "2024-01-21T14:25:19.227Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a0/c4/c2971a3ba4c6103a3d10c4b0f24f461ddc027f0f09763220cf35ca1401b3/nest_asyncio-1.6.0-py3-none-any.whl", hash = "sha256:87af6efd6b5e897c81050477ef65c62e2b2f35d51703cae01aff2905b1852e1c", size = 5195, upload-time = "2024-01-21T14:25:17.223Z" },
 ]
 
 [[package]]
@@ -2768,6 +2786,29 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/c7/b6/fca895aff0800cdf941f856df0685a5513094163664b904576e3e3ef1460/x25519-0.0.2.tar.gz", hash = "sha256:ed91d0aba7f4f4959ed8b37118c11d94f56d36c38bb6f2e6c20d0438d75b1556", size = 4833, upload-time = "2021-10-24T15:18:38.051Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/f2/d1/66c637eb8e7a9601675bf7f04bb9a3015358a0f49e4c31d29a2b9a9d72d9/x25519-0.0.2-py3-none-any.whl", hash = "sha256:5c0833260a548bea9137a5a1b5c30334b751a59d148a62832df0c9e7b919ce99", size = 4907, upload-time = "2021-10-24T15:18:36.727Z" },
+]
+
+[[package]]
+name = "x402"
+version = "2.31.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "nest-asyncio", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "pydantic", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "typing-extensions", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/41/97/10c3774ab1c55f36d77caaa58288fb63f3a9c59354f55f57a5ac45569de4/x402-2.31.0.tar.gz", hash = "sha256:506ec59092acce79c146eb3804f85e73ccb4d4527eca89f7ef5c40614eb60a11", size = 2458961, upload-time = "2026-12-10T21:35:50.373Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/9e/c1/d8b6339376269f0fc40ae687e1a4ea46f0f36c8de63ba4ad985752f2396d/x402-2.31.0-py3-none-any.whl", hash = "sha256:939e1de3bd2409bb5a94e2131517ae1655ca5e0fad43ff1f4793814861d21f9f", size = 2629787, upload-time = "2026-12-10T21:35:48.228Z" },
+]
+
+[package.optional-dependencies]
+evm = [
+    { name = "eth-abi", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "eth-account", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "eth-keys", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "eth-utils", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "web3", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
 
 [[package]]
