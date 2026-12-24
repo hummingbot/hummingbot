@@ -85,3 +85,11 @@ class TestBybitPerpetualCandles(TestCandlesBase):
     @staticmethod
     def _success_subscription_mock():
         return {}
+
+    def test_get_rest_candles_params_sends_start_and_end(self):
+        params = self.data_feed._get_rest_candles_params(start_time=1715162400, end_time=1715176800)
+
+        self.assertEqual(1715162400000, params["start"])
+        self.assertEqual(1715176800000, params["end"])
+        self.assertNotIn("startTime", params)
+        self.assertNotIn("endTime", params)
