@@ -3,8 +3,6 @@ import time
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
-import pandas as pd
-
 from hummingbot.connector.derivative.kucoin_perpetual import (
     kucoin_perpetual_constants as CONSTANTS,
     kucoin_perpetual_web_utils as web_utils,
@@ -41,6 +39,8 @@ class KucoinPerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
         # Last execution sequence emitted per trading pair, used to drop duplicate/out-of-order
         # trades that a websocket reconnect can replay (see _parse_trade_message).
         self._last_trade_sequence: Dict[str, int] = {}
+        # Next funding timestamp and funding interval per trading pair, both in seconds.
+        self._funding_schedule: Dict[str, Tuple[int, int]] = {}
 
     async def get_last_traded_prices(self, trading_pairs: List[str], domain: Optional[str] = None) -> Dict[str, float]:
         return await self._connector.get_last_traded_prices(trading_pairs=trading_pairs)
@@ -59,11 +59,18 @@ class KucoinPerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
         if rate is None:
             rate = symbol_info["fundingFeeRate"]
 
+        # "nextFundingRateTime" is the time left until the next funding, "nextFundingRateDateTime" is
+        # when it happens. Both are in milliseconds.
+        next_funding_timestamp = int(symbol_info["nextFundingRateDateTime"]) // 1000
+        funding_interval = int(symbol_info.get("fundingRateGranularity") or 0) // 1000
+        if funding_interval > 0:
+            self._funding_schedule[trading_pair] = (next_funding_timestamp, funding_interval)
+
         funding_info = FundingInfo(
             trading_pair=trading_pair,
             index_price=Decimal(str(symbol_info["indexPrice"])),
             mark_price=Decimal(str(symbol_info["markPrice"])),
-            next_funding_utc_timestamp=int(pd.Timestamp(symbol_info["nextFundingRateTime"]).timestamp()),
+            next_funding_utc_timestamp=next_funding_timestamp,
             rate=Decimal(str(rate)),
         )
         return funding_info
@@ -210,7 +217,22 @@ class KucoinPerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
                 info_update.mark_price = Decimal(str(entries["markPrice"]))
             if "fundingRate" in entries:
                 info_update.rate = Decimal(str(entries["fundingRate"]))
+            info_update.next_funding_utc_timestamp = self._next_funding_timestamp(trading_pair)
             message_queue.put_nowait(info_update)
+
+    def _next_funding_timestamp(self, trading_pair: str) -> Optional[int]:
+        """
+        The websocket messages don't include the next funding time, so once it has passed it is moved
+        forward by whole funding intervals.
+        """
+        if trading_pair not in self._funding_schedule:
+            return None
+        next_funding_timestamp, interval = self._funding_schedule[trading_pair]
+        elapsed = int(self._time()) - next_funding_timestamp
+        if elapsed >= 0:
+            next_funding_timestamp += (elapsed // interval + 1) * interval
+            self._funding_schedule[trading_pair] = (next_funding_timestamp, interval)
+        return next_funding_timestamp
 
     async def _request_complete_funding_info(self, trading_pair: str) -> Dict[str, Any]:
         exchange_symbol = await self._connector.exchange_symbol_associated_to_pair(trading_pair=trading_pair),
