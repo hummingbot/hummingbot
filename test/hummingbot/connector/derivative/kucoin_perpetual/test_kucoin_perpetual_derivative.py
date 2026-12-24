@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 import pandas as pd
 from aioresponses import aioresponses
 from aioresponses.core import RequestCall
+from bidict import bidict
 
 import hummingbot.connector.derivative.kucoin_perpetual.kucoin_perpetual_constants as CONSTANTS
 import hummingbot.connector.derivative.kucoin_perpetual.kucoin_perpetual_web_utils as web_utils
@@ -1689,6 +1690,58 @@ class KucoinPerpetualDerivativeTests(AbstractPerpetualDerivativeTests.PerpetualD
         self.assertIn(self.trading_pair, self.exchange.trading_rules)
         self.assertEqual(repr(self.expected_trading_rule), repr(self.exchange.trading_rules[self.trading_pair]))
 
+    def test_trading_rules_update_refreshes_a_changed_funding_interval(self):
+        """
+        The interval is read once when the funding info is initialised and the instrument stream does not
+        carry it, so a contract the exchange moves from 8h to 1h must be picked up from the periodic contracts
+        poll.
+        """
+        self.exchange._set_trading_pair_symbol_map(bidict({self.exchange_trading_pair: self.trading_pair}))
+        funding_info = FundingInfo(
+            trading_pair=self.trading_pair,
+            index_price=Decimal("101.59"),
+            mark_price=Decimal("101.6"),
+            next_funding_utc_timestamp=1627311600,
+            rate=Decimal("0.0001"),
+            funding_interval_hours=8,
+        )
+        self.exchange._perpetual_trading.initialize_funding_info(funding_info)
+        funding_info_stream = self.exchange._perpetual_trading.funding_info_stream
+
+        for granularity, expected_hours in ((3600000, 1), (14400000, 4), (28800000, 8)):
+            with self.subTest(granularity=granularity):
+                response = self.trading_rules_request_mock_response
+                response["data"][0]["fundingRateGranularity"] = granularity
+
+                rules = self.async_run_with_timeout(self.exchange._format_trading_rules(response))
+
+                self.assertEqual(1, len(rules))
+                self.assertEqual(1, funding_info_stream.qsize())
+                funding_info_update = funding_info_stream.get_nowait()
+                self.assertEqual(self.trading_pair, funding_info_update.trading_pair)
+                funding_info.update(funding_info_update)
+                self.assertEqual(expected_hours, funding_info.funding_interval_hours)
+                # nothing else in the funding info is touched by the refresh
+                self.assertEqual(Decimal("0.0001"), funding_info.rate)
+                self.assertEqual(1627311600, funding_info.next_funding_utc_timestamp)
+
+    def test_trading_rules_update_only_refreshes_the_funding_interval_it_is_given(self):
+        other_symbol = "ETHUSDTM"
+        self.exchange._set_trading_pair_symbol_map(
+            bidict({self.exchange_trading_pair: self.trading_pair, other_symbol: "ETH-USDT"}))
+        response = self.trading_rules_request_mock_response
+        # dated futures report no granularity
+        response["data"][0]["fundingRateGranularity"] = None
+        # a contract this connector does not trade
+        other_contract = deepcopy(response["data"][0])
+        other_contract.update({"symbol": other_symbol, "baseCurrency": "ETH", "fundingRateGranularity": 3600000})
+        response["data"].append(other_contract)
+
+        rules = self.async_run_with_timeout(self.exchange._format_trading_rules(response))
+
+        self.assertEqual(2, len(rules))
+        self.assertEqual(0, self.exchange._perpetual_trading.funding_info_stream.qsize())
+
     @aioresponses()
     def test_user_stream_update_for_order_full_fill(self, mock_api):
         self.exchange._set_current_timestamp(1640780000)
@@ -1887,3 +1940,12 @@ class KucoinPerpetualDerivativeTests(AbstractPerpetualDerivativeTests.PerpetualD
                 message=f"Error setting leverage {target_leverage} for {self.trading_pair}: Max leverage for {self.trading_pair} is {max_leverage}.",
             )
         )
+
+    def test_get_value_of_contracts_fallback_is_exact_decimal(self):
+        # Regression: the no-trading-rules fallback used Decimal(number * 0.001),
+        # capturing the binary float error of 0.001 into an inexact Decimal that
+        # then flowed into fill_base_amount / fill_quote_amount accounting.
+        self.exchange._trading_rules = {}
+        contract_value = self.exchange.get_value_of_contracts(self.trading_pair, 7)
+        self.assertEqual(contract_value, Decimal("0.007"))
+        self.assertEqual(str(contract_value), "0.007")
