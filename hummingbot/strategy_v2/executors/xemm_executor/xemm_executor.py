@@ -15,6 +15,7 @@ from hummingbot.core.event.events import (
     SellOrderCreatedEvent,
 )
 from hummingbot.core.rate_oracle.rate_oracle import RateOracle
+from hummingbot.core.rate_oracle.utils import normalize_token_symbol
 from hummingbot.logger import HummingbotLogger
 from hummingbot.strategy.strategy_v2_base import StrategyV2Base
 from hummingbot.strategy_v2.executors.executor_base import ExecutorBase
@@ -138,14 +139,16 @@ class XEMMExecutor(ExecutorBase):
 
     async def update_tx_costs(self):
         base, quote = split_hb_trading_pair(trading_pair=self.config.buying_market.trading_pair)
-        base_without_wrapped = base[1:] if base.startswith("W") else base
+        # Costs are expressed in the asset the base token stands for (WETH is ETH), looked
+        # up in the equivalent tokens map. The symbol's spelling says nothing about it.
+        base_asset = normalize_token_symbol(base, self.config.buying_market.connector_name)
         taker_fee_task = asyncio.create_task(self.get_tx_cost_in_asset(
             exchange=self.taker_connector,
             trading_pair=self.taker_trading_pair,
             order_type=OrderType.MARKET,
             is_buy=self.taker_order_side == TradeType.BUY,
             order_amount=self.config.order_amount,
-            asset=base_without_wrapped
+            asset=base_asset
         ))
         maker_fee_task = asyncio.create_task(self.get_tx_cost_in_asset(
             exchange=self.maker_connector,
@@ -153,7 +156,7 @@ class XEMMExecutor(ExecutorBase):
             order_type=OrderType.LIMIT,
             is_buy=self.maker_order_side == TradeType.BUY,
             order_amount=self.config.order_amount,
-            asset=base_without_wrapped
+            asset=base_asset
         ))
 
         taker_fee, maker_fee = await asyncio.gather(taker_fee_task, maker_fee_task)
@@ -185,6 +188,7 @@ class XEMMExecutor(ExecutorBase):
                 price=self._taker_result_price,
                 order_amount=order_amount,
                 token=asset,
+                connector_name=exchange,
             )
 
     async def get_resulting_price_for_amount(self, connector: str, trading_pair: str, is_buy: bool,
