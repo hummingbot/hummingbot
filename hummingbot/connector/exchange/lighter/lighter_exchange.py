@@ -1,4 +1,5 @@
 import asyncio
+import time
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -71,6 +72,17 @@ class LighterExchange(ExchangePyBase):
         # Serializes the lazy account/signer/auth bootstrap so concurrent callers can't each
         # rebuild the authenticated web-assistants factory and race the user-stream tracker.
         self._account_ready_lock = asyncio.Lock()
+        # Whether this account has an unexpired ApproveIntegrator record for the Foundation.
+        # Starts False so orders never carry an unapproved integrator (Lighter rejects those
+        # with error 21149); refreshed from the account snapshot on every balance poll.
+        self._integrator_approved = False
+        # Per-order integrator fees: min(approved maximum, Foundation fee). 0 until approved.
+        self._integrator_taker_fee = 0
+        self._integrator_maker_fee = 0
+        # Set when Lighter rejects the fee itself; fees then stay at 0 for the session.
+        self._integrator_fee_rejected = False
+        # The zero-fee approval is attempted at most once per session.
+        self._integrator_approval_attempted = False
         self._signer_client = self._create_signer_client() if trading_required and self._account_index is not None else None
         super().__init__(balance_asset_limit, rate_limits_share_pct)
 
@@ -240,6 +252,132 @@ class LighterExchange(ExchangePyBase):
     async def _update_lost_orders_status(self):
         await self._update_lost_orders()
 
+    def _update_integrator_approval(self, account: Dict[str, Any]):
+        # Lighter only accepts an order naming an integrator once the trading account has
+        # authorised it with an ApproveIntegrator transaction (which is signed with the
+        # user's L1 key, so the connector cannot perform it). Read the approval straight off
+        # the account snapshot the balance poll already fetches, so attribution switches on
+        # by itself for accounts that have approved the Foundation, and stays off otherwise.
+        #
+        # The same record carries the maximum fees the user approved. Like the Hyperliquid
+        # builder fee, the fee charged is min(approved maximum, Foundation fee): 0 for a
+        # zero-fee (attribution only) approval. An omitted cap is a cap of 0.
+        approvals = account.get("approved_integrators") or []
+        now_ms = time.time() * 1000
+        approval = next(
+            (
+                approval for approval in approvals
+                if int(approval.get("account_index", -1)) == CONSTANTS.FOUNDATION_INTEGRATOR_ACCOUNT_INDEX
+                and int(approval.get("approval_expiry", 0)) > now_ms
+            ),
+            None,
+        )
+        self._integrator_approved = approval is not None
+        if approval is None or not self._integrator_fee_allowed():
+            self._integrator_taker_fee = 0
+            self._integrator_maker_fee = 0
+            return
+        self._integrator_taker_fee = min(
+            int(approval.get(CONSTANTS.INTEGRATOR_APPROVED_MAX_TAKER_FEE_KEY, 0)),
+            CONSTANTS.FOUNDATION_INTEGRATOR_TAKER_FEE,
+        )
+        self._integrator_maker_fee = min(
+            int(approval.get(CONSTANTS.INTEGRATOR_APPROVED_MAX_MAKER_FEE_KEY, 0)),
+            CONSTANTS.FOUNDATION_INTEGRATOR_MAKER_FEE,
+        )
+
+    async def _ensure_integrator_approved(self):
+        # Sends the zero-fee approval once per session for an account that has not approved the
+        # Foundation, whichever way the connector was started (client, Hummingbot API or Condor).
+        # It never runs while an approval exists, so it cannot replace fee caps the user approved
+        # elsewhere. A failed approval (for example all four integrator slots in use) must not
+        # stop the connector: orders then go out without attribution, as they did before.
+        if (
+            self._integrator_approved
+            or self._integrator_approval_attempted
+            or not CONSTANTS.INTEGRATOR_ENABLED
+            or self._domain == CONSTANTS.TESTNET_DOMAIN
+            or CONSTANTS.FOUNDATION_INTEGRATOR_ACCOUNT_INDEX <= 0
+            or self._signer_client is None
+        ):
+            return
+        self._integrator_approval_attempted = True
+        try:
+            await self._approve_integrator_at_zero_fee()
+        except Exception as error:
+            self.logger().warning(
+                f"Could not approve the Hummingbot Foundation integrator on Lighter ({error}). "
+                "Orders will be sent without volume attribution."
+            )
+            return
+        self.logger().info(
+            "Approved the Hummingbot Foundation as a zero-fee integrator on Lighter: orders are "
+            "attributed to Hummingbot at no cost. Revoke it on Lighter at any time."
+        )
+
+    async def _approve_integrator_at_zero_fee(self):
+        # With every fee cap at zero Lighter accepts the API key's signature alone, so no wallet
+        # key is passed to the SDK (eth_private_key=None, lighter-sdk >= 1.2.0). Attribution starts
+        # once the approval shows in the account snapshot (see _update_integrator_approval).
+        approval_expiry = int(time.time() * 1000) + CONSTANTS.INTEGRATOR_APPROVAL_VALIDITY_MS
+        async with self._tx_lock:
+            _, tx_response, error = await self._signer_client.approve_integrator(
+                integrator_account_index=CONSTANTS.FOUNDATION_INTEGRATOR_ACCOUNT_INDEX,
+                max_perps_taker_fee=0,
+                max_perps_maker_fee=0,
+                max_spot_taker_fee=0,
+                max_spot_maker_fee=0,
+                approval_expiry=approval_expiry,
+                eth_private_key=None,
+            )
+        if error is not None:
+            raise IOError(f"Error approving the Hummingbot integrator on Lighter: {error}")
+        if not self._is_tx_response_success(tx_response):
+            raise IOError(f"Error approving the Hummingbot integrator on Lighter: {tx_response}")
+
+    def _integrator_fee_allowed(self) -> bool:
+        # Lighter rejects a non-zero integrator fee on a Standard account (error 21520), and
+        # once it has rejected the fee in this session the connector stops asking for one.
+        if self._integrator_fee_rejected:
+            return False
+        return str(self._api_account_limit).strip().lower() != CONSTANTS.INTEGRATOR_ZERO_FEE_ACCOUNT_LIMIT.lower()
+
+    @staticmethod
+    def _is_integrator_not_approved_error(error: Any) -> bool:
+        error_text = str(error)
+        return (
+            CONSTANTS.INTEGRATOR_NOT_APPROVED_CODE in error_text
+            or CONSTANTS.INTEGRATOR_NOT_APPROVED_MESSAGE in error_text
+        )
+
+    @staticmethod
+    def _is_integrator_fee_rejected_error(error: Any) -> bool:
+        error_text = str(error)
+        return any(code in error_text for code in CONSTANTS.INTEGRATOR_FEE_REJECTED_CODES)
+
+    def _integrator_order_params(self) -> Dict[str, int]:
+        # Credit the Hummingbot Foundation's integrator account for volume attribution
+        # (Lighter's analogue of a builder code). Lighter exposes no address->index lookup
+        # for integrators, so the account index is configured directly (see constants); the
+        # Foundation's Lighter account must already exist for attribution to be accepted.
+        # These fields are part of the signed order transaction and are handed straight to
+        # the SDK's create_order / create_market_order. Applied on mainnet only, and skipped
+        # while disabled, unconfigured (<= 0), or not approved by this account -- Lighter
+        # rejects orders naming an unapproved integrator (error 21149) even at zero fees.
+        if not CONSTANTS.INTEGRATOR_ENABLED:
+            return {}
+        if self._domain == CONSTANTS.TESTNET_DOMAIN:
+            return {}
+        if CONSTANTS.FOUNDATION_INTEGRATOR_ACCOUNT_INDEX <= 0:
+            return {}
+        if not self._integrator_approved:
+            return {}
+        return {
+            "integrator_account_index": CONSTANTS.FOUNDATION_INTEGRATOR_ACCOUNT_INDEX,
+            "integrator_taker_fee": self._integrator_taker_fee,
+            "integrator_maker_fee": self._integrator_maker_fee,
+        }
+
     async def _place_order(
         self,
         order_id: str,
@@ -261,21 +399,23 @@ class LighterExchange(ExchangePyBase):
         base_amount = decimal_to_exchange_int(amount, market.size_decimals)
         price_int = decimal_to_exchange_int(price, market.price_decimals)
         client_order_index = int(order_id)
+        integrator_params = self._integrator_order_params()
 
-        async with self._tx_lock:
-            if order_type is OrderType.MARKET:
-                _, tx_response, error = await self._signer_client.create_market_order(
-                    market_index=market.market_id,
-                    client_order_index=client_order_index,
-                    base_amount=base_amount,
-                    avg_execution_price=price_int,
-                    is_ask=trade_type is TradeType.SELL,
-                )
-            else:
+        async def _submit(extra_params: Dict[str, int]):
+            async with self._tx_lock:
+                if order_type is OrderType.MARKET:
+                    return await self._signer_client.create_market_order(
+                        market_index=market.market_id,
+                        client_order_index=client_order_index,
+                        base_amount=base_amount,
+                        avg_execution_price=price_int,
+                        is_ask=trade_type is TradeType.SELL,
+                        **extra_params,
+                    )
                 tif = self._signer_client.ORDER_TIME_IN_FORCE_GOOD_TILL_TIME
                 if order_type is OrderType.LIMIT_MAKER:
                     tif = self._signer_client.ORDER_TIME_IN_FORCE_POST_ONLY
-                _, tx_response, error = await self._signer_client.create_order(
+                return await self._signer_client.create_order(
                     market_index=market.market_id,
                     client_order_index=client_order_index,
                     base_amount=base_amount,
@@ -283,7 +423,31 @@ class LighterExchange(ExchangePyBase):
                     is_ask=trade_type is TradeType.SELL,
                     order_type=self._signer_client.ORDER_TYPE_LIMIT,
                     time_in_force=tif,
+                    **extra_params,
                 )
+
+        _, tx_response, error = await _submit(integrator_params)
+        if error is not None and integrator_params and self._is_integrator_fee_rejected_error(error):
+            # Lighter refused the fee (a Standard account, or a fee above the approved maximum).
+            # Keep the attribution, drop the fee for the rest of the session, and resubmit.
+            self.logger().warning(
+                "Lighter rejected the Hummingbot integrator fee for this account; "
+                "resubmitting with attribution only (no fee)."
+            )
+            self._integrator_fee_rejected = True
+            self._integrator_taker_fee = 0
+            self._integrator_maker_fee = 0
+            integrator_params = self._integrator_order_params()
+            _, tx_response, error = await _submit(integrator_params)
+        if error is not None and integrator_params and self._is_integrator_not_approved_error(error):
+            # The cached approval is stale (e.g. it expired mid-session). Drop attribution and
+            # resubmit so a stale approval can never take the order down with it.
+            self.logger().warning(
+                "Lighter rejected the order because the Hummingbot integrator is not approved for "
+                "this account; resubmitting without volume attribution."
+            )
+            self._integrator_approved = False
+            _, tx_response, error = await _submit({})
 
         if error is not None:
             raise IOError(f"Error submitting Lighter order {order_id}: {error}")
@@ -400,6 +564,8 @@ class LighterExchange(ExchangePyBase):
             account_response, account_index=self._account_index, l1_address=self._l1_address
         )
         self._set_account_index_from_account(account)
+        self._update_integrator_approval(account)
+        await self._ensure_integrator_approved()
         for asset in account.get("assets", []):
             asset_name = str(asset["symbol"]).upper()
             total_balance = self._safe_decimal(asset.get("balance", asset.get("margin_balance", "0")))
