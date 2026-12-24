@@ -160,16 +160,20 @@ class TWAPExecutor(ExecutorBase):
         This method is responsible for processing the order failed event. Here we will check if the order id is one of
         the order plan and if it is we will move the order to the failed collection and retry with a new order.
         """
-        all_orders = self._order_plan.values()
-        active_order = next((order for order in all_orders if order.order_id == event.order_id), None)
+        active_order = self._get_planned_order(event.order_id)
         if active_order:
             self._failed_orders.append(active_order)
-            self._order_plan = {timestamp: None for timestamp, order in self._order_plan.items() if order == active_order}
+            # Free only the failed order's slot so it is placed again; the rest of the plan is kept
+            self._order_plan = {timestamp: None if order is active_order else order
+                                for timestamp, order in self._order_plan.items()}
             self._current_retries += 1
 
+    def _get_planned_order(self, order_id: str) -> Optional[TrackedOrder]:
+        # Slots not placed yet (or freed after a failure) hold None
+        return next((order for order in self._order_plan.values() if order and order.order_id == order_id), None)
+
     def update_tracked_orders_with_order_id(self, order_id: str):
-        all_orders = self._order_plan.values()
-        active_order = next((order for order in all_orders if order.order_id == order_id), None)
+        active_order = self._get_planned_order(order_id)
         if active_order:
             in_flight_order = self.get_in_flight_order(self.config.connector_name, order_id)
             if in_flight_order:
@@ -184,7 +188,7 @@ class TWAPExecutor(ExecutorBase):
         of the order plan and if it is we will check if the rest of the orders are completed and if they are we will
         pass the executor to SHUTTING_DOWN state.
         """
-        active_order = next((order for order in self._order_plan.values() if order.order_id == event.order_id), None)
+        active_order = self._get_planned_order(event.order_id)
         if active_order:
             self.evaluate_all_orders_completed()
 
