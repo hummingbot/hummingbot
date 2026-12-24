@@ -370,14 +370,15 @@ class GlobalTokenConfigMap(BaseClientModel):
         default="$",
         json_schema_extra={"prompt": lambda cm: "What is your default display token symbol? (e.g. $,€)"},
     )
-    usd_equivalent_tokens: List[str] = Field(
-        default_factory=lambda: list(rate_oracle_utils.USD_EQUIVALENT_TOKENS),
-        description="Token symbols treated as equivalent to USDT when looking up conversion rates "
-                    "(e.g. a USD balance is priced using USDT markets).",
+    equivalent_tokens: Dict[str, str] = Field(
+        default_factory=lambda: dict(rate_oracle_utils.DEFAULT_EQUIVALENT_TOKENS),
+        description="Tokens that are the same asset as another token, as token: asset (e.g. USD: USDT, "
+                    "WETH: ETH). Prefix the token with a connector name to apply the entry on that "
+                    "connector only (e.g. hyperliquid:USOL: SOL).",
         json_schema_extra={
             "prompt": lambda cm: (
-                "List of comma-delimited token symbols to treat as equivalent to USDT for rate"
-                " conversions (e.g. USD)"
+                "JSON object of tokens that are the same asset as another token"
+                " (e.g. {\"USD\": \"USDT\", \"hyperliquid:USOL\": \"SOL\"})"
             ),
         },
     )
@@ -388,17 +389,52 @@ class GlobalTokenConfigMap(BaseClientModel):
     def validate_global_token_name(cls, v: str) -> str:
         return v.upper()
 
-    @field_validator("usd_equivalent_tokens", mode="before")
+    @model_validator(mode="before")
     @classmethod
-    def validate_usd_equivalent_tokens(cls, value: Union[str, List[str]]) -> List[str]:
-        tokens = value.split(",") if isinstance(value, str) else value
-        return [token.strip().upper() for token in tokens if token.strip()]
+    def migrate_usd_equivalent_tokens(cls, data: Any) -> Any:
+        # Config files written before equivalent_tokens existed hold a list of tokens
+        # that stand for USDT. Carry that list over so the file still loads; the file
+        # is saved with the new field right after it is read.
+        if isinstance(data, dict) and "usd_equivalent_tokens" in data:
+            data = dict(data)
+            usd_equivalent_tokens = data.pop("usd_equivalent_tokens")
+            if isinstance(usd_equivalent_tokens, str):
+                usd_equivalent_tokens = usd_equivalent_tokens.split(",")
+            if "equivalent_tokens" not in data:
+                usd_tokens = {token.strip().upper() for token in usd_equivalent_tokens} - {"", "USDT"}
+                # Start from the map of a new install. USD was the only token in the old
+                # default list, so a list without it means the user had removed it.
+                equivalent_tokens = {token: asset
+                                     for token, asset in rate_oracle_utils.DEFAULT_EQUIVALENT_TOKENS.items()
+                                     if token != "USD" or token in usd_tokens}
+                equivalent_tokens.update({token: "USDT" for token in sorted(usd_tokens)})
+                # Every listed token stands for USDT, and so does a token that stands for
+                # a listed one: with USDC listed, USDC.E: USDC becomes USDC.E: USDT. Left
+                # as it was, that entry would be chained and the file would not load.
+                equivalent_tokens = {token: "USDT" if asset in usd_tokens else asset
+                                     for token, asset in equivalent_tokens.items()}
+                data["equivalent_tokens"] = equivalent_tokens
+        return data
+
+    @field_validator("equivalent_tokens", mode="before")
+    @classmethod
+    def validate_equivalent_tokens(cls, value: Union[str, Dict[str, str]]) -> Dict[str, str]:
+        equivalent_tokens = json.loads(value) if isinstance(value, str) else value
+        if not isinstance(equivalent_tokens, dict):
+            raise ValueError("equivalent_tokens must be a map of token: asset")
+        equivalent_tokens = rate_oracle_utils.validate_equivalent_tokens(equivalent_tokens)
+        known_connectors = AllConnectorSettings.get_connector_settings()
+        for key in equivalent_tokens:
+            scope, delimiter, _ = key.rpartition(rate_oracle_utils.EQUIVALENT_TOKEN_SCOPE_DELIMITER)
+            if delimiter and scope not in known_connectors:
+                raise ValueError(f"equivalent_tokens entry '{key}' names an unknown connector: {scope}")
+        return equivalent_tokens
 
     # === post-validations ===
 
     @model_validator(mode="after")
     def post_validations(self):
-        rate_oracle_utils.USD_EQUIVALENT_TOKENS = self.usd_equivalent_tokens
+        rate_oracle_utils.EQUIVALENT_TOKENS = dict(self.equivalent_tokens)
         RateOracle.get_instance().quote_token = self.global_token_name
         return self
 
