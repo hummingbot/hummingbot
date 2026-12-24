@@ -22,6 +22,13 @@ class GatewayApproveCommand:
             self.notify(
                 "\nPlease specify an Ethereum connector and a token to approve.\n")
 
+    async def _resolve_approval_wallet(self, chain: str):
+        """Wallet approvals target: the bot's pinned wallet if configured, else the chain default."""
+        pinned = getattr(self.client_config_map.gateway, "gateway_wallet_address", None)
+        if pinned:
+            return pinned, None
+        return await self._get_gateway_instance().get_default_wallet(chain)
+
     async def _update_gateway_approve_token(
             self,           # type: HummingbotApplication
             connector: str,
@@ -39,10 +46,8 @@ class GatewayApproveCommand:
                 self.notify(f"Error: {error}")
                 return
 
-            # Get default wallet for the chain
-            wallet_address, error = await self._get_gateway_instance().get_default_wallet(
-                chain
-            )
+            # Use the pinned wallet if the bot has one; otherwise the chain default.
+            wallet_address, error = await self._resolve_approval_wallet(chain)
             if error:
                 self.notify(error)
                 return
@@ -59,7 +64,8 @@ class GatewayApproveCommand:
                 network=network,
                 address=wallet_address,
                 trading_pairs=[],
-                trading_required=True  # Set to True to enable gas estimation
+                trading_required=True,  # Set to True to enable gas estimation
+                gateway_config=self.client_config_map.gateway,
             )
 
             # Start the connector network

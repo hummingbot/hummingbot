@@ -4,7 +4,8 @@ from decimal import Decimal
 from typing import List
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from hummingbot.connector.gateway.gateway_base import TX_DATA_UNAVAILABLE, GatewayBase, RetryAction
+from hummingbot.client.config.client_config_map import GatewayConfigMap
+from hummingbot.connector.gateway.gateway_base import TX_DATA_UNAVAILABLE, GatewayBase, RetryAction, assert_wallet_binding
 from hummingbot.core.data_type.common import OrderType, TradeType
 from hummingbot.core.data_type.in_flight_order import OrderState, OrderUpdate, TradeUpdate
 from hummingbot.core.data_type.trade_fee import AddedToCostTradeFee, TokenAmount
@@ -703,6 +704,95 @@ class GatewayBaseNotFoundPollingTest(unittest.TestCase):
         self._poll_with_status(0)
         self.assertEqual(0, self.connector._order_tracker._order_not_found_records[self.order_id])
         self.assertIn(self.order_id, self.connector._order_tracker.active_orders)
+
+
+class GatewayBaseWalletBindingTest(unittest.TestCase):
+    """A wallet pinned in the Gateway config must reach the connector, never the default wallet."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.ev_loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(cls.ev_loop)
+
+    def tearDown(self) -> None:
+        from hummingbot.client.settings import AllConnectorSettings
+        AllConnectorSettings.get_connector_settings().pop("pinned_wallet_connector", None)
+        super().tearDown()
+
+    @staticmethod
+    def _connector(gateway_config, address):
+        class PinnedWalletConnector(GatewayBase):
+            def __init__(self):
+                super().__init__(
+                    connector_name="pinned_wallet_connector",
+                    chain="solana",
+                    network="mainnet-beta",
+                    address=address,
+                    trading_pairs=["SOL-USDC"],
+                    trading_required=False,
+                    gateway_config=gateway_config,
+                )
+
+            @property
+            def name(self) -> str:
+                return "solana-mainnet-beta"
+
+        return PinnedWalletConnector()
+
+    def test_assert_wallet_binding_accepts_matching_wallet(self):
+        assert_wallet_binding("0xAbCd", "0xabcd")
+
+    def test_assert_wallet_binding_accepts_case_difference_on_evm(self):
+        assert_wallet_binding("0xAbCd", "0xabcd", chain="binance-smart-chain")
+
+    def test_assert_wallet_binding_accepts_matching_solana_wallet(self):
+        wallet = "So11111111111111111111111111111111111111112"
+        assert_wallet_binding(wallet, wallet, chain="solana")
+
+    def test_assert_wallet_binding_rejects_case_difference_on_solana(self):
+        with self.assertRaises(ValueError):
+            assert_wallet_binding(
+                "So11111111111111111111111111111111111111112",
+                "so11111111111111111111111111111111111111112",
+                chain="solana",
+            )
+
+    def test_assert_wallet_binding_ignores_unpinned_wallet(self):
+        assert_wallet_binding(None, "0xdefault")
+        assert_wallet_binding("", "0xdefault")
+
+    def test_assert_wallet_binding_rejects_mismatch(self):
+        with self.assertRaises(ValueError):
+            assert_wallet_binding("0xabcd", "0xdefault")
+
+    def test_assert_wallet_binding_rejects_missing_resolution(self):
+        with self.assertRaises(ValueError):
+            assert_wallet_binding("0xabcd", None)
+
+    def test_start_network_keeps_pinned_wallet(self):
+        pinned = "0x0000000000000000000000000000000000000001"
+        connector = self._connector(GatewayConfigMap(gateway_wallet_address=pinned), pinned)
+        gateway = MagicMock()
+        gateway.get_configuration = AsyncMock(return_value=None)
+        connector._get_gateway_instance = lambda: gateway
+        connector.get_chain_info = AsyncMock(return_value=None)
+        connector.load_token_data = AsyncMock(return_value=None)
+
+        self.ev_loop.run_until_complete(connector.start_network())
+
+        self.assertEqual(pinned, connector.address)
+        self.ev_loop.run_until_complete(connector.stop_network())
+
+    def test_start_network_refuses_to_fall_back_to_default_wallet(self):
+        pinned = "0x0000000000000000000000000000000000000001"
+        connector = self._connector(GatewayConfigMap(gateway_wallet_address=pinned), None)
+        gateway = MagicMock()
+        gateway.get_default_wallet = AsyncMock(return_value=("0xdefault", None))
+        connector._get_gateway_instance = lambda: gateway
+
+        with self.assertRaisesRegex(ValueError, "Gateway connector wallet mismatch"):
+            self.ev_loop.run_until_complete(connector.start_network())
 
 
 if __name__ == "__main__":
