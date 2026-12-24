@@ -30,6 +30,12 @@ def _sharpe(pnl_path):
     return result["sharpe_ratio"]
 
 
+def _sharpe_from_executor_pnls(pnls):
+    executors = [_Executor(pnl) for pnl in pnls]
+    result = BacktestingEngineBase.summarize_results(executors, total_amount_quote=1000)
+    return result["sharpe_ratio"]
+
+
 class TestBacktestingSharpeRatio(unittest.TestCase):
     def test_steady_path_scores_far_above_volatile_path_with_same_drift(self):
         steady = [float(i + 1) for i in range(100)]
@@ -46,6 +52,21 @@ class TestBacktestingSharpeRatio(unittest.TestCase):
         early = [0.0] + [100.0] * 99
         self.assertAlmostEqual(_sharpe(late), _sharpe(early), delta=0.05)
         self.assertAlmostEqual(_sharpe(late), 0.1, delta=0.05)
+
+    def test_first_trade_return_counts(self):
+        # A large first loss followed by small gains is a losing path overall;
+        # omitting the first return flips the sign of the score.
+        self.assertAlmostEqual(_sharpe_from_executor_pnls([-100, 5, 6]), -0.48, delta=0.01)
+        self.assertAlmostEqual(_sharpe([-100.0, -95.0, -89.0]), -0.48, delta=0.01)
+
+    def test_steady_path_score_includes_starting_equity(self):
+        steady = [float(i + 1) for i in range(100)]
+        self.assertAlmostEqual(_sharpe(steady), 36.14, delta=0.05)
+
+    def test_further_losses_on_negative_equity_score_below_zero(self):
+        # Equity 1000 -> -100 -> -200 -> -400: every step is a loss, so the
+        # score must be negative even though equity itself is negative.
+        self.assertLess(_sharpe([-1100.0, -1200.0, -1400.0]), 0)
 
 
 if __name__ == "__main__":
