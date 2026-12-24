@@ -41,5 +41,38 @@ class TestDCAExecutorSimulatorWithoutStopLoss(unittest.TestCase):
         self.assertEqual(simulation.executor_simulation["timestamp"].max(), 1300.0)
 
 
+class TestDCAExecutorSimulatorBreakEven(unittest.TestCase):
+    """amounts_quote are quote amounts, so the break-even price has to be weighted by the
+    base bought at each level, not by the quote spent."""
+
+    def test_break_even_price_weights_levels_by_base_amount(self):
+        # 100 USDT at 100 buys 1 BTC, 100 USDT at 50 buys 2 BTC -> 200 USDT / 3 BTC
+        break_even = DCAExecutorSimulator.break_even_price_at_index(
+            prices=[Decimal("100"), Decimal("50")],
+            amounts=[Decimal("100"), Decimal("100")],
+            index=1,
+        )
+        self.assertEqual(Decimal("200") / Decimal("3"), break_even)
+
+    def test_take_profit_uses_real_break_even_price(self):
+        config = DCAExecutorConfig(
+            timestamp=1000.0,
+            connector_name="binance",
+            trading_pair="BTC-USDT",
+            side=TradeType.BUY,
+            amounts_quote=[Decimal("100"), Decimal("100")],
+            prices=[Decimal("100"), Decimal("50")],
+            take_profit=Decimal("0.05"),
+        )
+        # Break-even after both fills is 66.67, so take profit sits at 70. The quote-weighted
+        # average (75) would push it to 78.75 and the rally to 72 would never close the position.
+        df = _make_df([100, 50, 72, 72])
+
+        simulation = DCAExecutorSimulator().simulate(df, config, trade_cost=0.0)
+
+        self.assertEqual(CloseType.TAKE_PROFIT, simulation.close_type)
+        self.assertEqual(1120.0, simulation.executor_simulation["timestamp"].max())
+
+
 if __name__ == "__main__":
     unittest.main()
