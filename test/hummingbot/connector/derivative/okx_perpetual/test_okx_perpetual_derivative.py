@@ -694,7 +694,7 @@ class OkxPerpetualDerivativeTests(
 
     @property
     def target_funding_info_next_funding_utc_timestamp(self):
-        return 1657099053
+        return 1703088000
 
     @property
     def target_funding_info_next_funding_utc_str(self):
@@ -1458,7 +1458,8 @@ class OkxPerpetualDerivativeTests(
         url = self.funding_payment_url
         # TODO: Check with dman if this is ok
         # Since the funding payment is not updated in the order book, we need to set the last rate
-        self.exchange._orderbook_ds._last_rate = self.target_funding_payment_funding_rate
+        self.exchange._orderbook_ds._last_rate_by_trading_pair = {
+            self.trading_pair: self.target_funding_payment_funding_rate}
 
         async def run_test():
             response = self.empty_funding_payment_mock_response
