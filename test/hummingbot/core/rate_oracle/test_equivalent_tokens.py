@@ -343,3 +343,14 @@ class EquivalentTokensConsumersTest(TestCase):
             rate_source=rate_source)
         self.assertEqual(Decimal("0.01"), fee_amount)
         rate_source.get_pair_rate.assert_not_called()
+
+    def test_percent_fee_in_the_base_asset_needs_no_rate(self):
+        # Rate sources quote LUNA as Terra 2.0, which would make this fee about 750 times too small.
+        rate_source = MagicMock()
+        rate_source.get_pair_rate.return_value = Decimal("0.0278")
+        for token, connector_name in (("LUNC", "kraken"), ("LUNA", None)):
+            fee_amount = AddedToCostTradeFee(percent=Decimal("0.004")).fee_amount_in_token(
+                trading_pair="LUNA-USDT", price=Decimal("0.000037"), order_amount=Decimal("1000000"), token=token,
+                rate_source=rate_source, connector_name=connector_name)
+            self.assertEqual(Decimal("4000"), fee_amount)
+        rate_source.get_pair_rate.assert_not_called()

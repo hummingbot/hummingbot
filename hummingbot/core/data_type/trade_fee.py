@@ -215,6 +215,9 @@ class TradeFeeBase(ABC):
             amount_from_percentage: Decimal = (price * order_amount) * self.percent
             if same_asset(quote, token):
                 fee_amount += amount_from_percentage
+            elif same_asset(base, token):
+                # The order amount is already in the requested asset, so no rate is needed
+                fee_amount += order_amount * self.percent
             else:
                 conversion_rate: Decimal = self._get_exchange_rate(trading_pair, rate_source)
                 # Protect against division by zero - use trade price as fallback if rate is 0
