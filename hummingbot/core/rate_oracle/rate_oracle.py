@@ -30,7 +30,7 @@ from hummingbot.core.rate_oracle.sources.kucoin_rate_source import KucoinRateSou
 from hummingbot.core.rate_oracle.sources.mexc_rate_source import MexcRateSource
 from hummingbot.core.rate_oracle.sources.pacifica_perpetual_rate_source import PacificaPerpetualRateSource
 from hummingbot.core.rate_oracle.sources.rate_source_base import RateSourceBase
-from hummingbot.core.rate_oracle.utils import find_rate
+from hummingbot.core.rate_oracle.utils import find_held_token_rate, find_rate
 from hummingbot.core.utils.async_utils import safe_ensure_future
 from hummingbot.logger import HummingbotLogger
 
@@ -196,14 +196,17 @@ class RateOracle(NetworkBase):
         rate = Decimal("0") if rate is None else rate
         return amount * rate
 
-    async def get_rate(self, base_token: str) -> Decimal:
+    async def get_rate(self, base_token: str, connector_name: Optional[str] = None) -> Decimal:
         """
         Finds a conversion rate of a given token to a global token
 
         :param base_token: The token symbol that we want to price, e.g. BTC
+        :param connector_name: The connector holding the token, to price the asset its ticker stands for there
         :return A conversion rate
         """
         prices = await self._source.get_prices(quote_token=self._quote_token)
+        if connector_name is not None:
+            return find_held_token_rate(prices, base_token, self._quote_token, connector_name, self._source.name)
         pair = combine_to_hb_trading_pair(base=base_token, quote=self._quote_token)
         return find_rate(prices, pair)
 

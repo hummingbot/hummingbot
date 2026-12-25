@@ -104,8 +104,8 @@ class BalanceCommand:
                     "    " + line for line in df.drop(sum_not_for_show_name, axis=1).to_string(index=False).split("\n")
                 ]
                 self.notify("\n".join(lines))
-                self.notify(f"\n  Total: {global_token_symbol} "
-                            f"{PerformanceMetrics.smart_round(df[total_col_name].sum())}")
+                exchange_total = sum((v for v in df[total_col_name] if v != "unpriced"), Decimal("0"))
+                self.notify(f"\n  Total: {global_token_symbol} {PerformanceMetrics.smart_round(exchange_total)}")
                 allocated_percentage = 0
                 if df[sum_not_for_show_name].sum() != Decimal("0"):
                     allocated_percentage = allocated_total / df[sum_not_for_show_name].sum()
@@ -114,7 +114,7 @@ class BalanceCommand:
                     self.notify(f"This is the same exchange account as {duplicate_sources[exchange]}, "
                                 f"so it is not added to the total again.")
                 else:
-                    exchanges_total += df[total_col_name].sum()
+                    exchanges_total += exchange_total
 
         self.notify(f"\n\nExchanges Total: {global_token_symbol} {exchanges_total:.0f}    ")
 
@@ -142,13 +142,14 @@ class BalanceCommand:
                     continue
                 allocated = f"{(bal - avai) / bal:.0%}"
 
-            rate = await RateOracle.get_instance().get_rate(base_token=token)
-            rate = Decimal("0") if rate is None else rate
+            rate = await RateOracle.get_instance().get_rate(base_token=token, connector_name=exchange)
+            unpriced = rate is None
+            rate = Decimal("0") if unpriced else rate
             global_value = rate * bal
             allocated_total += rate * (bal - avai)
             rows.append({"Asset": token.upper(),
                          "Total": round(bal, 4),
-                         total_col_name: PerformanceMetrics.smart_round(global_value),
+                         total_col_name: "unpriced" if unpriced else PerformanceMetrics.smart_round(global_value),
                          "sum_not_for_show": global_value,
                          "Allocated": allocated,
                          })

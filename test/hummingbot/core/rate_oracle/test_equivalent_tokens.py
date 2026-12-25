@@ -302,6 +302,11 @@ class EquivalentTokensConsumersTest(TestCase):
         self.assertTrue(are_tokens_interchangeable("USDC", "USDT"))
         self.assertFalse(are_tokens_interchangeable("WLFI", "LFI"))
 
+    def test_a_ticker_shared_by_two_assets_is_not_interchangeable(self):
+        self.assertTrue(are_tokens_interchangeable("LUNA", "LUNC", "kraken", "binance"))
+        self.assertFalse(are_tokens_interchangeable("LUNA", "LUNA", "kraken", "binance"))
+        self.assertFalse(are_tokens_interchangeable("HDX", "HDX", "kraken", "gate_io"))
+
     def test_require_interchangeable_pairs_uses_the_connector_scope(self):
         require_interchangeable_pairs("maker", "USOL-USDC", "taker", "SOL-USDT",
                                       connector_name="hyperliquid", other_connector_name="binance")
