@@ -48,6 +48,9 @@ DEFAULT_EQUIVALENT_TOKENS: Dict[str, str] = {
     "hyperliquid:UVIRT": "VIRTUAL",
     "hyperliquid:UBONK": "BONK",
     "hyperliquid:UUUSPX": "SPX",
+    # Tickers that stand for a different asset than on other venues
+    "gate_io:HDX": "HDXSTOCK",  # Home Depot xStock, HDX is Hydration elsewhere
+    "kraken:LUNA": "LUNC",  # Terra Classic
 }
 
 # The map in use. It is replaced at startup from the ``global_token`` client config.
@@ -112,11 +115,15 @@ def normalize_token_symbol(token_symbol: str, connector_name: Optional[str] = No
     connector it simulates.
     """
     if connector_name is not None:
-        live_connector_name = connector_name.removesuffix(PAPER_TRADE_SUFFIX)
-        scoped = EQUIVALENT_TOKENS.get(f"{live_connector_name}{EQUIVALENT_TOKEN_SCOPE_DELIMITER}{token_symbol}")
+        scoped = _scoped_asset(token_symbol, connector_name)
         if scoped is not None:
             return scoped
     return EQUIVALENT_TOKENS.get(token_symbol, token_symbol)
+
+
+def _scoped_asset(token_symbol: str, connector_name: str) -> Optional[str]:
+    live_connector_name = connector_name.removesuffix(PAPER_TRADE_SUFFIX)
+    return EQUIVALENT_TOKENS.get(f"{live_connector_name}{EQUIVALENT_TOKEN_SCOPE_DELIMITER}{token_symbol}")
 
 
 def are_tokens_equivalent(first_token: str, second_token: str,
@@ -155,6 +162,20 @@ def find_rate(prices: Dict[str, Decimal], pair: str) -> Decimal:
         if rate is not None:
             return rate
     return None
+
+
+def find_held_token_rate(prices: Dict[str, Decimal], token: str, quote: str,
+                         connector_name: str, source_name: str) -> Optional[Decimal]:
+    """
+    The rate of a token held on ``connector_name``, from the prices of ``source_name``. Entries
+    scoped to either venue apply, so a ticker both use for different assets has no rate.
+    """
+    asset = _scoped_asset(token, connector_name) or token
+    if asset != (_scoped_asset(token, source_name) or token):
+        if _scoped_asset(asset, source_name) is not None:
+            return None
+        token = asset
+    return find_rate(prices, combine_to_hb_trading_pair(base=token, quote=quote))
 
 
 def _find_rate_between(prices: Dict[str, Decimal], base: str, quote: str) -> Optional[Decimal]:
