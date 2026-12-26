@@ -74,6 +74,8 @@ class LPRebalancerConfig(ControllerConfigBase):
     # When price moves this % beyond position bounds, executor auto-closes
     rebalance_threshold_pct: Decimal = Field(
         default=Decimal("1"),
+        ge=0,
+        lt=100,
         json_schema_extra={"is_updatable": True},
         description="Price threshold % beyond position bounds that triggers auto-close (e.g., 1 = 1%)"
     )
@@ -298,8 +300,17 @@ class LPRebalancer(ControllerBase):
         closed_base_fee = self._last_closed_base_fee or Decimal("0")
         closed_quote_fee = self._last_closed_quote_fee or Decimal("0")
 
-        # Calculate required amounts
-        base_amt, quote_amt = self._calculate_amounts(side, current_price)
+        # Calculate required amounts using validated/clamped bounds
+        lower_price, upper_price = self._calculate_price_bounds(side, current_price)
+        lower_price, upper_price, side = self._validate_and_clamp_bounds(
+            lower_price, upper_price, side, current_price
+        )
+        if lower_price is None:
+            return None
+
+        base_amt, quote_amt = self._calculate_amounts(
+            side, current_price, lower_price=lower_price, upper_price=upper_price
+        )
 
         # Get current wallet balances
         try:
@@ -721,8 +732,10 @@ class LPRebalancer(ControllerBase):
             self.logger().warning(f"Invalid bounds [{lower_price}, {upper_price}] - skipping")
             return None
 
-        # Calculate amounts based on final side
-        base_amt, quote_amt = self._calculate_amounts(side, current_price)
+        # Calculate amounts based on final side and clamped bounds
+        base_amt, quote_amt = self._calculate_amounts(
+            side, current_price, lower_price=lower_price, upper_price=upper_price
+        )
 
         # Calculate limit prices for auto-close
         threshold = self.config.rebalance_threshold_pct / Decimal("100")
@@ -793,7 +806,13 @@ class LPRebalancer(ControllerBase):
             return default
         return min(self._retry_slippage_pct, ceiling)
 
-    def _calculate_amounts(self, side: TradeType, current_price: Decimal) -> tuple:
+    def _calculate_amounts(
+        self,
+        side: TradeType,
+        current_price: Decimal,
+        lower_price: Optional[Decimal] = None,
+        upper_price: Optional[Decimal] = None,
+    ) -> tuple:
         """
         Calculate base and quote amounts based on side, offset, and total_amount_quote.
         """
@@ -813,23 +832,25 @@ class LPRebalancer(ControllerBase):
                 quote_amt = Decimal("0")
         else:
             # In-range (offset < 0): proportional split
-            lower_price, upper_price = self._calculate_price_bounds(side, current_price)
+            if lower_price is None or upper_price is None:
+                lower_price, upper_price = self._calculate_price_bounds(side, current_price)
             price_range = upper_price - lower_price
 
-            if price_range <= 0 or current_price <= lower_price:
+            if price_range <= 0:
                 if side == TradeType.BUY:
                     base_amt = Decimal("0")
                     quote_amt = total
                 else:
                     base_amt = total / current_price
                     quote_amt = Decimal("0")
+            elif current_price <= lower_price:
+                # Range is strictly above spot: requires 100% base
+                base_amt = total / current_price
+                quote_amt = Decimal("0")
             elif current_price >= upper_price:
-                if side == TradeType.SELL:
-                    base_amt = total / current_price
-                    quote_amt = Decimal("0")
-                else:
-                    base_amt = Decimal("0")
-                    quote_amt = total
+                # Range is strictly below spot: requires 100% quote
+                base_amt = Decimal("0")
+                quote_amt = total
             else:
                 price_ratio = (current_price - lower_price) / price_range
                 quote_pct = price_ratio
