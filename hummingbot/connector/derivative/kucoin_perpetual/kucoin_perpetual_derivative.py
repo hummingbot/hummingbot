@@ -963,10 +963,17 @@ class KucoinPerpetualDerivative(PerpetualDerivativePyBase):
             else:
                 data: Dict[str, Any] = raw_response["data"]["dataList"][0]
             funding_rate: Decimal = Decimal(str(data["fundingRate"]))
-            position_size: Decimal = Decimal(str(data["positionQty"]))
-            payment: Decimal = funding_rate * position_size
+            if "funding" in data:
+                payment: Decimal = Decimal(str(data["funding"]))
+            else:
+                position_size: Decimal = Decimal(str(data["positionQty"]))
+                payment: Decimal = funding_rate * position_size
             if "timePoint" in data:
-                timestamp: int = int(pd.Timestamp(data["timePoint"], tz="UTC").timestamp())
+                time_point = data["timePoint"]
+                if isinstance(time_point, (int, float)):
+                    timestamp: int = int(pd.Timestamp(time_point, unit="ms", tz="UTC").timestamp())
+                else:
+                    timestamp: int = int(pd.Timestamp(time_point, tz="UTC").timestamp())
             else:
                 timestamp: int = self.current_timestamp
         return timestamp, funding_rate, payment
