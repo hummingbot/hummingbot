@@ -289,6 +289,7 @@ class BybitPerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
         params = {
             "category": "linear" if web_utils.is_linear_perpetual(trading_pair) else "inverse",
             "symbol": await self._connector.exchange_symbol_associated_to_pair(trading_pair=trading_pair),
+            "limit": CONSTANTS.ORDER_BOOK_DEPTH,
         }
 
         rest_assistant = await self._api_factory.get_rest_assistant()
@@ -324,7 +325,8 @@ class BybitPerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
     ) -> Tuple[List[Tuple[float, float]], List[Tuple[float, float]]]:
         """
         This method processes snapshot data from the websocket message and returns
-        the bids and asks as lists of tuples (price, size).
+        the bids and asks as lists of tuples (price, size). A size of 0 deletes the level, so it is
+        passed on to the order book like any other.
 
         :param snapshot: Websocket message snapshot data
         :return: Tuple containing bids and asks as lists of (price, size) tuples
@@ -338,18 +340,12 @@ class BybitPerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
         for bid in bids_list:
             bid_price = float(bid[0])
             bid_size = float(bid[1])
-            if bid_size == 0:
-                # Size of 0 means delete the entry
-                continue
             bids.append((bid_price, bid_size))
 
         # Process asks
         for ask in asks_list:
             ask_price = float(ask[0])
             ask_size = float(ask[1])
-            if ask_size == 0:
-                # Size of 0 means delete the entry
-                continue
             asks.append((ask_price, ask_size))
 
         return bids, asks

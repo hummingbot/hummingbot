@@ -558,6 +558,38 @@ class BybitPerpetualAPIOrderBookDataSourceTests(IsolatedAsyncioWrapperTestCase):
         self.assertEqual(expected_update_id, asks[0].update_id)
 
     @aioresponses()
+    async def test_order_book_snapshot_has_as_many_levels_as_the_stream(self, mock_api):
+        url = web_utils.get_rest_url_for_endpoint(CONSTANTS.ORDER_BOOK_ENDPOINT, self.trading_pair, self.domain)
+        regex_url = re.compile(f"^{url}".replace(".", r"\.").replace("?", r"\?"))
+        mock_api.get(regex_url, body=json.dumps(self.get_rest_snapshot_msg()))
+
+        await self.data_source.get_new_order_book(self.trading_pair)
+
+        request_params = next(calls[0].kwargs["params"] for (_, called_url), calls in mock_api.requests.items()
+                              if regex_url.match(str(called_url)))
+        self.assertEqual(200, request_params["limit"])
+        self.assertEqual("orderbook.200", CONSTANTS.WS_ORDER_BOOK_EVENTS_TOPIC)
+
+    @aioresponses()
+    async def test_order_book_diff_with_size_zero_deletes_the_level(self, mock_api):
+        url = web_utils.get_rest_url_for_endpoint(CONSTANTS.ORDER_BOOK_ENDPOINT, self.trading_pair, self.domain)
+        regex_url = re.compile(f"^{url}".replace(".", r"\.").replace("?", r"\?"))
+        snapshot = self.get_rest_snapshot_msg()
+        snapshot["result"].update(b=[["100.0", "1"], ["99.5", "2"]], a=[["100.5", "3"], ["101.0", "4"]])
+        mock_api.get(regex_url, body=json.dumps(snapshot))
+        order_book = await self.data_source.get_new_order_book(self.trading_pair)
+        diff_event = self.get_ws_diff_msg()
+        diff_event["data"].update(b=[["100.0", "0"], ["99.0", "5"]], a=[["100.5", "0"]])
+        msg_queue: asyncio.Queue = asyncio.Queue()
+
+        await self.data_source._parse_order_book_diff_message(diff_event, msg_queue)
+        message: OrderBookMessage = msg_queue.get_nowait()
+        order_book.apply_diffs(message.bids, message.asks, message.update_id)
+
+        self.assertEqual([(99.5, 2), (99.0, 5)], [(row.price, row.amount) for row in order_book.bid_entries()])
+        self.assertEqual([(101.0, 4)], [(row.price, row.amount) for row in order_book.ask_entries()])
+
+    @aioresponses()
     async def test_listen_for_order_book_snapshots_cancelled_when_fetching_snapshot(self, mock_api):
         endpoint = CONSTANTS.ORDER_BOOK_ENDPOINT
         url = web_utils.get_rest_url_for_endpoint(

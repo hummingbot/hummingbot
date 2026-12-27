@@ -112,7 +112,8 @@ FUNDING_SETTLEMENT_DURATION = (5, 5)  # seconds before snapshot, seconds after s
 # WebSocket Public Endpoints
 WS_PING_REQUEST = "ping"
 WS_TRADES_TOPIC = "publicTrade"
-WS_ORDER_BOOK_EVENTS_TOPIC = "orderbook.200"
+ORDER_BOOK_DEPTH = 200  # levels a side, the same in the websocket topic and in the REST snapshot
+WS_ORDER_BOOK_EVENTS_TOPIC = f"orderbook.{ORDER_BOOK_DEPTH}"
 WS_INSTRUMENTS_INFO_TOPIC = "tickers"
 
 # WebSocket Private Endpoints
