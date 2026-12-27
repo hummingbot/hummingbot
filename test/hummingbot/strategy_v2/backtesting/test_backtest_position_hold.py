@@ -312,8 +312,9 @@ class TestPositionHoldFees(unittest.TestCase):
 
     def _stop_and_keep(self, executor_type, cum_fees_quote):
         """Stop a running simulated executor with keep_position and return what the hold receives."""
+        # Flat price, so the executor's PnL is just the fees it was charged
         info = _make_executor_info("kept_1", TradeType.BUY, Decimal("100"), cum_fees_quote=cum_fees_quote,
-                                   close_type=None)
+                                   net_pnl_quote=-cum_fees_quote, close_type=None)
         info.type = executor_type
         sim = MagicMock()
         sim.config = info.config
@@ -336,12 +337,16 @@ class TestPositionHoldFees(unittest.TestCase):
         self.assertEqual(info.close_type, CloseType.POSITION_HOLD)
         self.assertEqual(info.cum_fees_quote, Decimal("0.1"))
         self.assertEqual(hold.cum_fees_quote, Decimal("0.1"))
+        # The executor's own PnL drops the exit fee too, so it matches its fees
+        self.assertEqual(info.net_pnl_quote, Decimal("-0.1"))
+        self.assertEqual(info.net_pnl_pct, Decimal("-0.001"))
 
     def test_kept_order_executor_fee_is_unchanged(self):
         # The order simulator already charges only the fill's fee
         info, hold = self._stop_and_keep("order_executor", Decimal("0.1"))
         self.assertEqual(info.cum_fees_quote, Decimal("0.1"))
         self.assertEqual(hold.cum_fees_quote, Decimal("0.1"))
+        self.assertEqual(info.net_pnl_quote, Decimal("-0.1"))
 
 
 if __name__ == "__main__":

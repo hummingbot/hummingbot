@@ -596,8 +596,12 @@ class BacktestingEngineBase:
                 if action.keep_position and executor_info.filled_amount_quote > 0:
                     executor_info.close_type = CloseType.POSITION_HOLD
                     if executor_info.type in self.ROUND_TRIP_FEE_EXECUTOR_TYPES:
-                        # The position is kept, not exited, so only the entry fee was paid
-                        executor_info.cum_fees_quote = executor_info.cum_fees_quote / 2
+                        # The position is kept, not exited, so only the entry fee was paid.
+                        # Refund the exit fee from the fees and the executor's own PnL alike.
+                        exit_fee = executor_info.cum_fees_quote / 2
+                        executor_info.cum_fees_quote -= exit_fee
+                        executor_info.net_pnl_quote += exit_fee
+                        executor_info.net_pnl_pct = executor_info.net_pnl_quote / executor_info.filled_amount_quote
                     # Enqueue for position hold creation at START of next tick
                     self._pending_position_hold_executors.append(executor_info)
                 else:
