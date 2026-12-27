@@ -382,6 +382,31 @@ class BybitPerpetualAPIOrderBookDataSourceTests(IsolatedAsyncioWrapperTestCase):
             self._is_logged("INFO", "Subscribed to public order book, trade and funding info channels...")
         )
 
+    @patch("aiohttp.ClientSession.ws_connect", new_callable=AsyncMock)
+    async def test_listen_for_subscriptions_names_every_trading_pair_in_its_own_topic(self, ws_connect_mock):
+        ws_connect_mock.return_value = self.mocking_assistant.create_websocket_mock()
+        self.connector._set_trading_pair_symbol_map(bidict({"BTCUSDT": "BTC-USDT", "ETHUSDT": "ETH-USDT"}))
+        self.data_source._trading_pairs = ["BTC-USDT", "ETH-USDT"]
+        self.mocking_assistant.add_websocket_aiohttp_message(
+            websocket_mock=ws_connect_mock.return_value,
+            message=json.dumps({"success": True, "ret_msg": "", "op": "subscribe"}),
+        )
+
+        self.listening_task = self.local_event_loop.create_task(self.data_source.listen_for_subscriptions())
+        await self.mocking_assistant.run_until_all_aiohttp_messages_delivered(ws_connect_mock.return_value)
+
+        sent_subscription_messages = self.mocking_assistant.json_messages_sent_through_websocket(
+            websocket_mock=ws_connect_mock.return_value
+        )
+        self.assertEqual(
+            [
+                ["publicTrade.BTCUSDT", "publicTrade.ETHUSDT"],
+                ["orderbook.200.BTCUSDT", "orderbook.200.ETHUSDT"],
+                ["tickers.BTCUSDT", "tickers.ETHUSDT"],
+            ],
+            [message["args"] for message in sent_subscription_messages],
+        )
+
     @patch("hummingbot.core.data_type.order_book_tracker_data_source.OrderBookTrackerDataSource._sleep")
     @patch("aiohttp.ClientSession.ws_connect")
     async def test_listen_for_subscriptions_raises_cancel_exception(self, mock_ws, _: AsyncMock):

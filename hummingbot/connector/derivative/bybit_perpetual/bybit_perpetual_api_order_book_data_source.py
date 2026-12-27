@@ -151,23 +151,22 @@ class BybitPerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
                 await self._connector.exchange_symbol_associated_to_pair(trading_pair=trading_pair)
                 for trading_pair in trading_pairs
             ]
-            symbols_str = "|".join(symbols)
 
             payload = {
                 "op": "subscribe",
-                "args": [f"{CONSTANTS.WS_TRADES_TOPIC}.{symbols_str}"],
+                "args": [f"{CONSTANTS.WS_TRADES_TOPIC}.{symbol}" for symbol in symbols],
             }
             subscribe_trade_request = WSJSONRequest(payload=payload)
 
             payload = {
                 "op": "subscribe",
-                "args": [f"{CONSTANTS.WS_ORDER_BOOK_EVENTS_TOPIC}.{symbols_str}"],
+                "args": [f"{CONSTANTS.WS_ORDER_BOOK_EVENTS_TOPIC}.{symbol}" for symbol in symbols],
             }
             subscribe_orderbook_request = WSJSONRequest(payload=payload)
 
             payload = {
                 "op": "subscribe",
-                "args": [f"{CONSTANTS.WS_INSTRUMENTS_INFO_TOPIC}.{symbols_str}"],
+                "args": [f"{CONSTANTS.WS_INSTRUMENTS_INFO_TOPIC}.{symbol}" for symbol in symbols],
             }
             subscribe_instruments_request = WSJSONRequest(payload=payload)
 
