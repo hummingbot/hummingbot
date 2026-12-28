@@ -232,11 +232,15 @@ class XEMMMultipleLevels(ControllerBase):
         )
         stopped_buy_executors = self.filter_executors(
             executors=self.executors_info,
-            filter_func=lambda e: e.is_done and e.config.maker_side == TradeType.BUY and e.filled_amount_quote != 0
+            filter_func=lambda e: e.is_done and e.config.maker_side == TradeType.BUY and (
+                self._level_traded(e) or e.close_type == CloseType.COMPLETED
+            )
         )
         stopped_sell_executors = self.filter_executors(
             executors=self.executors_info,
-            filter_func=lambda e: e.is_done and e.config.maker_side == TradeType.SELL and e.filled_amount_quote != 0
+            filter_func=lambda e: e.is_done and e.config.maker_side == TradeType.SELL and (
+                self._level_traded(e) or e.close_type == CloseType.COMPLETED
+            )
         )
         imbalance = len(stopped_buy_executors) - len(stopped_sell_executors)
 

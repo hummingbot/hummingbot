@@ -210,3 +210,56 @@ class TestXEMMMultipleLevelsBackoff(IsolatedAsyncioWrapperTestCase):
             self._executor_info("failed-5001", close_type=CloseType.INSUFFICIENT_BALANCE)]
         self.assertEqual(self._buy_actions(), [])
         self.assertEqual(self.controller._level_backoff_until[key], 1000.0 + self.controller.LEVEL_BACKOFF_MAX)
+
+    def _sell_actions(self):
+        return [action for action in self.controller.determine_executor_actions()
+                if action.executor_config.maker_side == TradeType.SELL]
+
+    async def test_max_executors_imbalance_counts_completed_buy_without_filled_amount_quote(self):
+        self.controller.config.max_executors_imbalance = 1
+        self.controller.executors_info = [
+            self._executor_info(
+                "completed-buy-1",
+                side=TradeType.BUY,
+                close_type=CloseType.COMPLETED,
+                filled_amount_quote=Decimal("0"),
+                cum_fees_quote=Decimal("0.019992680"),
+            )
+        ]
+
+        actions = self.controller.determine_executor_actions()
+        buy_actions = [a for a in actions if a.executor_config.maker_side == TradeType.BUY]
+        sell_actions = [a for a in actions if a.executor_config.maker_side == TradeType.SELL]
+        self.assertEqual(buy_actions, [])
+        self.assertEqual(len(sell_actions), 1)
+
+    async def test_max_executors_imbalance_counts_completed_sell_without_filled_amount_quote(self):
+        self.controller.config.max_executors_imbalance = 1
+        self.controller.executors_info = [
+            self._executor_info(
+                "completed-sell-1",
+                side=TradeType.SELL,
+                close_type=CloseType.COMPLETED,
+                filled_amount_quote=Decimal("0"),
+                cum_fees_quote=Decimal("0.019992680"),
+            )
+        ]
+
+        actions = self.controller.determine_executor_actions()
+        buy_actions = [a for a in actions if a.executor_config.maker_side == TradeType.BUY]
+        sell_actions = [a for a in actions if a.executor_config.maker_side == TradeType.SELL]
+        self.assertEqual(len(buy_actions), 1)
+        self.assertEqual(sell_actions, [])
+
+    async def test_max_executors_imbalance_ignores_unfilled_stopped_executors(self):
+        self.controller.config.max_executors_imbalance = 1
+        self.market_data_provider.time.return_value = 1000.0
+        self.controller.executors_info = [
+            self._executor_info("failed-buy-1", side=TradeType.BUY, close_type=CloseType.FAILED)
+        ]
+        self.assertEqual(self._buy_actions(), [])
+
+        # Once the failure backoff expires, the unfilled stopped buy must not block
+        # creating a new buy executor via max_executors_imbalance.
+        self.market_data_provider.time.return_value = 1006.0
+        self.assertEqual(len(self._buy_actions()), 1)
