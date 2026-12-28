@@ -11,6 +11,7 @@ from hummingbot.strategy_v2.executors.arbitrage_executor.data_types import Arbit
 from hummingbot.strategy_v2.executors.data_types import ConnectorPair
 from hummingbot.strategy_v2.models.base import RunnableStatus
 from hummingbot.strategy_v2.models.executor_actions import CreateExecutorAction, ExecutorAction
+from hummingbot.strategy_v2.models.executors import CloseType
 
 
 class ArbitrageControllerConfig(ControllerConfigBase):
@@ -114,14 +115,17 @@ class ArbitrageController(ControllerBase):
         self.update_arbitrage_stats()
         executor_actions = []
         current_time = self.market_data_provider.time()
-        if (abs(self._imbalance) >= self.config.max_executors_imbalance or
-                self._last_buy_closed_timestamp + self.config.delay_between_executors > current_time or
-                self._last_sell_closed_timestamp + self.config.delay_between_executors > current_time):
+        if ((self._last_buy_closed_timestamp > 0 and
+                self._last_buy_closed_timestamp + self.config.delay_between_executors > current_time) or
+                (self._last_sell_closed_timestamp > 0 and
+                 self._last_sell_closed_timestamp + self.config.delay_between_executors > current_time)):
             return executor_actions
-        if self._len_active_buy_arbitrages == 0:
+        if (self._len_active_buy_arbitrages == 0 and
+                self._imbalance < self.config.max_executors_imbalance):
             executor_actions.append(self.create_arbitrage_executor_action(self.config.exchange_pair_1,
                                                                           self.config.exchange_pair_2))
-        if self._len_active_sell_arbitrages == 0:
+        if (self._len_active_sell_arbitrages == 0 and
+                self._imbalance > -self.config.max_executors_imbalance):
             executor_actions.append(self.create_arbitrage_executor_action(self.config.exchange_pair_2,
                                                                           self.config.exchange_pair_1))
         return [action for action in executor_actions if action is not None]
@@ -170,11 +174,14 @@ class ArbitrageController(ControllerBase):
                 f"Error creating executor to buy on {buying_exchange_pair.connector_name} and sell on {selling_exchange_pair.connector_name}, {e}")
 
     def update_arbitrage_stats(self):
-        closed_executors = [e for e in self.executors_info if e.status == RunnableStatus.TERMINATED]
+        completed_executors = [
+            e for e in self.executors_info
+            if e.status == RunnableStatus.TERMINATED and e.close_type == CloseType.COMPLETED
+        ]
         active_executors = [e for e in self.executors_info if e.status != RunnableStatus.TERMINATED]
-        buy_arbitrages = [arbitrage for arbitrage in closed_executors if
+        buy_arbitrages = [arbitrage for arbitrage in completed_executors if
                           arbitrage.config.buying_market == self.config.exchange_pair_1]
-        sell_arbitrages = [arbitrage for arbitrage in closed_executors if
+        sell_arbitrages = [arbitrage for arbitrage in completed_executors if
                            arbitrage.config.buying_market == self.config.exchange_pair_2]
         self._imbalance = len(buy_arbitrages) - len(sell_arbitrages)
         self._last_buy_closed_timestamp = max([arbitrage.close_timestamp for arbitrage in buy_arbitrages]) if len(
