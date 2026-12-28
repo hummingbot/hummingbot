@@ -251,6 +251,45 @@ class TestXEMMMultipleLevelsBackoff(IsolatedAsyncioWrapperTestCase):
         self.assertEqual(len(buy_actions), 1)
         self.assertEqual(sell_actions, [])
 
+    async def test_max_executors_imbalance_counts_zero_fee_completed_buy(self):
+        # A zero-fee completed XEMM trade reports filled_amount_quote 0 and
+        # cum_fees_quote 0. Once shutdown records CloseType.COMPLETED, it must
+        # still count toward max_executors_imbalance.
+        self.controller.config.max_executors_imbalance = 1
+        self.controller.executors_info = [
+            self._executor_info(
+                "zero-fee-completed-buy-1",
+                side=TradeType.BUY,
+                close_type=CloseType.COMPLETED,
+                filled_amount_quote=Decimal("0"),
+                cum_fees_quote=Decimal("0"),
+            )
+        ]
+
+        actions = self.controller.determine_executor_actions()
+        buy_actions = [a for a in actions if a.executor_config.maker_side == TradeType.BUY]
+        sell_actions = [a for a in actions if a.executor_config.maker_side == TradeType.SELL]
+        self.assertEqual(buy_actions, [])
+        self.assertEqual(len(sell_actions), 1)
+
+    async def test_max_executors_imbalance_counts_zero_fee_completed_sell(self):
+        self.controller.config.max_executors_imbalance = 1
+        self.controller.executors_info = [
+            self._executor_info(
+                "zero-fee-completed-sell-1",
+                side=TradeType.SELL,
+                close_type=CloseType.COMPLETED,
+                filled_amount_quote=Decimal("0"),
+                cum_fees_quote=Decimal("0"),
+            )
+        ]
+
+        actions = self.controller.determine_executor_actions()
+        buy_actions = [a for a in actions if a.executor_config.maker_side == TradeType.BUY]
+        sell_actions = [a for a in actions if a.executor_config.maker_side == TradeType.SELL]
+        self.assertEqual(len(buy_actions), 1)
+        self.assertEqual(sell_actions, [])
+
     async def test_max_executors_imbalance_ignores_unfilled_stopped_executors(self):
         self.controller.config.max_executors_imbalance = 1
         self.market_data_provider.time.return_value = 1000.0

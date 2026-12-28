@@ -208,6 +208,12 @@ class XEMMExecutor(ExecutorBase):
 
     async def control_shutdown_process(self):
         if self.maker_order.is_done and self.taker_order.is_done:
+            # A filled maker and taker is a completed trade even when fees are zero.
+            # stop() does not set close_type, and XEMM leaves filled_amount_quote at 0,
+            # so the controller needs COMPLETED to count this executor toward
+            # max_executors_imbalance.
+            if self.maker_order.is_filled and self.taker_order.is_filled:
+                self.close_type = CloseType.COMPLETED
             self.logger().info("Both orders are done, executor terminated.")
             self.stop()
 

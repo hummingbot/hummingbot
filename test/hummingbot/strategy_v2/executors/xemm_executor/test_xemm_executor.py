@@ -252,6 +252,70 @@ class TestXEMMExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         await self.executor.control_task()
         self.assertEqual(self.executor._status, RunnableStatus.TERMINATED)
 
+    def _filled_tracked_order(self, order_id: str, trade_type: TradeType) -> TrackedOrder:
+        tracked = TrackedOrder(order_id=order_id)
+        order = InFlightOrder(
+            creation_timestamp=1234,
+            client_order_id=order_id,
+            trading_pair="ETH-USDT",
+            order_type=OrderType.LIMIT,
+            trade_type=trade_type,
+            amount=Decimal("100"),
+            price=Decimal("100"),
+            initial_state=OrderState.FILLED,
+        )
+        order.executed_amount_base = Decimal("100")
+        order.executed_amount_quote = Decimal("10000")
+        tracked.order = order
+        return tracked
+
+    async def test_shutdown_marks_zero_fee_filled_trade_completed(self):
+        # Zero-fee fills leave cum_fees_quote and filled_amount_quote at 0.
+        # The imbalance cap can only count the trade if shutdown records COMPLETED.
+        self.executor.maker_order = self._filled_tracked_order("OID-BUY-1", TradeType.BUY)
+        self.executor.taker_order = self._filled_tracked_order("OID-SELL-1", TradeType.SELL)
+        self.executor._status = RunnableStatus.SHUTTING_DOWN
+
+        await self.executor.control_task()
+
+        self.assertEqual(self.executor._status, RunnableStatus.TERMINATED)
+        self.assertEqual(self.executor.close_type, CloseType.COMPLETED)
+        info = self.executor.executor_info
+        self.assertEqual(info.close_type, CloseType.COMPLETED)
+        self.assertEqual(info.filled_amount_quote, Decimal("0"))
+        self.assertEqual(info.cum_fees_quote, Decimal("0"))
+        self.assertTrue(info.is_done)
+
+    async def test_shutdown_does_not_mark_unfilled_done_orders_completed(self):
+        self.executor.maker_order = TrackedOrder(order_id="OID-BUY-1")
+        self.executor.maker_order.order = InFlightOrder(
+            creation_timestamp=1234,
+            client_order_id="OID-BUY-1",
+            trading_pair="ETH-USDT",
+            order_type=OrderType.LIMIT,
+            trade_type=TradeType.BUY,
+            amount=Decimal("100"),
+            price=Decimal("100"),
+            initial_state=OrderState.CANCELED,
+        )
+        self.executor.taker_order = TrackedOrder(order_id="OID-SELL-1")
+        self.executor.taker_order.order = InFlightOrder(
+            creation_timestamp=1234,
+            client_order_id="OID-SELL-1",
+            trading_pair="ETH-USDT",
+            order_type=OrderType.MARKET,
+            trade_type=TradeType.SELL,
+            amount=Decimal("100"),
+            price=Decimal("100"),
+            initial_state=OrderState.CANCELED,
+        )
+        self.executor._status = RunnableStatus.SHUTTING_DOWN
+
+        await self.executor.control_task()
+
+        self.assertEqual(self.executor._status, RunnableStatus.TERMINATED)
+        self.assertIsNone(self.executor.close_type)
+
     @patch.object(XEMMExecutor, "get_in_flight_order")
     def test_process_order_created_event(self, in_flight_order_mock):
         self.executor._status = RunnableStatus.RUNNING
