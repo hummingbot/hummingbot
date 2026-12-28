@@ -5,7 +5,7 @@ from decimal import Decimal
 from test.isolated_asyncio_wrapper_test_case import IsolatedAsyncioWrapperTestCase
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from aioresponses import aioresponses
+from aioresponses import CallbackResult, aioresponses
 from bidict import bidict
 
 from hummingbot.connector.exchange.predictasiax import (
@@ -378,18 +378,6 @@ class PredictasiaxExchangeTests(IsolatedAsyncioWrapperTestCase):
             await self.exchange._create_order(TradeType.BUY, "PAXB23", YES_PAIR, Decimal("12"), OrderType.MARKET)
         self.assertEqual(("PAXB23", Decimal("0.0900")), placed[-1])
 
-    async def test_order_lookup_without_creation_time(self):
-        order = self._track()
-        order.creation_timestamp = float("nan")
-        seen = []
-
-        async def rows(market_id, since_ms, force=False):
-            seen.append(since_ms)
-            return [{"id": EXCHANGE_ORDER_ID}]
-        self.exchange._order_rows = rows
-        self.assertEqual({"id": EXCHANGE_ORDER_ID}, await self.exchange._order_row(order))
-        self.assertEqual([0], seen)
-
     async def test_placement_report_with_final_state(self):
         order = self._track(client_id="PAXB7", order_type=OrderType.MARKET)
         self.exchange._process_placement_report(order, EXCHANGE_ORDER_ID, {
@@ -454,7 +442,7 @@ class PredictasiaxExchangeTests(IsolatedAsyncioWrapperTestCase):
         # Nothing new filled: the fills list is not read again.
         self.assertEqual([], await self.exchange._all_trade_updates_for_order(order))
         params = list(mock_api.requests.values())[0][0].kwargs["params"]
-        self.assertEqual({"market_id": MARKET, "from_ms": 1796278000000 - 120000, "limit": 200}, params)
+        self.assertEqual({"status": CONSTANTS.OPEN_ORDER_STATUSES, "limit": 200}, params)
 
     @aioresponses()
     async def test_lists_are_read_to_the_last_page(self, mock_api):
@@ -498,22 +486,65 @@ class PredictasiaxExchangeTests(IsolatedAsyncioWrapperTestCase):
         self.assertEqual([], await self.exchange._all_trade_updates_for_order(order))
 
     @aioresponses()
-    async def test_order_beyond_the_list_is_read_by_id(self, mock_api):
-        # A long-resting order can fall behind more newer orders than the list is read for.
+    async def test_order_no_longer_resting_is_read_by_id(self, mock_api):
         order = self._track()
         order_url = web_utils.private_rest_url(CONSTANTS.ORDER_PATH_URL.format(EXCHANGE_ORDER_ID))
         mock_api.get(ORDERS_URL, body=env({"orders": [{"id": "newer"}], "next_cursor": None}), repeat=True)
-        mock_api.get(order_url, body=env({"id": EXCHANGE_ORDER_ID, "status": "OPEN", "filled_size": "0",
+        mock_api.get(order_url, body=env({"id": EXCHANGE_ORDER_ID, "status": "CANCELLED", "filled_size": "0",
                                           "updated_at_ms": 1796278100000}))
+        # The fills and the status of one poll share the read by id.
+        self.assertEqual([], await self.exchange._all_trade_updates_for_order(order))
         update = await self.exchange._request_order_status(order)
-        self.assertEqual(OrderState.OPEN, update.new_state)
+        self.assertEqual(OrderState.CANCELED, update.new_state)
         # Any other error is not taken for a missing order.
+        self.exchange._order_rows_by_id.clear()
         mock_api.get(order_url, status=503, body=json.dumps({"ok": False}))
         with self.assertRaises(IOError) as error:
             await self.exchange._request_order_status(order)
         self.assertFalse(self.exchange._is_order_not_found_during_status_update_error(error.exception))
         mock_api.get(order_url, body=env({"id": "another"}))
         self.assertIsNone(await self.exchange._order_row(order))
+
+    @aioresponses()
+    async def test_a_poll_never_reads_the_order_history(self, mock_api):
+        # 30 tracked orders: 28 resting, 2 done. Requests per poll follow the resting orders (one
+        # page here) and the orders no longer resting (one read each), not the orders ever placed.
+        orders = [self._track(client_id=f"PAXB{100 + i}", exchange_order_id=f"o{i}") for i in range(30)]
+        resting = [{"id": f"o{i}", "status": "OPEN", "size": "10", "filled_size": "0"} for i in range(28)]
+        mock_api.get(ORDERS_URL, body=env({"orders": resting, "next_cursor": None}), repeat=True)
+        for i in (28, 29):
+            mock_api.get(web_utils.private_rest_url(CONSTANTS.ORDER_PATH_URL.format(f"o{i}")),
+                         body=env({"id": f"o{i}", "status": "CANCELLED", "size": "10", "filled_size": "0"}))
+        now = [1000.0]
+        self.exchange._time = lambda: now[0]
+        for order in orders:
+            await self.exchange._all_trade_updates_for_order(order)
+        states = [(await self.exchange._request_order_status(order)).new_state for order in orders]
+        self.assertEqual([OrderState.OPEN] * 28 + [OrderState.CANCELED] * 2, states)
+        self.assertEqual(3, sum(len(calls) for calls in mock_api.requests.values()))
+        for calls in mock_api.requests.values():
+            for call in calls:
+                self.assertNotIn("from_ms", call.kwargs.get("params") or {})
+        # The next poll reads the resting orders again.
+        now[0] += 5
+        await self.exchange._request_order_status(orders[0])
+        self.assertEqual(4, sum(len(calls) for calls in mock_api.requests.values()))
+
+    @aioresponses()
+    async def test_a_slow_open_order_read_is_shared(self, mock_api):
+        # The cached rows age from the end of the read, so a read longer than the TTL still serves
+        # the orders that were waiting for it.
+        now = [1000.0]
+
+        def slow(url, **kwargs):
+            now[0] += 10
+            return CallbackResult(body=env({"orders": [{"id": "o1"}, {"id": "o2"}], "next_cursor": None}))
+        self.exchange._time = lambda: now[0]
+        mock_api.get(ORDERS_URL, callback=slow, repeat=True)
+        first, second = [self._track(client_id=f"PAXB{i}", exchange_order_id=f"o{i}") for i in (1, 2)]
+        rows = await asyncio.gather(self.exchange._order_row(first), self.exchange._order_row(second))
+        self.assertEqual(["o1", "o2"], [row["id"] for row in rows])
+        self.assertEqual(1, sum(len(calls) for calls in mock_api.requests.values()))
 
     def test_balances_count_orders_placed_since_the_last_read(self):
         self.assertFalse(self.exchange.real_time_balance_update)
@@ -565,7 +596,8 @@ class PredictasiaxExchangeTests(IsolatedAsyncioWrapperTestCase):
     async def test_account_event_triggers_poll(self):
         queue = asyncio.Queue()
         self.exchange._user_stream_tracker._user_stream = queue
-        self.exchange._order_rows_cache["m"] = (0, 0, [])
+        self.exchange._open_order_rows = (0, {})
+        self.exchange._order_rows_by_id["o"] = (0, {})
         queue.put_nowait({"type": "user_orders_update"})
         task = self.local_event_loop.create_task(self.exchange._user_stream_event_listener())
         for _ in range(50):
@@ -574,7 +606,8 @@ class PredictasiaxExchangeTests(IsolatedAsyncioWrapperTestCase):
                 break
         task.cancel()
         self.assertTrue(self.exchange._poll_notifier.is_set())
-        self.assertEqual({}, self.exchange._order_rows_cache)
+        self.assertIsNone(self.exchange._open_order_rows)
+        self.assertEqual({}, self.exchange._order_rows_by_id)
 
     async def test_bad_account_event_is_logged(self):
         queue = asyncio.Queue()

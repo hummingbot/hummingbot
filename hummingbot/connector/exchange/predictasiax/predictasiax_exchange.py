@@ -1,6 +1,5 @@
 import asyncio
 import copy
-import math
 import re
 import time
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
@@ -35,7 +34,6 @@ from hummingbot.core.web_assistant.auth import AuthBase
 from hummingbot.core.web_assistant.web_assistants_factory import WebAssistantsFactory
 
 FILL_EPSILON = Decimal("0.0000001")
-ORDER_LOOKBACK_MS = 120_000
 ORDER_ROWS_TTL = 1.0
 
 
@@ -65,7 +63,8 @@ class PredictasiaxExchange(ExchangePyBase):
         self._domain = domain
         self._trading_required = trading_required
         self._trading_pairs = trading_pairs
-        self._order_rows_cache: Dict[str, Tuple[float, int, List[Dict[str, Any]]]] = {}
+        self._open_order_rows: Optional[Tuple[float, Dict[str, Dict[str, Any]]]] = None
+        self._order_rows_by_id: Dict[str, Tuple[float, Dict[str, Any]]] = {}
         self._order_rows_lock = asyncio.Lock()
         self._paf_bps: Tuple[Decimal, Decimal, Decimal] = (
             CONSTANTS.PAF_BASE_BPS, CONSTANTS.PAF_FLOOR_BPS, CONSTANTS.PAF_CEILING_BPS)
@@ -546,40 +545,38 @@ class PredictasiaxExchange(ExchangePyBase):
             raise IOError(f"ORDER_NOT_FOUND: order {order_id} ({exchange_order_id}) is unknown to the exchange")
         return False
 
-    async def _order_rows(self, market_id: str, since_ms: int, force: bool = False) -> List[Dict[str, Any]]:
+    async def _open_rows(self) -> Dict[str, Dict[str, Any]]:
         """
-        The account's orders on one market created since `since_ms`, newest first. One read serves
-        every order of the market polled within ORDER_ROWS_TTL seconds.
+        The account's resting orders by exchange order id. One read serves every order polled
+        within ORDER_ROWS_TTL seconds of its end. Its length depends on how many orders rest, not
+        on how many the account has placed.
         """
         async with self._order_rows_lock:
-            cached = self._order_rows_cache.get(market_id)
-            now = self._time()
-            if not force and cached is not None and now - cached[0] < ORDER_ROWS_TTL and cached[1] <= since_ms:
-                return cached[2]
+            if self._open_order_rows is not None and self._time() - self._open_order_rows[0] < ORDER_ROWS_TTL:
+                return self._open_order_rows[1]
             rows = await self._read_pages(
                 CONSTANTS.ORDERS_PATH_URL,
-                {"market_id": market_id, "from_ms": since_ms, "limit": CONSTANTS.ORDERS_PAGE_LIMIT},
+                {"status": CONSTANTS.OPEN_ORDER_STATUSES, "limit": CONSTANTS.ORDERS_PAGE_LIMIT},
                 "orders", is_auth_required=True)
-            self._order_rows_cache[market_id] = (now, since_ms, rows)
-            return rows
+            by_id = {str(row.get("id")): row for row in rows}
+            self._open_order_rows = (self._time(), by_id)
+            return by_id
 
     async def _order_row(self, order: InFlightOrder) -> Optional[Dict[str, Any]]:
-        if order.exchange_order_id is None:
+        order_id = order.exchange_order_id
+        if order_id is None:
             return None
-        market_id, _ = await self.market_and_outcome(order.trading_pair)
-        created = order.creation_timestamp
-        if isinstance(created, (int, float)) and math.isfinite(created) and created > 0:
-            since_ms = max(0, int(created * 1e3) - ORDER_LOOKBACK_MS)
-        else:
-            since_ms = 0  # creation time unknown: read the market's whole order list
-        for row in await self._order_rows(market_id, since_ms):
-            if str(row.get("id")) == order.exchange_order_id:
-                return row
-        # Not among the market's orders listed since its creation (not listed yet, or no longer):
-        # read it by id.
+        row = (await self._open_rows()).get(order_id)
+        if row is not None:
+            return row
+        # Not resting (filled, cancelled, or placed after the list was read): one read by id, which
+        # returns the order at any stage of its life. The fills and the status of one poll share it.
+        cached = self._order_rows_by_id.get(order_id)
+        if cached is not None and self._time() - cached[0] < ORDER_ROWS_TTL:
+            return cached[1]
         try:
             response = await self._api_get(
-                path_url=CONSTANTS.ORDER_PATH_URL.format(order.exchange_order_id),
+                path_url=CONSTANTS.ORDER_PATH_URL.format(order_id),
                 is_auth_required=True,
                 limit_id=CONSTANTS.ORDERS_PATH_URL,
             )
@@ -588,9 +585,13 @@ class PredictasiaxExchange(ExchangePyBase):
                 return None
             raise
         row = web_utils.response_data(response)
-        if isinstance(row, dict) and str(row.get("id")) == order.exchange_order_id:
-            return row
-        return None
+        if not isinstance(row, dict) or str(row.get("id")) != order_id:
+            return None
+        now = self._time()
+        self._order_rows_by_id = {key: value for key, value in self._order_rows_by_id.items()
+                                  if now - value[0] < ORDER_ROWS_TTL}
+        self._order_rows_by_id[order_id] = (now, row)
+        return row
 
     @staticmethod
     def _row_timestamp(row: Dict[str, Any], fallback: float) -> float:
@@ -611,7 +612,7 @@ class PredictasiaxExchange(ExchangePyBase):
         row = await self._order_row(tracked_order)
         if row is None:
             raise IOError(f"ORDER_NOT_FOUND: order {tracked_order.client_order_id} "
-                          f"({tracked_order.exchange_order_id}) not in the account's order list")
+                          f"({tracked_order.exchange_order_id}) is not one of the account's orders")
         status = str(row.get("status") or "").upper()
         new_state = CONSTANTS.ORDER_STATE.get(status, tracked_order.current_state)
         return OrderUpdate(
@@ -625,7 +626,7 @@ class PredictasiaxExchange(ExchangePyBase):
     async def _all_trade_updates_for_order(self, order: InFlightOrder) -> List[TradeUpdate]:
         """
         The order's fills as listed by GET /v1/fills, with the price, role and fee of each. The
-        fills list is read only when the order list shows more filled than the tracker has seen;
+        fills list is read only when the order itself shows more filled than the tracker has seen;
         fills already processed are recognized by their trade id.
         """
         row = await self._order_row(order)
@@ -809,7 +810,8 @@ class PredictasiaxExchange(ExchangePyBase):
         async for event_message in self._iter_user_event_queue():
             try:
                 if event_message.get("type") in CONSTANTS.WS_ACCOUNT_EVENTS:
-                    self._order_rows_cache.clear()
+                    self._open_order_rows = None
+                    self._order_rows_by_id.clear()
                     self._poll_notifier.set()
             except asyncio.CancelledError:
                 raise
