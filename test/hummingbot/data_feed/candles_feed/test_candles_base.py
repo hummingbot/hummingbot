@@ -629,10 +629,10 @@ class TestCandlesBase(IsolatedAsyncioWrapperTestCase, ABC):
             return np.array([self._candle_at(live)])
 
         with patch.object(self.data_feed, "fetch_candles", side_effect=fetch_candles):
-            self.assertEqual(0, len(await self.data_feed._fetch_candles_behind_a_gap()))
+            self.assertEqual(0, len(await self.data_feed._fetch_candles_before_the_oldest()))
         self.assertFalse(self.data_feed.ready)
 
-    async def test_fill_historical_candles_goes_on_behind_a_time_without_candles(self):
+    async def test_fill_historical_candles_keeps_the_candles_after_a_time_without_candles(self):
         if type(self.data_feed).fill_historical_candles is not CandlesBase.fill_historical_candles:
             return
         step = self.data_feed.interval_in_seconds
@@ -646,7 +646,7 @@ class TestCandlesBase(IsolatedAsyncioWrapperTestCase, ABC):
             async def fetch_candles(start_time=None, end_time=None, limit=None):
                 nonlocal requests
                 requests += 1
-                if requests > 20:
+                if requests > 10:
                     raise asyncio.CancelledError
                 if refuses_a_whole_page and limit > 10:
                     raise ValueError("further back than the exchange keeps candles")
@@ -658,13 +658,18 @@ class TestCandlesBase(IsolatedAsyncioWrapperTestCase, ABC):
             self.data_feed._ws_candle_available = asyncio.Event()
             self.data_feed._ws_candle_available.set()
             with patch.object(self.data_feed, "fetch_candles", side_effect=fetch_candles), \
-                    patch.object(self.data_feed, "check_candles_sorted_and_equidistant") as check_mock:
-                await self.data_feed.fill_historical_candles()
+                    patch.object(self.data_feed, "_sleep", new_callable=AsyncMock) as sleep_mock:
+                if refuses_a_whole_page:
+                    # The gap is longer than what the feed can ask for, so it looks like the beginning of the market
+                    await self.data_feed.fill_historical_candles()
+                else:
+                    with self.assertRaises(asyncio.CancelledError):
+                        await self.data_feed.fill_historical_candles()
 
-            expected = listed[-8:] if refuses_a_whole_page else listed[-10:]
-            self.assertEqual(expected, [candle[0] for candle in self.data_feed._candles])
-            self.assertEqual(refuses_a_whole_page, self.data_feed._historical_candles_exhausted)
-            self.assertEqual(0 if refuses_a_whole_page else 1, check_mock.call_count)
+            self.assertEqual(listed[-8:], [candle[0] for candle in self.data_feed._candles])
+            self.assertEqual(refuses_a_whole_page, self.data_feed.ready)
+            self.assertEqual([] if refuses_a_whole_page else [1.0, 2.0, 4.0, 8.0],
+                             [call.args[0] for call in sleep_mock.await_args_list])
 
 
 class CandlesBaseUnsupportedIntervalTest(IsolatedAsyncioWrapperTestCase):
