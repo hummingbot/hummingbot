@@ -174,20 +174,24 @@ class ArbitrageController(ControllerBase):
                 f"Error creating executor to buy on {buying_exchange_pair.connector_name} and sell on {selling_exchange_pair.connector_name}, {e}")
 
     def update_arbitrage_stats(self):
-        completed_executors = [
-            e for e in self.executors_info
-            if e.status == RunnableStatus.TERMINATED and e.close_type == CloseType.COMPLETED
-        ]
+        closed_executors = [e for e in self.executors_info if e.status == RunnableStatus.TERMINATED]
+        completed_executors = [e for e in closed_executors if e.close_type == CloseType.COMPLETED]
         active_executors = [e for e in self.executors_info if e.status != RunnableStatus.TERMINATED]
-        buy_arbitrages = [arbitrage for arbitrage in completed_executors if
-                          arbitrage.config.buying_market == self.config.exchange_pair_1]
-        sell_arbitrages = [arbitrage for arbitrage in completed_executors if
-                           arbitrage.config.buying_market == self.config.exchange_pair_2]
-        self._imbalance = len(buy_arbitrages) - len(sell_arbitrages)
-        self._last_buy_closed_timestamp = max([arbitrage.close_timestamp for arbitrage in buy_arbitrages]) if len(
-            buy_arbitrages) > 0 else 0
-        self._last_sell_closed_timestamp = max([arbitrage.close_timestamp for arbitrage in sell_arbitrages]) if len(
-            sell_arbitrages) > 0 else 0
+        completed_buy_arbitrages = [arbitrage for arbitrage in completed_executors if
+                                    arbitrage.config.buying_market == self.config.exchange_pair_1]
+        completed_sell_arbitrages = [arbitrage for arbitrage in completed_executors if
+                                     arbitrage.config.buying_market == self.config.exchange_pair_2]
+        closed_buy_arbitrages = [arbitrage for arbitrage in closed_executors if
+                                 arbitrage.config.buying_market == self.config.exchange_pair_1]
+        closed_sell_arbitrages = [arbitrage for arbitrage in closed_executors if
+                                  arbitrage.config.buying_market == self.config.exchange_pair_2]
+        self._imbalance = len(completed_buy_arbitrages) - len(completed_sell_arbitrages)
+        self._last_buy_closed_timestamp = max(
+            [arbitrage.close_timestamp for arbitrage in closed_buy_arbitrages]
+        ) if len(closed_buy_arbitrages) > 0 else 0
+        self._last_sell_closed_timestamp = max(
+            [arbitrage.close_timestamp for arbitrage in closed_sell_arbitrages]
+        ) if len(closed_sell_arbitrages) > 0 else 0
         self._len_active_buy_arbitrages = len([arbitrage for arbitrage in active_executors if
                                                arbitrage.config.buying_market == self.config.exchange_pair_1])
         self._len_active_sell_arbitrages = len([arbitrage for arbitrage in active_executors if

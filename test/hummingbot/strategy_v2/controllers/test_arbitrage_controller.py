@@ -108,14 +108,14 @@ class TestArbitrageController(unittest.TestCase):
                 self.pair_2,
                 status=RunnableStatus.TERMINATED,
                 close_type=CloseType.FAILED,
-                close_timestamp=995.0,
+                close_timestamp=900.0,
             ),
             self._make_executor_info(
                 self.pair_1,
                 self.pair_2,
                 status=RunnableStatus.TERMINATED,
                 close_type=CloseType.EARLY_STOP,
-                close_timestamp=998.0,
+                close_timestamp=910.0,
             ),
         ]
         actions = self.controller.determine_executor_actions()
@@ -134,6 +134,21 @@ class TestArbitrageController(unittest.TestCase):
         ]
         self.market_data_provider.time.return_value = 1000.0
         actions = self.controller.determine_executor_actions()
+        self.assertEqual(actions, [])
+
+    def test_delay_between_executors_enforced_after_failed_close(self):
+        self.controller.executors_info = [
+            self._make_executor_info(
+                self.pair_1,
+                self.pair_2,
+                status=RunnableStatus.TERMINATED,
+                close_type=CloseType.FAILED,
+                close_timestamp=995.0,
+            )
+        ]
+        self.market_data_provider.time.return_value = 1000.0
+        actions = self.controller.determine_executor_actions()
+        self.assertEqual(self.controller._imbalance, 0)
         self.assertEqual(actions, [])
 
     def test_imbalance_below_higher_threshold_allows_both_directions(self):
