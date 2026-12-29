@@ -14,7 +14,7 @@ from hummingbot.client.hummingbot_application import HummingbotApplication
 from hummingbot.connector.exchange.paper_trade import PaperTradeExchange
 from hummingbot.core.data_type.trade_fee import AddedToCostTradeFee
 from hummingbot.model.order import Order
-from hummingbot.model.sql_connection_manager import SQLConnectionManager
+from hummingbot.model.sql_connection_manager import SQLConnectionManager, SQLConnectionType
 from hummingbot.model.trade_fill import TradeFill
 
 
@@ -138,3 +138,29 @@ class HistoryCommandTest(IsolatedAsyncioWrapperTestCase):
         )
 
         self.assertEqual(df_str_expected, captures[0])
+
+    @patch("hummingbot.client.command.history_command.MAXIMUM_TRADE_FILLS_DISPLAY_OUTPUT", 2)
+    @patch("hummingbot.client.hummingbot_application.HummingbotApplication.notify")
+    def test_list_trades_over_limit_keeps_latest(self, notify_mock):
+        captures = []
+        notify_mock.side_effect = lambda s: captures.append(s)
+        self.app.strategy_file_name = f"{self.mock_strategy_name}.yml"
+        self.app.trading_core.trade_fill_db = SQLConnectionManager(
+            self.client_config_map, SQLConnectionType.TRADE_FILLS, db_path=":memory:"
+        )
+
+        with self.app.trading_core.trade_fill_db.get_new_session() as session:
+            for i in [1, 2, 3]:
+                trade = self.get_trades()[0]
+                trade.timestamp = i
+                trade.price = i
+                trade.exchange_trade_id = f"someExchangeId{i}"
+                session.add(trade)
+            session.commit()
+
+        self.app.list_trades(start_time=0)
+
+        self.assertEqual(2, len(captures))
+        self.assertEqual("\n  Showing last 2 trades in the current session.", captures[0])
+        rows = [line.split("|") for line in captures[1].split("\n") if "BTC-USDT" in line]
+        self.assertEqual(["2", "3"], [row[6].strip() for row in rows])
