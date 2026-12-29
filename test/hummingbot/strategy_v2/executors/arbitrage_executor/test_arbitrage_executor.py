@@ -136,7 +136,7 @@ class TestArbitrageExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
             ["There was an error while formatting the status for the executor."],
             self.executor.to_format_status(),
         )
-        self.assertTrue(self._is_logged(
+        self.assertTrue(self.is_logged(
             "WARNING", "There was an error while formatting the status for the executor."))
 
     @patch.object(ArbitrageExecutor, "place_order")
