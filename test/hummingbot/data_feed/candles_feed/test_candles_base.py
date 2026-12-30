@@ -546,6 +546,131 @@ class TestCandlesBase(IsolatedAsyncioWrapperTestCase, ABC):
             with patch.object(self.data_feed, 'check_candles_sorted_and_equidistant'):
                 await asyncio.wait_for(self.data_feed.fill_historical_candles(), timeout=5)
 
+    def _candle_at(self, timestamp):
+        return [float(timestamp)] + [1.0] * (len(self.data_feed.columns) - 1)
+
+    async def _fill_historical_candles(self, listed_candles, empty_answers=(), last_candle_included=True, missing=()):
+        """
+        Fills a feed of 10 candles that has the live one, from a market with that many candles before it.
+        :param listed_candles: how many candles older than the live one the market has
+        :param empty_answers: numbers of the requests, from 1, that come back without any candle
+        :param last_candle_included: whether an answer has the candle at the end time of the request
+        :param missing: which candles the exchange does not have, counted back from the live one
+        :return: how many requests were sent
+        """
+        step = self.data_feed.interval_in_seconds
+        live = 1_700_000_000 // step * step
+        requests = 0
+
+        async def fetch_candles(start_time=None, end_time=None, limit=None):
+            nonlocal requests
+            requests += 1
+            if requests > 20:
+                raise asyncio.CancelledError
+            first = max(live - listed_candles * step, end_time - 4 * step)
+            end = int(end_time) + last_candle_included
+            timestamps = [] if requests in empty_answers else range(int(first), end, step)
+            return np.array([self._candle_at(timestamp) for timestamp in timestamps
+                             if (live - timestamp) // step not in missing]).reshape(-1, 10)
+
+        self.data_feed._candles = deque([np.array(self._candle_at(live))], maxlen=10)
+        self.data_feed._ws_candle_available = asyncio.Event()
+        self.data_feed._ws_candle_available.set()
+        with patch.object(self.data_feed, "fetch_candles", side_effect=fetch_candles), \
+                patch.object(self.data_feed, "_sleep", new_callable=AsyncMock) as sleep_mock:
+            await self.data_feed.fill_historical_candles()
+        self.pauses = [call.args[0] for call in sleep_mock.await_args_list]
+        expected = [live - i * step for i in range(listed_candles + 1) if i not in missing][:10]
+        self.assertEqual(expected[::-1], [candle[0] for candle in self.data_feed._candles])
+        return requests
+
+    async def test_fill_historical_candles_stops_at_the_beginning_of_a_young_market(self):
+        # Skip for subclasses that fill the candles in their own way (e.g. BtcMarketsSpotCandles)
+        if type(self.data_feed).fill_historical_candles is not CandlesBase.fill_historical_candles:
+            return
+        for last_candle_included in (True, False):
+            requests = await self._fill_historical_candles(listed_candles=6, last_candle_included=last_candle_included)
+
+            self.assertEqual(7, len(self.data_feed._candles))
+            self.assertTrue(self.data_feed.ready)
+            # Two pages with older candles, one without, and the first candle once more
+            self.assertEqual(4, requests)
+            self.assertEqual([], self.pauses)
+
+            self.data_feed._reset_candles()
+            self.assertFalse(self.data_feed.ready)
+
+    async def test_fill_historical_candles_asks_again_after_an_answer_without_candles(self):
+        if type(self.data_feed).fill_historical_candles is not CandlesBase.fill_historical_candles:
+            return
+        requests = await self._fill_historical_candles(listed_candles=100, empty_answers=(1, 2, 3, 4, 6, 7))
+
+        self.assertEqual(10, len(self.data_feed._candles))
+        self.assertTrue(self.data_feed.ready)
+        self.assertEqual(9, requests)
+        self.assertEqual([1.0, 2.0, 1.0], self.pauses)
+
+    async def test_fill_historical_candles_keeps_the_candles_of_a_young_market_with_a_hole(self):
+        if type(self.data_feed).fill_historical_candles is not CandlesBase.fill_historical_candles:
+            return
+        await self._fill_historical_candles(listed_candles=6, missing=(3,))
+
+        self.assertEqual(6, len(self.data_feed._candles))
+        self.assertTrue(self.data_feed.ready)
+
+    async def test_fill_historical_candles_is_not_ready_when_the_candles_were_reset_meanwhile(self):
+        if type(self.data_feed).fill_historical_candles is not CandlesBase.fill_historical_candles:
+            return
+        live = 1_700_000_000 // self.data_feed.interval_in_seconds * self.data_feed.interval_in_seconds
+        self.data_feed._candles = deque([np.array(self._candle_at(live))], maxlen=10)
+
+        async def fetch_candles(**kwargs):
+            self.data_feed._reset_candles()
+            return np.array([self._candle_at(live)])
+
+        with patch.object(self.data_feed, "fetch_candles", side_effect=fetch_candles):
+            self.assertEqual(0, len(await self.data_feed._fetch_candles_before_the_oldest()))
+        self.assertFalse(self.data_feed.ready)
+
+    async def test_fill_historical_candles_keeps_the_candles_after_a_time_without_candles(self):
+        if type(self.data_feed).fill_historical_candles is not CandlesBase.fill_historical_candles:
+            return
+        step = self.data_feed.interval_in_seconds
+        live = 1_700_000_000 // step * step
+        # An old market without trades, and so without candles, from the 8th to the 29th candle before the live one
+        listed = [live - i * step for i in range(100, -1, -1) if not 8 <= i <= 29]
+
+        for refuses_a_whole_page in (False, True):
+            requests = 0
+
+            async def fetch_candles(start_time=None, end_time=None, limit=None):
+                nonlocal requests
+                requests += 1
+                if requests > 10:
+                    raise asyncio.CancelledError
+                if refuses_a_whole_page and limit > 10:
+                    raise ValueError("further back than the exchange keeps candles")
+                return np.array([self._candle_at(timestamp) for timestamp in listed
+                                 if end_time - limit * step <= timestamp <= end_time]).reshape(-1, 10)
+
+            self.data_feed._historical_candles_exhausted = False
+            self.data_feed._candles = deque([np.array(self._candle_at(live))], maxlen=10)
+            self.data_feed._ws_candle_available = asyncio.Event()
+            self.data_feed._ws_candle_available.set()
+            with patch.object(self.data_feed, "fetch_candles", side_effect=fetch_candles), \
+                    patch.object(self.data_feed, "_sleep", new_callable=AsyncMock) as sleep_mock:
+                if refuses_a_whole_page:
+                    # The gap is longer than what the feed can ask for, so it looks like the beginning of the market
+                    await self.data_feed.fill_historical_candles()
+                else:
+                    with self.assertRaises(asyncio.CancelledError):
+                        await self.data_feed.fill_historical_candles()
+
+            self.assertEqual(listed[-8:], [candle[0] for candle in self.data_feed._candles])
+            self.assertEqual(refuses_a_whole_page, self.data_feed.ready)
+            self.assertEqual([] if refuses_a_whole_page else [1.0, 2.0, 4.0, 8.0],
+                             [call.args[0] for call in sleep_mock.await_args_list])
+
 
 class CandlesBaseUnsupportedIntervalTest(IsolatedAsyncioWrapperTestCase):
     """An interval the feed does not serve is refused by name.

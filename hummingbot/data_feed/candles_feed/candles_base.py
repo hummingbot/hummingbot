@@ -66,6 +66,8 @@ class CandlesBase(NetworkBase):
         # initialize_exchange_data() so subclasses still see a populated value at construction time.
         self._ex_trading_pair = self.get_exchange_trading_pair(trading_pair)
         self._ws_candle_available = asyncio.Event()
+        # True once the exchange gives no candles older than the ones in _candles (a market younger than max_records)
+        self._historical_candles_exhausted = False
         self._ping_timeout = None
         self._exchange_data_initialized = False
         if interval in self.intervals.keys():
@@ -177,9 +179,10 @@ class CandlesBase(NetworkBase):
     @property
     def ready(self):
         """
-        This property returns a boolean indicating whether the _candles deque has reached its maximum length.
+        This property returns a boolean indicating whether the _candles deque has reached its maximum length, or
+        holds every candle the exchange gives when the market is younger than that.
         """
-        return len(self._candles) == self._candles.maxlen
+        return len(self._candles) == self._candles.maxlen or self._historical_candles_exhausted
 
     @property
     def name(self):
@@ -301,6 +304,7 @@ class CandlesBase(NetworkBase):
     def _reset_candles(self):
         self._ws_candle_available.clear()
         self._candles.clear()
+        self._historical_candles_exhausted = False
 
     def _rest_payload(self, **kwargs) -> Optional[dict]:
         return None
@@ -414,10 +418,36 @@ class CandlesBase(NetworkBase):
     def _calculate_start_time(self, start_time: Optional[int]):
         return start_time - self.interval_in_seconds * self._is_first_candle_not_included_in_rest_request
 
+    async def _fetch_candles_before_the_oldest(self) -> np.ndarray:
+        """
+        This method asks for the oldest candle in the _candles deque once more, together with a whole page of time before
+        it, and returns the older candles.
+        If the oldest candle comes back without an older one, the market begins there. If it does not come back, the
+        answer says nothing about the market (an error in the body of the response, for example). Some exchanges have no
+        candles for a time without trades. The older candles behind such a gap are not returned: with them in the deque
+        check_candles_sorted_and_equidistant would clear all of it.
+        """
+        oldest_timestamp = self._candles[0][0]
+        end_time = int(oldest_timestamp) + self.interval_in_seconds
+        try:
+            candles = await self.fetch_candles(end_time=end_time, limit=self.candles_max_result_per_rest_request)
+        except Exception:  # some exchanges, or their feeds, refuse to go back a whole page
+            candles = await self.fetch_candles(end_time=end_time, limit=self._candles.maxlen - len(self._candles) + 1)
+        if len(self._candles) == 0 or self._candles[0][0] != oldest_timestamp:
+            return candles[:0]  # the feed was reset in the meantime
+        older_candles = candles[candles[:, 0] < oldest_timestamp]
+        self._historical_candles_exhausted = len(older_candles) == 0 and oldest_timestamp in candles[:, 0]
+        if len(older_candles) > 0 and older_candles[-1][0] != oldest_timestamp - self.interval_in_seconds:
+            return candles[:0]
+        return older_candles
+
     async def fill_historical_candles(self):
         """
-        This method fills the historical candles in the _candles deque until it reaches the maximum length.
+        This method fills the historical candles in the _candles deque until it reaches the maximum length or the
+        exchange gives no older ones.
         """
+        self._historical_candles_exhausted = False
+        pause = 1.0
         while not self.ready:
             await self._ws_candle_available.wait()
             try:
@@ -426,9 +456,17 @@ class CandlesBase(NetworkBase):
                 end_time = self._round_timestamp_to_interval_multiple(self._candles[0][0])
                 missing_records = self._candles.maxlen - len(self._candles)
                 candles: np.ndarray = await self.fetch_candles(end_time=end_time, limit=missing_records)
-                candles = candles[candles[:, 0] < end_time]
-                records_to_add = min(missing_records, len(candles))
-                self._candles.extendleft(candles[-records_to_add:][::-1])
+                older_candles = candles[candles[:, 0] < end_time]
+                if len(older_candles) == 0:
+                    older_candles = await self._fetch_candles_before_the_oldest()
+                if len(older_candles) == 0:
+                    if not self._historical_candles_exhausted:
+                        await self._sleep(pause)
+                        pause = min(pause * 2, 60.0)
+                    continue
+                pause = 1.0
+                records_to_add = min(missing_records, len(older_candles))
+                self._candles.extendleft(older_candles[-records_to_add:][::-1])
             except asyncio.CancelledError:
                 raise
             except ValueError:
@@ -438,7 +476,9 @@ class CandlesBase(NetworkBase):
                     "Unexpected error occurred when getting historical klines. Retrying in 1 seconds...",
                 )
                 await self._sleep(1.0)
-        self.check_candles_sorted_and_equidistant(np.array(self._candles))
+        if not self._historical_candles_exhausted:
+            # A missing candle in the short history of a young market would be missing again after a restart
+            self.check_candles_sorted_and_equidistant(np.array(self._candles))
 
     async def listen_for_subscriptions(self):
         """
@@ -573,6 +613,7 @@ class CandlesBase(NetworkBase):
             self._fill_candles_task = None
         self._ws_candle_available.clear()
         self._candles.clear()
+        self._historical_candles_exhausted = False
 
     def get_seconds_from_interval(self, interval: str) -> int:
         """
