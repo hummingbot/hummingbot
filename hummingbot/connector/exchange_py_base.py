@@ -464,7 +464,7 @@ class ExchangePyBase(ExchangeBase, ABC):
         """
         trading_rule = self._trading_rules[trading_pair]
 
-        if order_type in [OrderType.LIMIT, OrderType.LIMIT_MAKER]:
+        if order_type in [OrderType.LIMIT, OrderType.LIMIT_MAKER] and price is not None and price.is_finite():
             price = self.quantize_order_price(trading_pair, price)
         quantized_amount = self.quantize_order_amount(trading_pair=trading_pair, amount=amount)
 
@@ -490,6 +490,14 @@ class ExchangePyBase(ExchangeBase, ABC):
             self._update_order_after_failure(
                 order_id=order_id, trading_pair=trading_pair,
                 exception=ValueError(f"{order_type} is not in the list of supported order types"))
+            return
+
+        elif order_type in [OrderType.LIMIT, OrderType.LIMIT_MAKER] and (
+                price is None or not price.is_finite() or price <= s_decimal_0):
+            self._update_order_after_failure(
+                order_id=order_id, trading_pair=trading_pair,
+                exception=ValueError(f"Limit order price {price} is not finite or not above zero "
+                                     f"for the pair {trading_pair}. The order will not be created."))
             return
 
         elif quantized_amount < trading_rule.min_order_size:

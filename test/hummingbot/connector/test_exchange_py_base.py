@@ -2,11 +2,12 @@ import asyncio
 import unittest
 from decimal import Decimal
 from typing import Any, Awaitable, Dict, List, Optional, Tuple
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
 
 from hummingbot.connector.exchange_py_base import ExchangePyBase
+from hummingbot.connector.trading_rule import TradingRule
 from hummingbot.core.data_type.common import OrderType, TradeType
 from hummingbot.core.data_type.in_flight_order import InFlightOrder, OrderState, TradeUpdate
 from hummingbot.core.data_type.trade_fee import AddedToCostTradeFee
@@ -277,3 +278,79 @@ class ExchangePyBaseTransientErrorTest(unittest.TestCase):
         self.exchange.place_cancel_exception = asyncio.TimeoutError()
         self.async_run_with_timeout(self.exchange._execute_order_cancel(order=order))
         self.assertEqual(1, self._not_found_count(order))
+
+
+class ExchangePyBaseCreateOrderPriceValidationTest(unittest.TestCase):
+    """Limit orders with a non-finite or non-positive price must fail in
+    _create_order before _place_order is called (issue #8673)."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.ev_loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(cls.ev_loop)
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.exchange = MockExchangePyBase()
+        self.exchange._set_current_timestamp(1640000000.0)
+        self.exchange._trading_rules = {
+            "COINALPHA-HBOT": TradingRule(
+                trading_pair="COINALPHA-HBOT",
+                min_order_size=Decimal("0.001"),
+                min_price_increment=Decimal("0.01"),
+                min_base_amount_increment=Decimal("0.001"),
+                min_notional_size=Decimal("10"),
+            )
+        }
+        self.exchange.supported_order_types = lambda: [
+            OrderType.LIMIT, OrderType.LIMIT_MAKER, OrderType.MARKET]
+        self.exchange.get_price = lambda trading_pair, is_buy: Decimal("100")
+        self.exchange._place_order = AsyncMock(return_value=("someExchangeOrderId", 1640000000.0))
+
+    def _create_order(self, order_type: OrderType, price: Optional[Decimal]) -> InFlightOrder:
+        self.ev_loop.run_until_complete(asyncio.wait_for(
+            self.exchange._create_order(
+                trade_type=TradeType.BUY,
+                order_id="someClientOrderId",
+                trading_pair="COINALPHA-HBOT",
+                amount=Decimal("1"),
+                order_type=order_type,
+                price=price,
+            ), timeout=1))
+        return self.exchange._order_tracker.all_orders["someClientOrderId"]
+
+    def test_limit_order_with_none_price_fails_without_placing_order(self):
+        order = self._create_order(OrderType.LIMIT, None)
+        self.assertEqual(OrderState.FAILED, order.current_state)
+        self.exchange._place_order.assert_not_called()
+
+    def test_limit_order_with_zero_price_fails_without_placing_order(self):
+        order = self._create_order(OrderType.LIMIT, Decimal("0"))
+        self.assertEqual(OrderState.FAILED, order.current_state)
+        self.exchange._place_order.assert_not_called()
+
+    def test_limit_order_with_nan_price_fails_without_placing_order(self):
+        order = self._create_order(OrderType.LIMIT, Decimal("NaN"))
+        self.assertEqual(OrderState.FAILED, order.current_state)
+        self.exchange._place_order.assert_not_called()
+
+    def test_limit_order_with_infinite_price_fails_without_placing_order(self):
+        order = self._create_order(OrderType.LIMIT, Decimal("Infinity"))
+        self.assertEqual(OrderState.FAILED, order.current_state)
+        self.exchange._place_order.assert_not_called()
+
+    def test_limit_maker_order_with_zero_price_fails_without_placing_order(self):
+        order = self._create_order(OrderType.LIMIT_MAKER, Decimal("0"))
+        self.assertEqual(OrderState.FAILED, order.current_state)
+        self.exchange._place_order.assert_not_called()
+
+    def test_limit_order_with_valid_price_is_placed(self):
+        order = self._create_order(OrderType.LIMIT, Decimal("100"))
+        self.assertEqual(OrderState.OPEN, order.current_state)
+        self.exchange._place_order.assert_called_once()
+
+    def test_market_order_with_nan_price_is_placed(self):
+        order = self._create_order(OrderType.MARKET, Decimal("NaN"))
+        self.assertEqual(OrderState.OPEN, order.current_state)
+        self.exchange._place_order.assert_called_once()
