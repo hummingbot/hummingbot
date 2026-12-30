@@ -1,14 +1,18 @@
 """
 Unit tests for BacktestPositionHold and position hold support in the backtesting engine.
 """
+import asyncio
 import unittest
 from decimal import Decimal
 from unittest.mock import MagicMock
+
+import pandas as pd
 
 from hummingbot.core.data_type.common import TradeType
 from hummingbot.strategy_v2.backtesting.backtesting_engine_base import BacktestingEngineBase, BacktestPositionHold
 from hummingbot.strategy_v2.executors.position_executor.data_types import PositionExecutorConfig, TripleBarrierConfig
 from hummingbot.strategy_v2.models.base import RunnableStatus
+from hummingbot.strategy_v2.models.executor_actions import StopExecutorAction
 from hummingbot.strategy_v2.models.executors import CloseType
 from hummingbot.strategy_v2.models.executors_info import ExecutorInfo
 
@@ -153,8 +157,9 @@ class TestSummarizeResultsWithPositionHolds(unittest.TestCase):
             [executor], total_amount_quote=1000,
             position_holds=[ph], final_price=Decimal("100"),
         )
-        # Executor PnL of 10 should be excluded; position at same price → 0 unrealized
-        self.assertAlmostEqual(results["net_pnl_quote"], 0.0)
+        # Executor PnL of 10 should be excluded; position at same price → 0 unrealized,
+        # so only the held fill's 0.6 fee remains
+        self.assertAlmostEqual(results["net_pnl_quote"], -0.6)
 
     def test_summarize_with_open_position_holds(self):
         """Position unrealized PnL should be reported."""
@@ -258,6 +263,90 @@ class TestNaturalTerminationPositionHold(unittest.TestCase):
         # Non-hold natural termination still counts as realized PnL, no position hold.
         self.assertEqual(len(engine._pending_position_hold_executors), 0)
         self.assertEqual(engine._executor_realized_pnl, 12.0)
+
+
+class TestPositionHoldFees(unittest.TestCase):
+    """Fees on held fills reduce PnL, and held fills count as volume (#8640).
+
+    Round trip: BUY 1 @ 100 (fee 0.100), SELL 1 @ 101 (fee 0.101).
+    Gross PnL 1.0, fees 0.201, net 0.799, volume 201.
+    """
+
+    def _round_trip(self):
+        buy = _make_executor_info("buy_1", TradeType.BUY, Decimal("100"), cum_fees_quote=Decimal("0.100"))
+        sell = _make_executor_info("sell_1", TradeType.SELL, Decimal("101"), cum_fees_quote=Decimal("0.101"))
+        ph = BacktestPositionHold("binance_perpetual", "ETH-USDT")
+        ph.add_executor(buy, Decimal("100"))
+        ph.add_executor(sell, Decimal("101"))
+        return buy, sell, ph
+
+    def test_summary_nets_held_fees_and_counts_held_volume(self):
+        buy, sell, ph = self._round_trip()
+        self.assertTrue(ph.is_closed)
+
+        results = BacktestingEngineBase.summarize_results(
+            [buy, sell], total_amount_quote=1000,
+            position_holds=[ph], final_price=Decimal("101"),
+        )
+        self.assertAlmostEqual(results["net_pnl_quote"], 0.799)
+        self.assertAlmostEqual(results["position_realized_pnl_quote"], 0.799)
+        self.assertAlmostEqual(results["total_fees_quote"], 0.201)
+        self.assertAlmostEqual(results["total_volume"], 201.0)
+
+    def test_pnl_timeseries_keeps_a_flat_hold_net_of_fees(self):
+        _, _, ph = self._round_trip()
+        engine = BacktestingEngineBase()
+        engine._reset_simulation_state()
+        engine.controller = MagicMock()
+        engine.controller.config.connector_name = "binance_perpetual"
+        engine.controller.config.trading_pair = "ETH-USDT"
+        engine.active_position_holds = {"binance_perpetual_ETH-USDT": ph}
+
+        asyncio.run(engine.update_state(pd.Series({"timestamp": 2000.0, "close_bt": 101.0})))
+
+        point = engine.pnl_timeseries[-1]
+        self.assertAlmostEqual(point["position_realized_pnl"], 0.799)
+        self.assertAlmostEqual(point["total_pnl"], 0.799)
+        # The controller still sees open holds only
+        self.assertEqual(engine.controller.positions_held, [])
+
+    def _stop_and_keep(self, executor_type, cum_fees_quote):
+        """Stop a running simulated executor with keep_position and return what the hold receives."""
+        # Flat price, so the executor's PnL is just the fees it was charged
+        info = _make_executor_info("kept_1", TradeType.BUY, Decimal("100"), cum_fees_quote=cum_fees_quote,
+                                   net_pnl_quote=-cum_fees_quote, close_type=None)
+        info.type = executor_type
+        sim = MagicMock()
+        sim.config = info.config
+        sim.get_executor_info_at_timestamp = MagicMock(return_value=info)
+        engine = BacktestingEngineBase()
+        engine._reset_simulation_state()
+        engine.controller = MagicMock()
+        engine.active_executor_simulations = [sim]
+
+        engine.handle_stop_action(
+            StopExecutorAction(controller_id="c1", executor_id="kept_1", keep_position=True), 2000.0)
+
+        self.assertEqual(len(engine._pending_position_hold_executors), 1)
+        engine._update_positions_from_stopped_executors()
+        return info, next(iter(engine.active_position_holds.values()))
+
+    def test_kept_position_executor_pays_entry_fee_only(self):
+        # The simulator charges 2 * trade_cost (0.2 on 100 at 0.1%), but the position was never exited
+        info, hold = self._stop_and_keep("position_executor", Decimal("0.2"))
+        self.assertEqual(info.close_type, CloseType.POSITION_HOLD)
+        self.assertEqual(info.cum_fees_quote, Decimal("0.1"))
+        self.assertEqual(hold.cum_fees_quote, Decimal("0.1"))
+        # The executor's own PnL drops the exit fee too, so it matches its fees
+        self.assertEqual(info.net_pnl_quote, Decimal("-0.1"))
+        self.assertEqual(info.net_pnl_pct, Decimal("-0.001"))
+
+    def test_kept_order_executor_fee_is_unchanged(self):
+        # The order simulator already charges only the fill's fee
+        info, hold = self._stop_and_keep("order_executor", Decimal("0.1"))
+        self.assertEqual(info.cum_fees_quote, Decimal("0.1"))
+        self.assertEqual(hold.cum_fees_quote, Decimal("0.1"))
+        self.assertEqual(info.net_pnl_quote, Decimal("-0.1"))
 
 
 if __name__ == "__main__":

@@ -884,8 +884,8 @@ class ExecutorOrchestrator:
             position_summary = position.get_position_summary(mid_price if not mid_price.is_nan() else Decimal("0"))
 
             # Update report with position data
-            # Position summary realized_pnl_quote is already net of fees (calculated correctly in position logic)
-            report.realized_pnl_quote += position_summary.realized_pnl_quote
+            # realized_pnl_quote is gross of fees; net them here, as PositionSummary.global_pnl_quote does
+            report.realized_pnl_quote += position_summary.realized_pnl_quote - position_summary.cum_fees_quote
             report.volume_traded += position_summary.volume_traded_quote
             report.unrealized_pnl_quote += position_summary.unrealized_pnl_quote
             positions_summary.append(position_summary)

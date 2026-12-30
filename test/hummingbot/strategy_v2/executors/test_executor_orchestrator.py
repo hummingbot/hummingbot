@@ -626,6 +626,30 @@ class TestExecutorOrchestrator(unittest.TestCase):
         self.assertEqual(report.positions_summary[0].breakeven_price, Decimal("1000"))
 
     @patch("hummingbot.strategy_v2.executors.executor_orchestrator.MarketsRecorder.get_instance")
+    def test_generate_performance_report_nets_position_fees(self, mock_get_instance: MagicMock):
+        # A held position's realized PnL is gross of fees (#8640): the report must net them
+        mock_markets_recorder = MagicMock(spec=MarketsRecorder)
+        mock_get_instance.return_value = mock_markets_recorder
+        db_position = Position(
+            id="pos1", timestamp=1234, controller_id="test",
+            connector_name="binance", trading_pair="ETH-USDT", side=TradeType.BUY.name,
+            amount=Decimal("2"), breakeven_price=Decimal("1000"),
+            unrealized_pnl_quote=Decimal("100"), realized_pnl_quote=Decimal("50"),
+            cum_fees_quote=Decimal("10"), volume_traded_quote=Decimal("2000"),
+        )
+        mock_markets_recorder.get_all_executors.return_value = []
+        mock_markets_recorder.get_all_positions.return_value = [db_position]
+        self.mock_strategy.controllers = {"test": MagicMock()}
+        orchestrator = ExecutorOrchestrator(strategy=self.mock_strategy)
+
+        report = orchestrator.generate_performance_report(controller_id="test")
+
+        # realized 50 - fees 10; unrealized (230 - 1000) * 2 = -1540
+        self.assertEqual(report.realized_pnl_quote, Decimal("40"))
+        self.assertEqual(report.global_pnl_quote, Decimal("-1500"))
+        self.assertEqual(report.global_pnl_quote, report.positions_summary[0].global_pnl_quote)
+
+    @patch("hummingbot.strategy_v2.executors.executor_orchestrator.MarketsRecorder.get_instance")
     def test_initial_positions_override(self, mock_get_instance: MagicMock):
         # Create mock markets recorder
         mock_markets_recorder = MagicMock(spec=MarketsRecorder)
@@ -905,7 +929,8 @@ class TestExecutorOrchestrator(unittest.TestCase):
         for _ in range(2):
             report = self.orchestrator.get_all_reports()["test"]["performance"]
             self.assertEqual(report.volume_traded, Decimal("67"))
-            self.assertEqual(report.realized_pnl_quote, Decimal("0"))
+            # Only the held net-conversion fee (0.01) is realized (#8640)
+            self.assertEqual(report.realized_pnl_quote, Decimal("-0.01"))
 
         held = self.orchestrator.positions_held["test"][0]
         self.assertEqual(held.net_amount_base, Decimal("0.03"))
@@ -925,7 +950,7 @@ class TestExecutorOrchestrator(unittest.TestCase):
         for _ in range(2):
             report = restored.get_all_reports()["test"]["performance"]
             self.assertEqual(report.volume_traded, Decimal("67"))
-            self.assertEqual(report.realized_pnl_quote, Decimal("0"))
+            self.assertEqual(report.realized_pnl_quote, Decimal("-0.01"))
         self.assertEqual(restored.positions_held["test"][0].net_amount_base, Decimal("0.03"))
 
     def test_lp_synthetic_net_trade_keeps_inventory_and_real_swap_volume(self):
