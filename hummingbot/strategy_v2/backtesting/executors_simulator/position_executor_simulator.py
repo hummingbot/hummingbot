@@ -8,11 +8,6 @@ from hummingbot.strategy_v2.models.executors import CloseType
 
 class PositionExecutorSimulator(ExecutorSimulatorBase):
     def simulate(self, df: pd.DataFrame, config: PositionExecutorConfig, trade_cost: float) -> ExecutorSimulation:
-        if config.triple_barrier_config.open_order_type.is_limit_type():
-            entry_condition = (df['close'] <= config.entry_price) if config.side == TradeType.BUY else (df['close'] >= config.entry_price)
-            start_timestamp = df[entry_condition]['timestamp'].min()
-        else:
-            start_timestamp = df['timestamp'].min()
         last_timestamp = df['timestamp'].max()
 
         # Set up barriers
@@ -27,6 +22,14 @@ class PositionExecutorSimulator(ExecutorSimulatorBase):
 
         # Filter dataframe based on the conditions
         df_filtered = df[:tl_timestamp].copy()
+
+        # Look for the entry only up to the time limit: a candle after it can no longer fill the entry order,
+        # and matching one would skip the unfilled branch below and report TIME_LIMIT with no filled volume.
+        if config.triple_barrier_config.open_order_type.is_limit_type():
+            entry_condition = (df_filtered['close'] <= config.entry_price) if config.side == TradeType.BUY else (df_filtered['close'] >= config.entry_price)
+            start_timestamp = df_filtered[entry_condition]['timestamp'].min()
+        else:
+            start_timestamp = df_filtered['timestamp'].min()
 
         df_filtered['net_pnl_pct'] = 0.0
         df_filtered['net_pnl_quote'] = 0.0
