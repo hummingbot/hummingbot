@@ -194,7 +194,7 @@ class HistoryCommand:
         if len(df) > 0:
             # Check if number of trades exceed maximum number of trades to display
             if len(df) > MAXIMUM_TRADE_FILLS_DISPLAY_OUTPUT:
-                df = df[:MAXIMUM_TRADE_FILLS_DISPLAY_OUTPUT]
+                df = df[-MAXIMUM_TRADE_FILLS_DISPLAY_OUTPUT:]
                 self.notify(
                     f"\n  Showing last {MAXIMUM_TRADE_FILLS_DISPLAY_OUTPUT} trades in the current session.")
             df_lines = format_df_for_printout(df, self.client_config_map.tables_format).split("\n")
