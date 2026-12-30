@@ -86,7 +86,7 @@ class BybitPerpetualCandles(CandlesBase):
         For API documentation, please refer to:
         https://bybit-exchange.github.io/docs/v5/market/kline
 
-        startTime and endTime must be used at the same time.
+        The window is sent as start and end (ms).
         """
         params = {
             "category": "linear" if "USDT" in self._trading_pair else "inverse",
@@ -95,9 +95,9 @@ class BybitPerpetualCandles(CandlesBase):
             "limit": limit
         }
         if start_time:
-            params["startTime"] = start_time * 1000
+            params["start"] = start_time * 1000
         if end_time:
-            params["endTime"] = end_time * 1000
+            params["end"] = end_time * 1000
         return params
 
     def _parse_rest_candles(self, data: dict, end_time: Optional[int] = None) -> List[List[float]]:
