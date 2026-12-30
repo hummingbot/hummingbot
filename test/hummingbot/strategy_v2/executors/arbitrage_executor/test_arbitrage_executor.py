@@ -129,6 +129,16 @@ class TestArbitrageExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         self.assertIn(f"Arbitrage Status: {RunnableStatus.RUNNING}", format_status)
         self.assertIn("Trade PnL (%): 2.00 % | TX Cost (%): -1.00 % | Net PnL (%): 1.00 %", format_status)
 
+    def test_to_format_status_without_prices_returns_error_line(self):
+        self.executor._last_buy_price = None
+        self.executor._last_sell_price = None
+        self.assertEqual(
+            ["There was an error while formatting the status for the executor."],
+            self.executor.to_format_status(),
+        )
+        self.assertTrue(self.is_logged(
+            "WARNING", "There was an error while formatting the status for the executor."))
+
     @patch.object(ArbitrageExecutor, "place_order")
     def test_process_order_failed_event_increments_cumulative_failures(self, _):
         self.executor._cumulative_failures = 0
