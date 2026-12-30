@@ -599,6 +599,29 @@ class BacktestingEngineBase:
                 return
 
     @staticmethod
+    def _sharpe_ratio(starting_equity: float, cumulative_pnl: pd.Series,
+                      starts_at_starting_equity: bool = False) -> float:
+        # Per-period returns of the equity curve. Using the cumulative PnL
+        # level instead would reward gains that happen early and barely
+        # distinguish a steady path from a volatile one with the same drift.
+        # Executor PnLs are recorded after each trade, so the starting
+        # equity is prepended for the first return to count. The PnL
+        # timeseries already starts there: simulate_execution records the
+        # first candle before any executor action, so prepending again
+        # would invent an extra 0% period. Divide by the size of the
+        # previous equity: with a negative denominator a further loss
+        # would count as a gain.
+        pnl = cumulative_pnl.astype(float).reset_index(drop=True)
+        if not starts_at_starting_equity:
+            pnl = pd.concat([pd.Series([0.0]), pnl], ignore_index=True)
+        equity = pnl + float(starting_equity)
+        returns = equity.diff() / equity.shift(1).abs()
+        returns = returns.replace([np.inf, -np.inf], np.nan).dropna()
+        if len(returns) < 2 or returns.std() == 0:
+            return 0.0
+        return float(returns.mean() / returns.std())
+
+    @staticmethod
     def summarize_results(executors_info: List, total_amount_quote: float = 1000,
                           position_holds: Optional[List["BacktestPositionHold"]] = None,
                           final_price: Optional[Decimal] = None,
@@ -655,8 +678,9 @@ class BacktestingEngineBase:
                 drawdown = pnl_series - peak
                 max_draw_down = float(drawdown.min())
                 max_drawdown_pct = max_draw_down / float(total_amount_quote)
-                returns = pnl_series / float(total_amount_quote)
-                sharpe_ratio = float(returns.mean() / returns.std()) if returns.std() > 0 else 0
+                sharpe_ratio = BacktestingEngineBase._sharpe_ratio(
+                    float(total_amount_quote), pnl_series,
+                    starts_at_starting_equity=True)
             elif total_positions > 0:
                 # net_pnl_quote / filled_amount_quote come from ExecutorInfo as Decimal; cast once
                 # here so the whole branch stays in floats, like the pnl_timeseries branch above.
@@ -670,8 +694,8 @@ class BacktestingEngineBase:
                 drawdown = cumulative_returns - peak
                 max_draw_down = float(np.min(drawdown))
                 max_drawdown_pct = max_draw_down / non_hold_with_position["inventory"].iloc[0]
-                returns = non_hold_with_position["cumulative_returns"] / non_hold_with_position["cumulative_volume"]
-                sharpe_ratio = float(returns.mean() / returns.std()) if len(returns) > 1 else 0
+                sharpe_ratio = BacktestingEngineBase._sharpe_ratio(
+                    float(total_amount_quote), cumulative_returns)
             else:
                 max_draw_down = 0
                 max_drawdown_pct = 0
