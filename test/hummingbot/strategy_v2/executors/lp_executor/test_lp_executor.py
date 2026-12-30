@@ -1309,6 +1309,7 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         executor.lp_position_state.position_address = "pos123"
         executor.lp_position_state.lower_price = Decimal("95")
         executor.lp_position_state.upper_price = Decimal("105")
+        executor._pool_info = MagicMock(fee_pct=0.04)
 
         mock_position = MagicMock()
         mock_position.price = 100.0
@@ -1336,6 +1337,10 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         self.assertEqual(executor.lp_position_state.position_rent_refunded, Decimal("0.002"))
         self.assertEqual(executor.lp_position_state.tx_fee, Decimal("0.0001"))  # Close tx_fee added
         connector._trigger_remove_liquidity_event.assert_called_once()
+        # The trade volume metric turns the collected fees into volume with these.
+        event_kwargs = connector._trigger_remove_liquidity_event.call_args.kwargs
+        self.assertEqual(Decimal("0.04"), event_kwargs["fee_pct"])
+        self.assertEqual("meteora/clmm", event_kwargs["protocol"])
 
     async def test_close_position_exception(self):
         """Test _close_position handles exception during close (connector handles retry)"""
@@ -1409,6 +1414,7 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
 
         mock_pool_info = MagicMock()
         mock_pool_info.price = 100.0
+        mock_pool_info.fee_pct = 0.04
         executor._pool_info = mock_pool_info
 
         connector = self.strategy.connectors["solana-mainnet-beta"]

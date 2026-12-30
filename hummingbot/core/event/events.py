@@ -284,6 +284,12 @@ class RangePositionLiquidityRemovedEvent:
     base_fee: Optional[Decimal] = s_decimal_0
     quote_fee: Optional[Decimal] = s_decimal_0
     position_rent_refunded: Optional[Decimal] = s_decimal_0  # SOL rent refunded on close
+    # Pool fee rate as a PERCENT (Gateway's feePct), set on a full close. None when the
+    # emitter does not know it; volume derived from the fees then cannot be reported.
+    fee_pct: Optional[Decimal] = None
+    # Gateway protocol as "connector/type" (e.g. "meteora/clmm"). The unified Gateway
+    # connector's own name is a network, so it cannot label LP volume by itself.
+    protocol: Optional[str] = None
 
 
 @dataclass
