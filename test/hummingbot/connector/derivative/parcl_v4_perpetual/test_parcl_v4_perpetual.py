@@ -1,17 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
+import sys
+import types
+import unittest
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import Enum
-import json
-import logging
-import os
 from pathlib import Path
-import sys
-import types
-from typing import Any, Dict, List, Optional, Tuple
-import unittest
+from typing import Any, Dict, List, Optional
+from unittest.mock import AsyncMock
+
 
 def _find_repo_root() -> Path:
     for parent in Path(__file__).resolve().parents:
@@ -251,10 +252,14 @@ def _install_standalone_hummingbot_shims() -> None:
         order_type: OrderType
         trade_type: TradeType
         amount: Decimal
+        creation_timestamp: float
         price: Decimal = Decimal("0")
         exchange_order_id: Optional[str] = None
         position: PositionAction = PositionAction.OPEN
         executed_amount_base: Decimal = Decimal("0")
+
+        def update_exchange_order_id(self, exchange_order_id: str) -> None:
+            self.exchange_order_id = exchange_order_id
 
         async def get_exchange_order_id(self) -> str:
             return str(self.exchange_order_id or "")
@@ -296,9 +301,19 @@ def _install_standalone_hummingbot_shims() -> None:
 
     @dataclass
     class OrderBookMessage:
-        message_type: OrderBookMessageType
+        type: OrderBookMessageType
         content: Dict[str, Any]
         timestamp: float
+
+        def __init__(
+            self,
+            message_type: OrderBookMessageType,
+            content: Dict[str, Any],
+            timestamp: float,
+        ) -> None:
+            self.type = message_type
+            self.content = content
+            self.timestamp = timestamp
 
         @property
         def trading_pair(self) -> str:
@@ -322,14 +337,23 @@ def _install_standalone_hummingbot_shims() -> None:
     class OrderBookTrackerDataSource:
         _snapshot_messages_queue_key = "order_book_snapshot"
         _diff_messages_queue_key = "order_book_diff"
-        _trade_messages_queue_key = "order_book_trade"
+        _trade_messages_queue_key = "trade"
 
         def __init__(self, trading_pairs: List[str]) -> None:
-            self._trading_pairs = trading_pairs
+            self._trading_pairs = list(trading_pairs)
+            self._ws_assistant: Any = None
 
         @classmethod
         def logger(cls) -> logging.Logger:
             return logging.getLogger(cls.__name__)
+
+        def add_trading_pair(self, trading_pair: str) -> None:
+            if trading_pair not in self._trading_pairs:
+                self._trading_pairs.append(trading_pair)
+
+        def remove_trading_pair(self, trading_pair: str) -> None:
+            if trading_pair in self._trading_pairs:
+                self._trading_pairs.remove(trading_pair)
 
         def _time(self) -> float:
             return 1_792_000_000.0
@@ -481,6 +505,8 @@ def _install_standalone_hummingbot_shims() -> None:
         min_price_increment: Decimal = Decimal("0")
         min_base_amount_increment: Decimal = Decimal("0")
         min_notional_size: Decimal = Decimal("0")
+        buy_order_collateral_token: Optional[str] = None
+        sell_order_collateral_token: Optional[str] = None
 
     tr_mod.TradingRule = TradingRule  # type: ignore[attr-defined]
     sys.modules["hummingbot.connector.trading_rule"] = tr_mod
@@ -510,7 +536,7 @@ def _install_standalone_hummingbot_shims() -> None:
             self.order_updates: List[OrderUpdate] = []
             self.trade_updates: List[TradeUpdate] = []
 
-        def track_order(self, order: InFlightOrder) -> None:
+        def start_tracking_order(self, order: InFlightOrder) -> None:
             self.all_fillable_orders[order.client_order_id] = order
             if order.exchange_order_id:
                 self.all_fillable_orders_by_exchange_order_id[order.exchange_order_id] = order
@@ -524,9 +550,10 @@ def _install_standalone_hummingbot_shims() -> None:
     class _SimplePerpetualTrading:
         def __init__(self) -> None:
             self.account_positions: Dict[str, Position] = {}
+            self._position_mode: PositionMode = PositionMode.ONEWAY
 
         def position_key(self, trading_pair: str, side: PositionSide) -> str:
-            return f"{trading_pair}:{side.value}"
+            return f"{trading_pair}{side.name}" if self._position_mode == PositionMode.HEDGE else trading_pair
 
         def set_position(self, pos_key: str, position: Position) -> None:
             self.account_positions[pos_key] = position
@@ -535,8 +562,13 @@ def _install_standalone_hummingbot_shims() -> None:
             self.account_positions.pop(pos_key, None)
 
     class PerpetualDerivativePyBase:
-        def __init__(self, client_config_map: Any) -> None:
-            self._client_config_map = client_config_map
+        def __init__(
+            self,
+            balance_asset_limit: Optional[Dict[str, Dict[str, Decimal]]] = None,
+            rate_limits_share_pct: Decimal = Decimal("100"),
+        ) -> None:
+            self._balance_asset_limit = balance_asset_limit
+            self._rate_limits_share_pct = rate_limits_share_pct
             self._throttler = AsyncThrottler(self.rate_limits_rules)
             self._time_synchronizer = TimeSynchronizer()
             self._auth = self.authenticator
@@ -546,7 +578,17 @@ def _install_standalone_hummingbot_shims() -> None:
             self._account_available_balances: Dict[str, Decimal] = {}
             self._order_tracker = _SimpleOrderTracker()
             self._perpetual_trading = _SimplePerpetualTrading()
-            self.current_timestamp: float = 1_792_000_000.0
+            self._current_timestamp: float = float("nan")
+
+        @property
+        def current_timestamp(self) -> float:
+            return self._current_timestamp
+
+        def _set_current_timestamp(self, timestamp: float) -> None:
+            self._current_timestamp = timestamp
+
+        def _time(self) -> float:
+            return 1_792_000_000.0
 
         @classmethod
         def logger(cls) -> logging.Logger:
@@ -598,6 +640,9 @@ from hummingbot.connector.derivative.parcl_v4_perpetual.parcl_v4_perpetual_api_o
 from hummingbot.connector.derivative.parcl_v4_perpetual.parcl_v4_perpetual_auth import (  # noqa: E402
     MonotonicMillisecondNonceAllocator,
     ParclV4PerpetualAuth,
+    _pure_ed25519_public_key,
+    _pure_ed25519_sign,
+    _pure_ed25519_verify,
     verify_ed25519_signature,
 )
 from hummingbot.connector.derivative.parcl_v4_perpetual.parcl_v4_perpetual_derivative import (  # noqa: E402
@@ -698,18 +743,18 @@ SAMPLE_MARKETS = [
 ]
 
 # RFC 8032 Section 7.1 Test Vector 1 & 2 seeds/pubkeys/signatures
-RFC8032_TV1_SEED = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
-RFC8032_TV1_PUBKEY = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+RFC8032_TV1_SEED = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"  # noqa: mock
+RFC8032_TV1_PUBKEY = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"  # noqa: mock
 RFC8032_TV1_SIG_EMPTY = (
-    "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
-    "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+    "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"  # noqa: mock
+    "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"  # noqa: mock
 )
 
-RFC8032_TV2_SEED = "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"
-RFC8032_TV2_PUBKEY = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+RFC8032_TV2_SEED = "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"  # noqa: mock
+RFC8032_TV2_PUBKEY = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"  # noqa: mock
 RFC8032_TV2_SIG_0X72 = (
-    "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da"
-    "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"
+    "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da"  # noqa: mock
+    "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"  # noqa: mock
 )
 
 
@@ -734,6 +779,15 @@ class TestParclV4AuthAndSigning(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sig2.hex(), RFC8032_TV2_SIG_0X72)
         self.assertTrue(verify_ed25519_signature(auth2.public_key_bytes, b"\x72", sig2))
         self.assertFalse(verify_ed25519_signature(auth2.public_key_bytes, b"\x73", sig2))
+
+        # Directly exercise the pure-Python RFC 8032 Ed25519 fallback regardless of installed crypto backend
+        seed1 = bytes.fromhex(RFC8032_TV1_SEED)
+        pub1 = _pure_ed25519_public_key(seed1)
+        self.assertEqual(pub1.hex(), RFC8032_TV1_PUBKEY)
+        pure_sig1 = _pure_ed25519_sign(seed1, b"")
+        self.assertEqual(pure_sig1.hex(), RFC8032_TV1_SIG_EMPTY)
+        self.assertTrue(_pure_ed25519_verify(pub1, b"", pure_sig1))
+        self.assertFalse(_pure_ed25519_verify(pub1, b"tampered", pure_sig1))
 
     def test_canonical_json_byte_binding_no_whitespace_drift(self) -> None:
         """
@@ -819,7 +873,13 @@ class TestParclV4AuthAndSigning(unittest.IsolatedAsyncioTestCase):
             time_ms_provider=lambda: 1777725953636,
         )
         tx = {"CancelOrder": {"order_id": 12345}}
-        req = RESTRequest(method=RESTMethod.POST, url="https://v4-api.dev.parcllabs.com/v1/tx", data=tx, is_auth_required=True)
+        # Path 1: dict payload passed directly
+        req = RESTRequest(
+            method=RESTMethod.POST,
+            url="https://v4-api.dev.parcllabs.com/v1/tx",
+            data=tx,
+            is_auth_required=True,
+        )
         authed = await auth.rest_authenticate(req)
 
         self.assertEqual(authed.headers["Content-Type"], "application/json")
@@ -836,6 +896,38 @@ class TestParclV4AuthAndSigning(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(
             verify_ed25519_signature(bytes(envelope["signer"]), msg, bytes(envelope["signature"]))
         )
+
+        # Path 2: RESTAssistant pre-serializes `data` with json.dumps(tx) (with spaces) before calling rest_authenticate
+        rest_assistant_serialized = json.dumps(tx)
+        req_str = RESTRequest(
+            method=RESTMethod.POST,
+            url="https://v4-api.dev.parcllabs.com/v1/tx",
+            data=rest_assistant_serialized,
+            is_auth_required=True,
+        )
+        authed_str = await auth.rest_authenticate(req_str)
+        self.assertIsInstance(authed_str.data, str)
+        self.assertNotIn(": ", authed_str.data)
+        env2 = json.loads(authed_str.data)
+        self.assertEqual(env2["transaction"], tx)
+        msg2 = json.dumps(
+            [env2["chain_id"], env2["transaction"], env2["nonce"], env2["timestamp"]],
+            separators=(",", ":"),
+        ).encode("utf-8")
+        self.assertTrue(
+            verify_ed25519_signature(bytes(env2["signer"]), msg2, bytes(env2["signature"]))
+        )
+
+        # Path 3: defensive unwrap if a pre-signed JSON string was json.dumps'd by RESTAssistant
+        double_encoded = json.dumps(authed_str.data)
+        req_wrapped = RESTRequest(
+            method=RESTMethod.POST,
+            url="https://v4-api.dev.parcllabs.com/v1/tx",
+            data=double_encoded,
+            is_auth_required=True,
+        )
+        authed_unwrapped = await auth.rest_authenticate(req_wrapped)
+        self.assertEqual(authed_unwrapped.data, authed_str.data)
 
 
 class TestParclV4MarketsScalingAndUtils(unittest.TestCase):
@@ -893,12 +985,12 @@ class TestParclV4MarketsScalingAndUtils(unittest.TestCase):
 class TestParclV4OrderBookAndUserStream(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.connector = ParclV4PerpetualDerivative(
-            client_config_map={},
-            account_id=12,
-            agent_private_key=RFC8032_TV1_SEED,
+            parcl_v4_perpetual_account_id="12",
+            parcl_v4_perpetual_agent_private_key=RFC8032_TV1_SEED,
             trading_pairs=["NYC-USDC", "MIAMI-USDC"],
-            use_testnet=True,
+            domain=CONSTANTS.TESTNET_DOMAIN,
         )
+        self.connector._set_current_timestamp(1_792_000_000.0)
         self.connector._initialize_trading_pair_symbols_from_exchange_info(SAMPLE_MARKETS)
         self.ob_ds = ParclV4PerpetualAPIOrderBookDataSource(
             trading_pairs=["NYC-USDC", "MIAMI-USDC"],
@@ -936,11 +1028,105 @@ class TestParclV4OrderBookAndUserStream(unittest.IsolatedAsyncioTestCase):
         await self.ob_ds._parse_order_book_snapshot_message(ws_snapshot, queue)
         msg = queue.get_nowait()
 
-        self.assertEqual(msg.message_type, OrderBookMessageType.SNAPSHOT)
+        self.assertEqual(msg.type, OrderBookMessageType.SNAPSHOT)
         self.assertEqual(msg.trading_pair, "NYC-USDC")
         # Bids sorted descending, asks sorted ascending, scaled by 1e8 / 1e6
-        self.assertEqual(msg.bids, [[470.18, 0.5], [469.77, 1.2]])
-        self.assertEqual(msg.asks, [[472.71, 0.3], [473.03, 0.8]])
+        self.assertEqual(msg.content["bids"], [[470.18, 0.5], [469.77, 1.2]])
+        self.assertEqual(msg.content["asks"], [[472.71, 0.3], [473.03, 0.8]])
+
+    async def test_dynamic_subscribe_and_unsubscribe_trading_pair(self) -> None:
+        # Disconnected -> returns False cleanly
+        self.assertFalse(await self.ob_ds.subscribe_to_trading_pair("NYC-USDC"))
+        self.assertFalse(await self.ob_ds.unsubscribe_from_trading_pair("NYC-USDC"))
+
+        sent_payloads: List[Dict[str, Any]] = []
+
+        class _FakeWS:
+            async def send(self, req: Any) -> None:
+                sent_payloads.append(req.payload)
+
+        self.ob_ds._ws_assistant = _FakeWS()  # type: ignore[assignment]
+        self.assertTrue(await self.ob_ds.unsubscribe_from_trading_pair("MIAMI-USDC"))
+        self.assertNotIn("MIAMI-USDC", self.ob_ds._trading_pairs)
+        self.assertEqual(sent_payloads[-1]["type"], "unsubscribe")
+        self.assertEqual(len(sent_payloads[-1]["channels"]), 4)
+
+        self.assertTrue(await self.ob_ds.subscribe_to_trading_pair("MIAMI-USDC"))
+        self.assertIn("MIAMI-USDC", self.ob_ds._trading_pairs)
+        self.assertEqual(sent_payloads[-1]["type"], "subscribe")
+        self.assertEqual(sent_payloads[-1]["channels"][0], {"channel": "orderbook", "market_id": 65540})
+
+    async def test_orderbook_rest_funding_snapshot_and_ws_lifecycle(self) -> None:
+        class _FakeRest:
+            async def execute_request(self, url: str, **kwargs: Any) -> Any:
+                if url.endswith("/v1/markets/65537/funding"):
+                    return {
+                        "fundingRate": "8000",
+                        "lastFundingTimestamp": 1791997929000,
+                        "fundingIntervalSecs": 3600,
+                    }
+                if url.endswith("/v1/markets/65537"):
+                    return SAMPLE_MARKETS[0]
+                if url.endswith("/v1/markets/65537/orderbook"):
+                    return {
+                        "bids": [{"price": "47018000000", "size": "500000"}],
+                        "asks": [{"price": "47271000000", "size": "300000"}],
+                    }
+                if url.endswith("/v1/node/info"):
+                    return {"block_timestamp": 1792000000}
+                raise AssertionError(f"Unexpected URL: {url}")
+
+        ws_sent: List[Any] = []
+        ws_connected: List[Dict[str, Any]] = []
+
+        class _FakeWS:
+            async def connect(self, **kwargs: Any) -> None:
+                ws_connected.append(kwargs)
+
+            async def send(self, req: Any) -> None:
+                ws_sent.append(req.payload)
+
+        self.ob_ds._api_factory.get_rest_assistant = AsyncMock(return_value=_FakeRest())  # type: ignore[method-assign]
+        self.ob_ds._api_factory.get_ws_assistant = AsyncMock(return_value=_FakeWS())  # type: ignore[method-assign]
+
+        funding = await self.ob_ds.get_funding_info("NYC-USDC")
+        self.assertEqual(funding.trading_pair, "NYC-USDC")
+        self.assertEqual(funding.index_price, Decimal("472.6"))
+        self.assertEqual(funding.mark_price, Decimal("473.64"))
+        self.assertEqual(funding.rate, Decimal("0.000008"))
+
+        snap = await self.ob_ds._order_book_snapshot("NYC-USDC")
+        self.assertEqual(snap.type, OrderBookMessageType.SNAPSHOT)
+        self.assertEqual(snap.content["bids"], [[470.18, 0.5]])
+
+        # Diff parser delegates to snapshot replacement
+        diff_q: asyncio.Queue = asyncio.Queue()
+        await self.ob_ds._parse_order_book_diff_message(
+            {"market_id": 65537, "bids": [{"price": "47000000000", "size": "100000"}], "asks": []},
+            diff_q,
+        )
+        self.assertEqual(diff_q.get_nowait().type, OrderBookMessageType.SNAPSHOT)
+
+        ws = await self.ob_ds._connected_websocket_assistant()
+        self.assertEqual(ws_connected[0]["ws_url"], CONSTANTS.WSS_URLS[CONSTANTS.TESTNET_DOMAIN])
+        await self.ob_ds._subscribe_channels(ws)
+        self.assertEqual(ws_sent[-1]["type"], "subscribe")
+        self.assertEqual(len(ws_sent[-1]["channels"]), 8)
+
+        # User stream connect, subscribe, and heartbeat ping
+        self.user_ds._api_factory.get_ws_assistant = AsyncMock(return_value=_FakeWS())  # type: ignore[method-assign]
+        u_ws = await self.user_ds._connected_websocket_assistant()
+        await self.user_ds._subscribe_channels(u_ws)
+        await self.user_ds._send_ping(u_ws)
+        self.assertEqual(self.user_ds.account_id, 12)
+        self.assertEqual(ws_sent[-2]["type"], "subscribe")
+        self.assertEqual(ws_sent[-1], {"type": "ping"})
+
+        # Web utils helpers
+        self.assertEqual(web_utils.wss_url(CONSTANTS.DEFAULT_DOMAIN), CONSTANTS.WSS_URLS[CONSTANTS.DEFAULT_DOMAIN])
+        with self.assertRaises(ValueError):
+            web_utils.chain_id_for_domain("invalid_domain")
+        self.assertIsNotNone(web_utils.create_throttler())
 
     async def test_ws_trade_funding_oracle_and_pong_routing(self) -> None:
         fill_msg = {
@@ -964,7 +1150,7 @@ class TestParclV4OrderBookAndUserStream(unittest.IsolatedAsyncioTestCase):
         trade_q: asyncio.Queue = asyncio.Queue()
         await self.ob_ds._parse_trade_message(fill_msg, trade_q)
         trade_obm = trade_q.get_nowait()
-        self.assertEqual(trade_obm.message_type, OrderBookMessageType.TRADE)
+        self.assertEqual(trade_obm.type, OrderBookMessageType.TRADE)
         self.assertEqual(trade_obm.content["price"], 472.6)
         self.assertEqual(trade_obm.content["amount"], 0.1)
         self.assertEqual(trade_obm.content["trade_id"], "9dd57899abc")
@@ -1030,13 +1216,33 @@ class TestParclV4OrderBookAndUserStream(unittest.IsolatedAsyncioTestCase):
 class TestParclV4DerivativeOrdersEventsAndOracleGate(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.connector = ParclV4PerpetualDerivative(
-            client_config_map={},
-            account_id=27,
-            agent_private_key=RFC8032_TV1_SEED,
+            parcl_v4_perpetual_account_id=27,
+            parcl_v4_perpetual_agent_private_key=RFC8032_TV1_SEED,
             trading_pairs=["NYC-USDC", "MIAMI-USDC"],
-            use_testnet=True,
+            domain=CONSTANTS.TESTNET_DOMAIN,
         )
+        self.connector._set_current_timestamp(1_792_000_000.0)
         self.connector._initialize_trading_pair_symbols_from_exchange_info(SAMPLE_MARKETS)
+
+    async def test_non_trading_default_configuration_instantiation(self) -> None:
+        """Verify connector instantiates cleanly with Hummingbot settings.py default non-trading kwargs."""
+        readonly = ParclV4PerpetualDerivative(
+            parcl_v4_perpetual_account_id="",
+            parcl_v4_perpetual_agent_private_key="",
+            trading_pairs=[],
+            trading_required=False,
+            balance_asset_limit={},
+            rate_limits_share_pct=Decimal("100"),
+            domain=CONSTANTS.TESTNET_DOMAIN,
+        )
+        self.assertEqual(readonly.name, CONSTANTS.TESTNET_DOMAIN)
+        self.assertIsNone(readonly.authenticator)
+        self.assertFalse(readonly.is_trading_required)
+        await readonly._update_trading_fees()
+
+        # Verify OTHER_DOMAINS_KEYS exposes a distinct testnet config map
+        self.assertEqual(utils.KEYS.connector, CONSTANTS.DEFAULT_DOMAIN)
+        self.assertEqual(utils.OTHER_DOMAINS_KEYS[CONSTANTS.TESTNET_DOMAIN].connector, CONSTANTS.TESTNET_DOMAIN)
 
     def test_place_order_payload_omits_defaulted_fields(self) -> None:
         """
@@ -1183,11 +1389,12 @@ class TestParclV4DerivativeOrdersEventsAndOracleGate(unittest.IsolatedAsyncioTes
             order_type=OrderType.LIMIT_MAKER,
             trade_type=TradeType.SELL,
             amount=Decimal("0.1"),
+            creation_timestamp=1_792_000_000.0,
             price=Decimal("446.48"),
             exchange_order_id="12300",
             position=PositionAction.OPEN,
         )
-        self.connector._order_tracker.track_order(order)
+        self.connector._order_tracker.start_tracking_order(order)
         self.connector._exchange_order_id_to_client_id["12300"] = "HBOT-1"
 
         # Account 27 is the MAKER on this fill
@@ -1323,14 +1530,143 @@ class TestParclV4DerivativeOrdersEventsAndOracleGate(unittest.IsolatedAsyncioTes
         self.assertEqual(self.connector._account_available_balances["USDC"], Decimal("152.48"))
         self.assertEqual(self.connector._account_balances["PRCL"], Decimal("10"))
 
-        pos = self.connector._perpetual_trading.account_positions["NYC-USDC:LONG"]
+        pos_key = self.connector._perpetual_trading.position_key("NYC-USDC", PositionSide.LONG)
+        pos = self.connector._perpetual_trading.account_positions[pos_key]
         self.assertEqual(pos.amount, Decimal("2"))
         self.assertEqual(pos.entry_price, Decimal("474.1"))
         self.assertEqual(pos.unrealized_pnl, Decimal("-3"))
         self.assertEqual(pos.leverage, Decimal("10"))
 
+    async def test_leverage_position_mode_order_status_and_funding(self) -> None:
+        ok, msg = await self.connector._set_trading_pair_leverage("NYC-USDC", 5)
+        self.assertTrue(ok)
+        self.assertEqual(msg, "")
+        bad_ok, _ = await self.connector._set_trading_pair_leverage("NYC-USDC", 50)
+        self.assertFalse(bad_ok)
+
+        mode_ok, _ = await self.connector._trading_pair_position_mode_set(PositionMode.ONEWAY, "NYC-USDC")
+        self.assertTrue(mode_ok)
+        hedge_ok, _ = await self.connector._trading_pair_position_mode_set(PositionMode.HEDGE, "NYC-USDC")
+        self.assertFalse(hedge_ok)
+
+        async def _fake_api_get(path_url: str, **kwargs: Any) -> Any:
+            if path_url == "/v1/accounts/27/orders":
+                return [
+                    {
+                        "orderId": 55501,
+                        "originalSize": "100000",
+                        "remainingSize": "40000",
+                        "timestamp": 1792000001000,
+                    }
+                ]
+            if path_url == "/v1/markets/65537/funding":
+                return {"fundingRate": "8000", "lastFundingTimestamp": 1791997929000}
+            if path_url == "/v1/markets":
+                return SAMPLE_MARKETS
+            raise AssertionError(f"Unexpected path: {path_url}")
+
+        self.connector._api_get = _fake_api_get  # type: ignore[method-assign]
+        tracked = InFlightOrder(
+            client_order_id="HBOT-STATUS-1",
+            trading_pair="NYC-USDC",
+            order_type=OrderType.LIMIT,
+            trade_type=TradeType.BUY,
+            amount=Decimal("0.1"),
+            creation_timestamp=1_792_000_000.0,
+            price=Decimal("470.18"),
+            exchange_order_id="55501",
+        )
+        status_update = await self.connector._request_order_status(tracked)
+        self.assertEqual(status_update.new_state, OrderState.PARTIALLY_FILLED)
+
+        ts_sec, rate, payment = await self.connector._fetch_last_fee_payment("NYC-USDC")
+        self.assertEqual(ts_sec, 1791997929.0)
+        self.assertEqual(rate, Decimal("0.000008"))
+        self.assertEqual(payment, Decimal("0"))
+
+        prices = await self.connector.get_last_traded_prices(["NYC-USDC"])
+        self.assertEqual(prices["NYC-USDC"], 473.64)
+        self.assertEqual(await self.connector._get_last_traded_price("NYC-USDC"), 473.64)
+
+        # Verify connector metadata properties and helpers
+        self.assertEqual(self.connector.client_order_id_max_length, CONSTANTS.MAX_ORDER_ID_LEN)
+        self.assertEqual(self.connector.client_order_id_prefix, CONSTANTS.BROKER_ID)
+        self.assertEqual(self.connector.trading_rules_request_path, CONSTANTS.MARKETS_PATH_URL)
+        self.assertEqual(self.connector.trading_pairs_request_path, CONSTANTS.MARKETS_PATH_URL)
+        self.assertEqual(self.connector.check_network_request_path, CONSTANTS.NODE_INFO_PATH_URL)
+        self.assertTrue(self.connector.is_cancel_request_in_exchange_synchronous)
+        self.assertEqual(self.connector.funding_fee_poll_interval, CONSTANTS.FUNDING_FEE_POLL_INTERVAL)
+        self.assertEqual(self.connector.supported_order_types(), [OrderType.LIMIT, OrderType.LIMIT_MAKER, OrderType.MARKET])
+        self.assertEqual(self.connector.supported_position_modes(), [PositionMode.ONEWAY])
+        self.assertEqual(self.connector.get_buy_collateral_token("NYC-USDC"), "USDC")
+        self.assertEqual(self.connector.get_sell_collateral_token("NYC-USDC"), "USDC")
+        self.assertTrue(self.connector._is_request_exception_related_to_time_synchronizer(Exception("invalid nonce")))
+        self.assertTrue(self.connector._is_order_not_found_during_status_update_error(Exception("order not found")))
+        self.assertTrue(self.connector._is_order_not_found_during_cancelation_error(Exception("unknown order")))
+        self.assertEqual(await self.connector._all_trade_updates_for_order(tracked), [])
+        self.assertIsInstance(self.connector._create_order_book_data_source(), ParclV4PerpetualAPIOrderBookDataSource)
+        self.assertIsInstance(self.connector._create_user_stream_data_source(), ParclV4PerpetualAPIUserStreamDataSource)
+        self.assertIsNotNone(
+            self.connector._get_fee(
+                base_currency="NYC",
+                quote_currency="USDC",
+                order_type=OrderType.LIMIT_MAKER,
+                order_side=TradeType.BUY,
+                position_action=PositionAction.OPEN,
+                amount=Decimal("1"),
+                price=Decimal("470"),
+            )
+        )
+
+    async def test_user_stream_event_listener_handles_orders_fills_and_liquidations(self) -> None:
+        order = InFlightOrder(
+            client_order_id="HBOT-US-1",
+            trading_pair="NYC-USDC",
+            order_type=OrderType.LIMIT,
+            trade_type=TradeType.BUY,
+            amount=Decimal("0.1"),
+            creation_timestamp=1_792_000_000.0,
+            price=Decimal("470.0"),
+            exchange_order_id="77701",
+            position=PositionAction.OPEN,
+        )
+        self.connector._order_tracker.start_tracking_order(order)
+        self.connector._exchange_order_id_to_client_id["77701"] = "HBOT-US-1"
+
+        self.connector._update_positions = AsyncMock()  # type: ignore[method-assign]
+        self.connector._update_balances = AsyncMock()  # type: ignore[method-assign]
+
+        events = [
+            {"type": "orderPlaced", "order_id": 77701},
+            {
+                "type": "fill",
+                "market_id": 65537,
+                "price": "47000000000",
+                "size": "50000",
+                "taker_order_id": 77701,
+                "maker_order_id": 88801,
+                "taker_account_id": 27,
+                "maker_account_id": 9,
+                "taker_fee": "11750",
+                "maker_fee": "0",
+                "tx_hash": "0xfill1",
+            },
+            {"type": "orderCanceled", "order_id": 77701, "reason": "UserRequested"},
+            {"type": "liquidation", "account_id": 27, "market_id": 65537},
+        ]
+
+        async def _fake_iter():
+            for ev in events:
+                yield ev
+
+        self.connector._iter_user_event_queue = _fake_iter  # type: ignore[method-assign]
+        await self.connector._user_stream_event_listener()
+
+        self.assertEqual(self.connector._update_positions.await_count, 2)
+        self.assertEqual(self.connector._update_balances.await_count, 2)
+
     async def test_end_to_end_place_and_cancel_order_roundtrip(self) -> None:
-        """Verify full _place_order -> signed POST /v1/tx -> TxExecutionResponse -> _place_cancel flow."""
+        """Verify full _place_order -> RESTAssistant/Auth signing -> TxExecutionResponse -> _place_cancel flow."""
         posted_bodies: List[str] = []
 
         class _FakeRestAssistant:
@@ -1340,12 +1676,29 @@ class TestParclV4DerivativeOrdersEventsAndOracleGate(unittest.IsolatedAsyncioTes
                     "capabilities": {"accountScopedCancelAll": True},
                 }
 
-        self.connector._web_assistants_factory._rest_assistant = _FakeRestAssistant()  # type: ignore[attr-defined]
+        self.connector._web_assistants_factory.get_rest_assistant = AsyncMock(  # type: ignore[method-assign]
+            return_value=_FakeRestAssistant()
+        )
 
-        async def _fake_api_post(path_url: str, data: str, **kwargs: Any) -> Dict[str, Any]:
+        async def _fake_api_post(
+            path_url: str,
+            data: Dict[str, Any],
+            is_auth_required: bool = False,
+            **kwargs: Any,
+        ) -> Dict[str, Any]:
             self.assertEqual(path_url, "/v1/tx")
-            posted_bodies.append(data)
-            envelope = json.loads(data)
+            self.assertTrue(is_auth_required)
+            # Simulate Hummingbot's RESTAssistant.execute_request_and_get_response -> auth.rest_authenticate
+            req = RESTRequest(
+                method=RESTMethod.POST,
+                url=web_utils.private_rest_url(path_url, domain=self.connector.domain),
+                data=json.dumps(data),
+                is_auth_required=is_auth_required,
+            )
+            authed = await self.connector._auth.rest_authenticate(req)
+            self.assertIsInstance(authed.data, str)
+            posted_bodies.append(authed.data)
+            envelope = json.loads(authed.data)
             # Verify cryptographic Ed25519 signature on the exact submitted body
             msg = json.dumps(
                 [envelope["chain_id"], envelope["transaction"], envelope["nonce"], envelope["timestamp"]],
@@ -1410,6 +1763,7 @@ class TestParclV4DerivativeOrdersEventsAndOracleGate(unittest.IsolatedAsyncioTes
             order_type=OrderType.LIMIT_MAKER,
             trade_type=TradeType.BUY,
             amount=Decimal("0.1"),
+            creation_timestamp=1_792_000_000.0,
             price=Decimal("470.18"),
             exchange_order_id=exch_order_id,
         )

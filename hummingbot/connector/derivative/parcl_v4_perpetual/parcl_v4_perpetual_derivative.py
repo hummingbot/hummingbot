@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import asyncio
-from decimal import Decimal, ROUND_DOWN
-import time
-from typing import Any, Dict, List, Optional, Tuple, TYPE_CHECKING
+import math
+from decimal import ROUND_DOWN, Decimal
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from bidict import bidict
 
@@ -15,9 +15,7 @@ from hummingbot.connector.derivative.parcl_v4_perpetual import (
 from hummingbot.connector.derivative.parcl_v4_perpetual.parcl_v4_perpetual_api_order_book_data_source import (
     ParclV4PerpetualAPIOrderBookDataSource,
 )
-from hummingbot.connector.derivative.parcl_v4_perpetual.parcl_v4_perpetual_auth import (
-    ParclV4PerpetualAuth,
-)
+from hummingbot.connector.derivative.parcl_v4_perpetual.parcl_v4_perpetual_auth import ParclV4PerpetualAuth
 from hummingbot.connector.derivative.parcl_v4_perpetual.parcl_v4_perpetual_user_stream_data_source import (
     ParclV4PerpetualAPIUserStreamDataSource,
 )
@@ -31,11 +29,7 @@ from hummingbot.core.data_type.order_book_tracker_data_source import OrderBookTr
 from hummingbot.core.data_type.trade_fee import TokenAmount, TradeFeeBase
 from hummingbot.core.data_type.user_stream_tracker_data_source import UserStreamTrackerDataSource
 from hummingbot.core.utils.estimate_fee import build_perpetual_trade_fee
-from hummingbot.core.web_assistant.connections.data_types import RESTMethod
 from hummingbot.core.web_assistant.web_assistants_factory import WebAssistantsFactory
-
-if TYPE_CHECKING:
-    from hummingbot.client.config.config_helpers import ClientConfigAdapter
 
 
 class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
@@ -48,20 +42,22 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
 
     web_utils = web_utils
 
+    SHORT_POLL_INTERVAL = 5.0
+    LONG_POLL_INTERVAL = 120.0
+
     def __init__(
         self,
-        client_config_map: "ClientConfigAdapter",
-        account_id: int = 0,
-        agent_private_key: str = "",
+        balance_asset_limit: Optional[Dict[str, Dict[str, Decimal]]] = None,
+        rate_limits_share_pct: Decimal = Decimal("100"),
+        parcl_v4_perpetual_account_id: Union[int, str] = "",
+        parcl_v4_perpetual_agent_private_key: str = "",
         trading_pairs: Optional[List[str]] = None,
         trading_required: bool = True,
         domain: str = CONSTANTS.DEFAULT_DOMAIN,
-        use_testnet: bool = False,
     ) -> None:
-        if use_testnet and domain == CONSTANTS.DEFAULT_DOMAIN:
-            domain = CONSTANTS.TESTNET_DOMAIN
-        self._account_id = int(account_id)
-        self._agent_private_key = agent_private_key
+        cleaned_account_id = str(parcl_v4_perpetual_account_id).strip() if parcl_v4_perpetual_account_id is not None else ""
+        self._account_id = int(cleaned_account_id) if cleaned_account_id else 0
+        self._agent_private_key = parcl_v4_perpetual_agent_private_key or ""
         self._trading_required = trading_required
         self._trading_pairs = trading_pairs or []
         self._domain = domain
@@ -80,7 +76,7 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
         # Account trailing 30d volume used for /v1/fee-tiers resolution
         self._fee_tier_volume_30d: int = 0
 
-        super().__init__(client_config_map)
+        super().__init__(balance_asset_limit, rate_limits_share_pct)
 
     @property
     def name(self) -> str:
@@ -226,6 +222,20 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
             price=price,
         )
 
+    async def _update_trading_fees(self) -> None:
+        """
+        Update fees information from the exchange.
+        Per-tier maker/taker schedules are resolved via `utils.select_fee_tier`
+        when fee tiers are queried; default schema fees apply otherwise.
+        """
+        pass
+
+    def _safe_current_timestamp(self) -> float:
+        ts = self.current_timestamp
+        if ts is None or math.isnan(ts):
+            return self._time()
+        return float(ts)
+
     def _initialize_trading_pair_symbols_from_exchange_info(self, exchange_info: Any) -> None:
         markets = exchange_info if isinstance(exchange_info, list) else exchange_info.get("markets", [])
         id_to_pair, _ = utils.build_market_mappings(markets)
@@ -263,6 +273,8 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
                     min_price_increment=tick_size,
                     min_base_amount_increment=min_size_increment,
                     min_notional_size=Decimal("1"),
+                    buy_order_collateral_token=CONSTANTS.QUOTE_ASSET,
+                    sell_order_collateral_token=CONSTANTS.QUOTE_ASSET,
                 )
             )
         return rules
@@ -272,10 +284,11 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
         return prices.get(trading_pair, 0.0)
 
     async def get_last_traded_prices(self, trading_pairs: List[str]) -> Dict[str, float]:
-        markets = await self._api_get(
+        raw_markets = await self._api_get(
             path_url=CONSTANTS.MARKETS_PATH_URL,
             limit_id=CONSTANTS.MARKETS_PATH_URL,
         )
+        markets = raw_markets if isinstance(raw_markets, list) else raw_markets.get("markets", [])
         id_to_pair, _ = utils.build_market_mappings(markets)
         prices: Dict[str, float] = {}
         wanted = set(trading_pairs)
@@ -508,10 +521,9 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
         if self._auth is None:
             raise RuntimeError("Cannot submit transaction without an agent_private_key configured.")
         await self.ensure_chain_id_verified()
-        signed = self._auth.sign_transaction(transaction)
         return await self._api_post(
             path_url=CONSTANTS.TX_PATH_URL,
-            data=signed.body_str,
+            data=transaction,
             is_auth_required=True,
             limit_id=CONSTANTS.TX_PATH_URL,
         )
@@ -559,7 +571,7 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
                 f"Parcl V4 PlaceOrder failed{code_suffix}: {parsed['error'] or parsed['status']}"
             )
 
-        transact_time = self.current_timestamp
+        transact_time = self._safe_current_timestamp()
         exchange_order_id = ""
         if parsed["order_placed"]:
             exchange_order_id = str(parsed["order_placed"][0]["order_id"])
@@ -575,6 +587,9 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
 
         if exchange_order_id:
             self._exchange_order_id_to_client_id[exchange_order_id] = order_id
+            tracked = self._order_tracker.all_fillable_orders.get(order_id)
+            if tracked is not None and tracked.exchange_order_id is None:
+                tracked.update_exchange_order_id(exchange_order_id)
 
         # Immediately emit fill updates for any synchronous fills in the finalized block
         for fill in parsed["fills"]:
@@ -675,11 +690,12 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
         return []
 
     async def _request_order_status(self, tracked_order: InFlightOrder) -> OrderUpdate:
+        exchange_order_id = tracked_order.exchange_order_id or await tracked_order.get_exchange_order_id()
         open_orders = await self._api_get(
             path_url=CONSTANTS.ACCOUNT_ORDERS_PATH_URL.format(account_id=self._account_id),
             limit_id=CONSTANTS.ACCOUNT_ORDERS_PATH_URL,
         )
-        exchange_order_id = tracked_order.exchange_order_id
+        now_ts = self._safe_current_timestamp()
         for order_data in open_orders:
             if str(order_data.get("orderId")) == str(exchange_order_id):
                 orig_size = utils.unscale_size(order_data.get("originalSize", order_data.get("remainingSize", "0")))
@@ -692,7 +708,7 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
                     new_state = OrderState.OPEN
                 return OrderUpdate(
                     trading_pair=tracked_order.trading_pair,
-                    update_timestamp=float(order_data.get("timestamp", self.current_timestamp * 1000)) / 1000.0,
+                    update_timestamp=float(order_data.get("timestamp", now_ts * 1000)) / 1000.0,
                     new_state=new_state,
                     client_order_id=tracked_order.client_order_id,
                     exchange_order_id=str(exchange_order_id),
@@ -706,7 +722,7 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
         )
         return OrderUpdate(
             trading_pair=tracked_order.trading_pair,
-            update_timestamp=self.current_timestamp,
+            update_timestamp=now_ts,
             new_state=terminal_state,
             client_order_id=tracked_order.client_order_id,
             exchange_order_id=str(exchange_order_id or ""),
@@ -792,7 +808,7 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
         fill_size = utils.unscale_size(fill_event["size"])
         fee_usdc = utils.unscale_usdc(raw_fee)  # Can be negative (maker rebate)
         raw_ts = fill_event.get("timestamp")
-        fill_ts = (float(raw_ts) / 1000.0) if raw_ts is not None else self.current_timestamp
+        fill_ts = (float(raw_ts) / 1000.0) if raw_ts is not None else self._safe_current_timestamp()
         resolved_hash = tx_hash or fill_event.get("tx_hash") or ""
         trade_id = f"{resolved_hash}:{exch_order_id}:{fill_event.get('size')}:{int(fill_ts * 1000)}"
 
@@ -828,7 +844,7 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
                     if tracked is not None:
                         order_update = OrderUpdate(
                             trading_pair=tracked.trading_pair,
-                            update_timestamp=self.current_timestamp,
+                            update_timestamp=self._safe_current_timestamp(),
                             new_state=OrderState.OPEN,
                             client_order_id=tracked.client_order_id,
                             exchange_order_id=exch_order_id,
@@ -843,7 +859,7 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
                         new_state = CONSTANTS.CANCEL_REASON_ORDER_STATE.get(reason, OrderState.CANCELED)
                         order_update = OrderUpdate(
                             trading_pair=tracked.trading_pair,
-                            update_timestamp=self.current_timestamp,
+                            update_timestamp=self._safe_current_timestamp(),
                             new_state=new_state,
                             client_order_id=tracked.client_order_id,
                             exchange_order_id=exch_order_id,
@@ -870,6 +886,3 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
                     exc_info=True,
                 )
                 await self._sleep(1.0)
-
-    def _get_poll_interval(self) -> float:
-        return CONSTANTS.UPDATE_ORDER_STATUS_MIN_INTERVAL

@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 import hashlib
 import json
 import threading
 import time
+from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from hummingbot.connector.derivative.parcl_v4_perpetual import parcl_v4_perpetual_constants as CONSTANTS
@@ -361,6 +361,9 @@ class ParclV4PerpetualAuth(AuthBase):
         """
         Authenticate a Parcl V4 `POST /v1/tx` request by wrapping its transaction
         payload in a locally signed direct envelope.
+
+        Handles both raw transaction dicts and JSON-serialized transaction strings
+        produced by Hummingbot's `RESTAssistant.execute_request_and_get_response`.
         """
         headers = dict(request.headers or {})
         headers["Content-Type"] = "application/json"
@@ -378,8 +381,25 @@ class ParclV4PerpetualAuth(AuthBase):
                 signed = self.sign_transaction(request.data)
                 request.data = signed.body_str
         elif isinstance(request.data, str):
-            # Pre-signed raw JSON envelope string — preserve exact bytes!
-            pass
+            try:
+                parsed = json.loads(request.data)
+            except ValueError:
+                return request
+            if isinstance(parsed, dict):
+                if "signature" in parsed and "signer" in parsed and "transaction" in parsed:
+                    # Already a signed JSON envelope string — preserve exact bytes
+                    return request
+                # Raw transaction dict serialized by RESTAssistant — sign once cleanly
+                signed = self.sign_transaction(parsed)
+                request.data = signed.body_str
+            elif isinstance(parsed, str):
+                # Defensive: unwrap if a pre-signed JSON string was json.dumps'd by RESTAssistant
+                try:
+                    inner = json.loads(parsed)
+                except ValueError:
+                    return request
+                if isinstance(inner, dict) and "signature" in inner and "signer" in inner and "transaction" in inner:
+                    request.data = parsed
         return request
 
     async def ws_authenticate(self, request: WSRequest) -> WSRequest:

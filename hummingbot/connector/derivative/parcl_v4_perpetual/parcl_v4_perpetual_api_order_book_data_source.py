@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from decimal import Decimal
 import time
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
@@ -169,8 +168,18 @@ class ParclV4PerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
         await ws.connect(
             ws_url=web_utils.wss_url(self._domain),
             ping_timeout=CONSTANTS.PING_TIMEOUT,
+            message_timeout=CONSTANTS.WS_HEARTBEAT_TIME_INTERVAL,
         )
         return ws
+
+    @staticmethod
+    def _channels_for_market(market_id: int) -> List[Dict[str, Any]]:
+        return [
+            {"channel": CONSTANTS.WS_CHANNEL_ORDERBOOK, "market_id": market_id},
+            {"channel": CONSTANTS.WS_CHANNEL_TRADES, "market_id": market_id},
+            {"channel": CONSTANTS.WS_CHANNEL_FUNDING, "market_id": market_id},
+            {"channel": CONSTANTS.WS_CHANNEL_ORACLE, "market_id": market_id},
+        ]
 
     async def _subscribe_channels(self, ws: WSAssistant) -> None:
         try:
@@ -179,15 +188,7 @@ class ParclV4PerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
                 market_id_str = await self._connector.exchange_symbol_associated_to_pair(
                     trading_pair=trading_pair
                 )
-                market_id = int(market_id_str)
-                channels.extend(
-                    [
-                        {"channel": CONSTANTS.WS_CHANNEL_ORDERBOOK, "market_id": market_id},
-                        {"channel": CONSTANTS.WS_CHANNEL_TRADES, "market_id": market_id},
-                        {"channel": CONSTANTS.WS_CHANNEL_FUNDING, "market_id": market_id},
-                        {"channel": CONSTANTS.WS_CHANNEL_ORACLE, "market_id": market_id},
-                    ]
-                )
+                channels.extend(self._channels_for_market(int(market_id_str)))
             if channels:
                 subscribe_request = WSJSONRequest(
                     payload={
@@ -208,7 +209,63 @@ class ParclV4PerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
             )
             raise
 
+    async def subscribe_to_trading_pair(self, trading_pair: str) -> bool:
+        """Dynamically subscribe to public channels for a single trading pair."""
+        if self._ws_assistant is None:
+            self.logger().warning(
+                f"Cannot subscribe to {trading_pair}: WebSocket connection not established."
+            )
+            return False
+        try:
+            market_id_str = await self._connector.exchange_symbol_associated_to_pair(
+                trading_pair=trading_pair
+            )
+            subscribe_request = WSJSONRequest(
+                payload={
+                    "type": "subscribe",
+                    "channels": self._channels_for_market(int(market_id_str)),
+                }
+            )
+            await self._ws_assistant.send(subscribe_request)
+            self.add_trading_pair(trading_pair)
+            self.logger().info(f"Subscribed to Parcl V4 public channels for {trading_pair}.")
+            return True
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self.logger().exception(f"Error subscribing to {trading_pair}.")
+            return False
+
+    async def unsubscribe_from_trading_pair(self, trading_pair: str) -> bool:
+        """Dynamically unsubscribe from public channels for a single trading pair."""
+        if self._ws_assistant is None:
+            self.logger().warning(
+                f"Cannot unsubscribe from {trading_pair}: WebSocket connection not established."
+            )
+            return False
+        try:
+            market_id_str = await self._connector.exchange_symbol_associated_to_pair(
+                trading_pair=trading_pair
+            )
+            unsubscribe_request = WSJSONRequest(
+                payload={
+                    "type": "unsubscribe",
+                    "channels": self._channels_for_market(int(market_id_str)),
+                }
+            )
+            await self._ws_assistant.send(unsubscribe_request)
+            self.remove_trading_pair(trading_pair)
+            self.logger().info(f"Unsubscribed from Parcl V4 public channels for {trading_pair}.")
+            return True
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self.logger().exception(f"Error unsubscribing from {trading_pair}.")
+            return False
+
     def _channel_originating_message(self, event_message: Dict[str, Any]) -> str:
+        if not isinstance(event_message, dict):
+            return ""
         msg_type = event_message.get("type")
         if msg_type == CONSTANTS.WS_MSG_ORDERBOOK_SNAPSHOT:
             # Parcl V4 emits full snapshots on every book change — never deltas.
@@ -314,10 +371,8 @@ class ParclV4PerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
     async def _process_websocket_messages(self, websocket_assistant: WSAssistant) -> None:
         while True:
             try:
-                await asyncio.wait_for(
-                    super()._process_websocket_messages(websocket_assistant=websocket_assistant),
-                    timeout=CONSTANTS.WS_HEARTBEAT_TIME_INTERVAL,
-                )
+                await super()._process_websocket_messages(websocket_assistant=websocket_assistant)
+                break
             except asyncio.TimeoutError:
                 ping_request = WSJSONRequest(payload={"type": "ping"})
                 await websocket_assistant.send(ping_request)

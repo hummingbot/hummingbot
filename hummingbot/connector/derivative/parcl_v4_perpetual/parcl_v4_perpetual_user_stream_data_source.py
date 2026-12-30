@@ -59,8 +59,13 @@ class ParclV4PerpetualAPIUserStreamDataSource(UserStreamTrackerDataSource):
         await ws.connect(
             ws_url=web_utils.wss_url(self._domain),
             ping_timeout=CONSTANTS.PING_TIMEOUT,
+            message_timeout=CONSTANTS.WS_HEARTBEAT_TIME_INTERVAL,
         )
         return ws
+
+    async def _send_ping(self, websocket_assistant: WSAssistant) -> None:
+        ping_request = WSJSONRequest(payload={"type": "ping"})
+        await websocket_assistant.send(ping_request)
 
     async def _subscribe_channels(self, websocket_assistant: WSAssistant) -> None:
         try:
@@ -104,13 +109,10 @@ class ParclV4PerpetualAPIUserStreamDataSource(UserStreamTrackerDataSource):
     ) -> None:
         while True:
             try:
-                await asyncio.wait_for(
-                    super()._process_websocket_messages(
-                        websocket_assistant=websocket_assistant,
-                        queue=queue,
-                    ),
-                    timeout=CONSTANTS.WS_HEARTBEAT_TIME_INTERVAL,
+                await super()._process_websocket_messages(
+                    websocket_assistant=websocket_assistant,
+                    queue=queue,
                 )
+                break
             except asyncio.TimeoutError:
-                ping_request = WSJSONRequest(payload={"type": "ping"})
-                await websocket_assistant.send(ping_request)
+                await self._send_ping(websocket_assistant=websocket_assistant)

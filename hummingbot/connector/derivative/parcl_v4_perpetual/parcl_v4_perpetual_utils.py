@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP, ROUND_UP
 import re
 import time
+from decimal import ROUND_DOWN, ROUND_HALF_UP, ROUND_UP, Decimal
 from typing import Any, Dict, Iterable, Optional, Sequence, Tuple, Union
 
 from hummingbot.client.config.config_data_types import BaseConnectorConfigMap
@@ -27,6 +27,22 @@ DEFAULT_FEES = TradeFeeSchema(
     maker_percent_fee_decimal=Decimal("0.0001"),
     taker_percent_fee_decimal=Decimal("0.0005"),
 )
+
+
+def validate_account_id(raw_account_id: Any) -> str:
+    """Validate a Parcl V4 numeric account ID (positive integer, or empty for read-only)."""
+    if raw_account_id is None:
+        return ""
+    cleaned = str(raw_account_id).strip()
+    if not cleaned:
+        return ""
+    try:
+        parsed = int(cleaned)
+    except ValueError as exc:
+        raise ValueError("account_id must be a positive integer.") from exc
+    if parsed <= 0:
+        raise ValueError("account_id must be a positive integer.")
+    return str(parsed)
 
 
 def validate_agent_private_key_hex(raw_key: str) -> str:
@@ -256,29 +272,20 @@ def select_fee_tier(
 if Field is not None and ConfigDict is not None:
     class ParclV4PerpetualConfigMap(BaseConnectorConfigMap):
         connector: str = "parcl_v4_perpetual"
-        account_id: int = Field(
-            default=0,
-            json_schema_extra={
-                "prompt": lambda cm: "Enter your Parcl V4 numeric account ID",
-                "is_secure": False,
-                "is_connect_key": True,
-                "prompt_on_new": True,
-            },
-        )
-        agent_private_key: SecretStr = Field(
+        parcl_v4_perpetual_account_id: str = Field(
             default=...,
             json_schema_extra={
-                "prompt": lambda cm: "Enter your Parcl V4 Ed25519 agent private key (hex)",
-                "is_secure": True,
+                "prompt": "Enter your Parcl V4 numeric account ID",
+                "is_secure": False,
                 "is_connect_key": True,
                 "prompt_on_new": True,
             },
         )
-        use_testnet: bool = Field(
-            default=False,
+        parcl_v4_perpetual_agent_private_key: SecretStr = Field(
+            default=...,
             json_schema_extra={
-                "prompt": lambda cm: "Use Parcl V4 devnet/testnet? (True/False)",
-                "is_secure": False,
+                "prompt": "Enter your Parcl V4 Ed25519 agent private key (hex)",
+                "is_secure": True,
                 "is_connect_key": True,
                 "prompt_on_new": True,
             },
@@ -286,7 +293,48 @@ if Field is not None and ConfigDict is not None:
 
         model_config = ConfigDict(title="parcl_v4_perpetual")
 
-        @field_validator("agent_private_key", mode="before")
+        @field_validator("parcl_v4_perpetual_account_id", mode="before")
+        @classmethod
+        def _validate_account_id(cls, value: Any) -> str:
+            return validate_account_id(value)
+
+        @field_validator("parcl_v4_perpetual_agent_private_key", mode="before")
+        @classmethod
+        def _validate_private_key(cls, value: Any) -> Any:
+            raw = value.get_secret_value() if hasattr(value, "get_secret_value") else str(value)
+            if raw:
+                validate_agent_private_key_hex(raw)
+            return value
+
+    class ParclV4PerpetualTestnetConfigMap(BaseConnectorConfigMap):
+        connector: str = "parcl_v4_perpetual_testnet"
+        parcl_v4_perpetual_testnet_account_id: str = Field(
+            default=...,
+            json_schema_extra={
+                "prompt": "Enter your Parcl V4 testnet/devnet numeric account ID",
+                "is_secure": False,
+                "is_connect_key": True,
+                "prompt_on_new": True,
+            },
+        )
+        parcl_v4_perpetual_testnet_agent_private_key: SecretStr = Field(
+            default=...,
+            json_schema_extra={
+                "prompt": "Enter your Parcl V4 testnet/devnet Ed25519 agent private key (hex)",
+                "is_secure": True,
+                "is_connect_key": True,
+                "prompt_on_new": True,
+            },
+        )
+
+        model_config = ConfigDict(title="parcl_v4_perpetual_testnet")
+
+        @field_validator("parcl_v4_perpetual_testnet_account_id", mode="before")
+        @classmethod
+        def _validate_account_id(cls, value: Any) -> str:
+            return validate_account_id(value)
+
+        @field_validator("parcl_v4_perpetual_testnet_agent_private_key", mode="before")
         @classmethod
         def _validate_private_key(cls, value: Any) -> Any:
             raw = value.get_secret_value() if hasattr(value, "get_secret_value") else str(value)
@@ -295,31 +343,50 @@ if Field is not None and ConfigDict is not None:
             return value
 
     KEYS = ParclV4PerpetualConfigMap.model_construct()
+    OTHER_DOMAINS_KEYS = {
+        CONSTANTS.TESTNET_DOMAIN: ParclV4PerpetualTestnetConfigMap.model_construct(),
+    }
 else:  # pragma: no cover - lightweight fallback when pydantic is absent
     class ParclV4PerpetualConfigMap(BaseConnectorConfigMap):  # type: ignore[no-redef]
         connector: str = "parcl_v4_perpetual"
-        account_id: int = 0
-        agent_private_key: str = ""
-        use_testnet: bool = False
+        parcl_v4_perpetual_account_id: str = ""
+        parcl_v4_perpetual_agent_private_key: str = ""
 
         def __init__(
             self,
-            account_id: int = 0,
-            agent_private_key: str = "",
-            use_testnet: bool = False,
+            parcl_v4_perpetual_account_id: Union[int, str] = "",
+            parcl_v4_perpetual_agent_private_key: str = "",
             connector: str = "parcl_v4_perpetual",
         ) -> None:
-            if agent_private_key:
-                validate_agent_private_key_hex(agent_private_key)
+            if parcl_v4_perpetual_agent_private_key:
+                validate_agent_private_key_hex(parcl_v4_perpetual_agent_private_key)
             self.connector = connector
-            self.account_id = int(account_id)
-            self.agent_private_key = agent_private_key
-            self.use_testnet = bool(use_testnet)
+            self.parcl_v4_perpetual_account_id = validate_account_id(parcl_v4_perpetual_account_id)
+            self.parcl_v4_perpetual_agent_private_key = parcl_v4_perpetual_agent_private_key
+
+    class ParclV4PerpetualTestnetConfigMap(BaseConnectorConfigMap):  # type: ignore[no-redef]
+        connector: str = "parcl_v4_perpetual_testnet"
+        parcl_v4_perpetual_testnet_account_id: str = ""
+        parcl_v4_perpetual_testnet_agent_private_key: str = ""
+
+        def __init__(
+            self,
+            parcl_v4_perpetual_testnet_account_id: Union[int, str] = "",
+            parcl_v4_perpetual_testnet_agent_private_key: str = "",
+            connector: str = "parcl_v4_perpetual_testnet",
+        ) -> None:
+            if parcl_v4_perpetual_testnet_agent_private_key:
+                validate_agent_private_key_hex(parcl_v4_perpetual_testnet_agent_private_key)
+            self.connector = connector
+            self.parcl_v4_perpetual_testnet_account_id = validate_account_id(parcl_v4_perpetual_testnet_account_id)
+            self.parcl_v4_perpetual_testnet_agent_private_key = parcl_v4_perpetual_testnet_agent_private_key
 
     KEYS = ParclV4PerpetualConfigMap()
+    OTHER_DOMAINS_KEYS = {
+        CONSTANTS.TESTNET_DOMAIN: ParclV4PerpetualTestnetConfigMap(),
+    }
 
 OTHER_DOMAINS = [CONSTANTS.TESTNET_DOMAIN]
-OTHER_DOMAINS_PARAMETER = {CONSTANTS.TESTNET_DOMAIN: "parcl_v4_perpetual_testnet"}
+OTHER_DOMAINS_PARAMETER = {CONSTANTS.TESTNET_DOMAIN: CONSTANTS.TESTNET_DOMAIN}
 OTHER_DOMAINS_EXAMPLE_PAIR = {CONSTANTS.TESTNET_DOMAIN: EXAMPLE_PAIR}
 OTHER_DOMAINS_DEFAULT_FEES = {CONSTANTS.TESTNET_DOMAIN: DEFAULT_FEES}
-OTHER_DOMAINS_KEYS = {CONSTANTS.TESTNET_DOMAIN: KEYS}
