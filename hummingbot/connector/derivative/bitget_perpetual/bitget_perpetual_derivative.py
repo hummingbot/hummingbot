@@ -26,6 +26,7 @@ from hummingbot.connector.trading_rule import TradingRule
 from hummingbot.connector.utils import combine_to_hb_trading_pair, split_hb_trading_pair
 from hummingbot.core.api_throttler.data_types import RateLimit
 from hummingbot.core.data_type.common import OrderType, PositionAction, PositionMode, PositionSide, TradeType
+from hummingbot.core.data_type.funding_info import FundingInfoUpdate
 from hummingbot.core.data_type.in_flight_order import InFlightOrder, OrderState, OrderUpdate, TradeUpdate
 from hummingbot.core.data_type.order_book_tracker_data_source import OrderBookTrackerDataSource
 from hummingbot.core.data_type.order_candidate import PerpetualOrderCandidate
@@ -1467,9 +1468,23 @@ class BitgetPerpetualDerivative(BitgetPerpetualClassicAccountMixin, PerpetualDer
                             sell_order_collateral_token=margin_coin,
                         )
                     )
+                    self._refresh_funding_interval(trading_pair=trading_pair, instrument=rule)
                 except Exception:
                     self.logger().exception(
                         f"Error parsing the trading pair rule: {rule}. Skipping."
                     )
 
         return trading_rules
+
+    def _refresh_funding_interval(self, trading_pair: str, instrument: Dict[str, Any]) -> None:
+        # The funding interval of a contract can change while the connector runs, and the ticker stream does
+        # not carry it. The instruments list does ("fundInterval", in hours) and is polled with the trading
+        # rules, so the funding info is kept current from it.
+        funding_interval = instrument.get("fundInterval")
+        if funding_interval and trading_pair in (self._trading_pairs or []):
+            self._perpetual_trading.funding_info_stream.put_nowait(
+                FundingInfoUpdate(
+                    trading_pair=trading_pair,
+                    funding_interval_hours=int(Decimal(str(funding_interval))),
+                )
+            )

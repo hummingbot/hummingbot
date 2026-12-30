@@ -59,12 +59,17 @@ class KucoinPerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
         if rate is None:
             rate = symbol_info["fundingFeeRate"]
 
+        # The funding interval is per contract (the granularity is in milliseconds) and can be 1h,
+        # 4h or 8h, so it must come from the exchange instead of being assumed to be 8 hours.
+        funding_interval_ms = symbol_info.get("fundingRateGranularity")
         funding_info = FundingInfo(
             trading_pair=trading_pair,
             index_price=Decimal(str(symbol_info["indexPrice"])),
             mark_price=Decimal(str(symbol_info["markPrice"])),
             next_funding_utc_timestamp=int(pd.Timestamp(symbol_info["nextFundingRateTime"]).timestamp()),
             rate=Decimal(str(rate)),
+            funding_interval_hours=int(Decimal(str(funding_interval_ms)) / Decimal(60 * 60 * 1000))
+            if funding_interval_ms else None,
         )
         return funding_info
 
