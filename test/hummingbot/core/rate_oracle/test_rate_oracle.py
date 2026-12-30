@@ -93,6 +93,38 @@ class RateOracleTest(IsolatedAsyncioWrapperTestCase):
         self.assertEqual(find_rate(prices, "USD-USDT"), Decimal("1"))
         self.assertEqual(find_rate(prices, "USDT-USD"), Decimal("1"))
 
+    def test_get_rate_prices_the_asset_a_ticker_stands_for_on_the_connector(self):
+        source = DummyRateSource(price_dict={
+            "HDX-USDT": Decimal("330"), "LUNA-USDT": Decimal("0.03"), "LUNC-USDT": Decimal("0.00004")})
+        rate_oracle = RateOracle(source=source, quote_token="USDT")
+        cases = [
+            # source, connector, token, rate
+            ("gate_io", "kraken", "HDX", None),
+            ("gate_io", "gate_io", "HDX", Decimal("330")),
+            ("coin_gecko", "kraken", "HDX", Decimal("330")),
+            ("coin_gecko", "gate_io", "HDX", None),
+            ("gate_io", "kraken", "LUNA", Decimal("0.00004")),
+            ("gate_io", "kraken_paper_trade", "LUNA", Decimal("0.00004")),
+            ("gate_io", "binance", "LUNA", Decimal("0.03")),
+            ("gate_io", "kraken", "USD", Decimal("1")),
+            ("gate_io", None, "HDX", Decimal("330")),
+            ("gate_io", "mexc", "HDX", Decimal("330")),  # mapped to the same asset on both venues
+        ]
+        equivalent_tokens = {**rate_oracle_utils.DEFAULT_EQUIVALENT_TOKENS, "mexc:HDX": "HDXSTOCK"}
+        with patch.object(rate_oracle_utils, "EQUIVALENT_TOKENS", equivalent_tokens):
+            for source_name, connector, token, expected in cases:
+                with self.subTest(source=source_name, connector=connector, token=token), \
+                        patch.object(DummyRateSource, "name", source_name):
+                    self.assertEqual(expected, self.run_async_with_timeout(rate_oracle.get_rate(token, connector)))
+
+    def test_get_rate_keeps_the_ticker_when_the_connector_is_the_rate_source(self):
+        # Hyperliquid spot lists UBTC and not BTC, so its own prices are keyed by UBTC.
+        source = DummyRateSource(price_dict={"UBTC-USDC": Decimal("50000")})
+        rate_oracle = RateOracle(source=source, quote_token="USDC")
+        with patch.object(rate_oracle_utils, "EQUIVALENT_TOKENS", {"dummy_rate_source:UBTC": "BTC"}):
+            rate = self.run_async_with_timeout(rate_oracle.get_rate("UBTC", "dummy_rate_source"))
+        self.assertEqual(Decimal("50000"), rate)
+
     def test_find_rate_usd_equivalence_is_a_fallback_not_an_override(self):
         # A real USD-quoted market is matched directly (before normalizing), so the
         # USDT-equivalence never collapses an actual USDT/USD price to 1:1 — the real

@@ -302,6 +302,11 @@ class EquivalentTokensConsumersTest(TestCase):
         self.assertTrue(are_tokens_interchangeable("USDC", "USDT"))
         self.assertFalse(are_tokens_interchangeable("WLFI", "LFI"))
 
+    def test_a_ticker_shared_by_two_assets_is_not_interchangeable(self):
+        self.assertTrue(are_tokens_interchangeable("LUNA", "LUNC", "kraken", "binance"))
+        self.assertFalse(are_tokens_interchangeable("LUNA", "LUNA", "kraken", "binance"))
+        self.assertFalse(are_tokens_interchangeable("HDX", "HDX", "kraken", "gate_io"))
+
     def test_require_interchangeable_pairs_uses_the_connector_scope(self):
         require_interchangeable_pairs("maker", "USOL-USDC", "taker", "SOL-USDT",
                                       connector_name="hyperliquid", other_connector_name="binance")
@@ -337,4 +342,15 @@ class EquivalentTokensConsumersTest(TestCase):
             trading_pair="WETH-USDC", price=Decimal("1500"), order_amount=Decimal("1"), token="ETH",
             rate_source=rate_source)
         self.assertEqual(Decimal("0.01"), fee_amount)
+        rate_source.get_pair_rate.assert_not_called()
+
+    def test_percent_fee_in_the_base_asset_needs_no_rate(self):
+        # Rate sources quote LUNA as Terra 2.0, which would make this fee about 750 times too small.
+        rate_source = MagicMock()
+        rate_source.get_pair_rate.return_value = Decimal("0.0278")
+        for token, connector_name in (("LUNC", "kraken"), ("LUNA", None)):
+            fee_amount = AddedToCostTradeFee(percent=Decimal("0.004")).fee_amount_in_token(
+                trading_pair="LUNA-USDT", price=Decimal("0.000037"), order_amount=Decimal("1000000"), token=token,
+                rate_source=rate_source, connector_name=connector_name)
+            self.assertEqual(Decimal("4000"), fee_amount)
         rate_source.get_pair_rate.assert_not_called()

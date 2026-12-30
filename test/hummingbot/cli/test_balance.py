@@ -12,6 +12,7 @@ import typer
 
 from hummingbot.cli.commands.balance import _render, balance
 from hummingbot.cli.output import ExitCode
+from hummingbot.core.rate_oracle import utils as rate_oracle_utils
 
 
 def _squash(text: str) -> str:
@@ -98,7 +99,8 @@ class BalanceCommandTest(unittest.TestCase):
         ub_cls.instance.return_value = self.ub
 
         self.oracle = SimpleNamespace(
-            _source=SimpleNamespace(get_prices=AsyncMock(return_value={"USDT-USD": Decimal("1")})),
+            _source=SimpleNamespace(
+                name="gate_io", get_prices=AsyncMock(return_value={"USDT-USD": Decimal("1")})),
             quote_token="USD")
         self.oracle_cls = patch("hummingbot.core.rate_oracle.rate_oracle.RateOracle").start()
         self.oracle_cls.get_instance.return_value = self.oracle
@@ -122,7 +124,7 @@ class BalanceCommandTest(unittest.TestCase):
         out = self._run()
         self.assertIn("## binance_perpetual", out)
         self.assertIn("USDT", out)
-        self.assertIn("XXX", out)                    # priceless asset still listed (value 0)
+        self.assertRegex(out, r"XXX .*unpriced")     # asset without a rate still listed
         self.assertNotIn("ZED", out)                 # zero balance hidden on a non-gateway connector
         self.assertIn("allocated:", out)
         self.assertIn("positions:", out)
@@ -139,6 +141,7 @@ class BalanceCommandTest(unittest.TestCase):
         self.assertEqual(assets["USDT"]["total"], 100.0)
         self.assertEqual(assets["USDT"]["available"], 60.0)
         self.assertEqual(assets["USDT"]["value"], 100.0)
+        self.assertIsNone(assets["XXX"]["value"])              # no rate, left out of the totals
         self.assertEqual(entry["balances_value"], 100.0)
         self.assertEqual(entry["allocated_value"], 40.0)       # 100 - 60 available, at rate 1
         self.assertEqual(len(entry["positions"]), 1)
@@ -176,6 +179,16 @@ class BalanceCommandTest(unittest.TestCase):
         out = self._run()
         self.assertIn("ZED", out)
         self.assertNotIn("positions:", out)
+
+    def test_shared_ticker_is_not_priced_as_another_asset(self):
+        self.oracle._source.get_prices.return_value = {"HDX-USD": Decimal("330")}
+        self.ub._markets = {}
+        self.ub.all_balances_all_exchanges.return_value = {
+            "kraken": {"HDX": Decimal("272")}, "gate_io": {"HDX": Decimal("1")}}
+        with patch.object(rate_oracle_utils, "EQUIVALENT_TOKENS", dict(rate_oracle_utils.DEFAULT_EQUIVALENT_TOKENS)):
+            payload = json.loads(self._run(as_json=True))
+        self.assertEqual(0, payload["connectors"]["kraken"]["net_value"])
+        self.assertEqual(330, payload["net_value_total"])
 
     def test_json_without_positions_omits_position_fields(self):
         self.ub._markets = {}

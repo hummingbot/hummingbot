@@ -129,3 +129,25 @@ class BalanceCommandTest(IsolatedAsyncioWrapperTestCase):
                 msg=f"\n\nExchanges Total: {self.app.client_config_map.global_token.global_token_symbol} 20    "
             )
         )
+
+    @patch("hummingbot.core.rate_oracle.rate_oracle.RateOracle.get_rate")
+    @patch("hummingbot.user.user_balances.UserBalances.all_available_balances_all_exchanges")
+    @patch("hummingbot.user.user_balances.UserBalances.all_balances_all_exchanges")
+    async def test_show_balances_leaves_unpriced_tokens_out_of_the_totals(
+        self, balances_mock: AsyncMock, available_mock: AsyncMock, get_rate_mock: AsyncMock
+    ):
+        async def get_rate(base_token, connector_name):
+            return None if (base_token, connector_name) == ("HDX", "kraken") else Decimal("2")
+
+        get_rate_mock.side_effect = get_rate
+        available_mock.return_value = {}
+        symbol = self.app.client_config_map.global_token.global_token_symbol
+        for balances, total in (({"BTC": Decimal("10"), "HDX": Decimal("272")}, "20.00"), ({"HDX": Decimal("272")}, "0")):
+            with self.subTest(balances=balances):
+                balances_mock.return_value = {"kraken": balances}
+
+                df, _ = await self.app.exchange_balances_extra_df("kraken", balances, {})
+                self.assertEqual("unpriced", df.set_index("Asset").loc["HDX", f"Total ({symbol})"])
+
+                await self.app.show_balances()
+                self.assertTrue(self.cli_mock_assistant.check_log_called_with(msg=f"\n  Total: {symbol} {total}"))
