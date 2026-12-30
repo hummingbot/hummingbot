@@ -154,7 +154,11 @@ class TestCandlesBase(IsolatedAsyncioWrapperTestCase, ABC):
             # Second call is a no-op thanks to the idempotency guard.
             await self.data_feed.initialize_exchange_data()
             mock_init.assert_awaited_once()
-        connector.exchange_symbol_associated_to_pair.assert_awaited_once_with(self.trading_pair)
+            # Reconnects can force a refresh for exchanges with expiring websocket tokens.
+            await self.data_feed.initialize_exchange_data(force=True)
+            self.assertEqual(mock_init.await_count, 2)
+        self.assertEqual(connector.exchange_symbol_associated_to_pair.await_count, 2)
+        connector.exchange_symbol_associated_to_pair.assert_awaited_with(self.trading_pair)
 
     @patch("os.path.exists", return_value=True)
     @patch("pandas.read_csv")
@@ -310,6 +314,80 @@ class TestCandlesBase(IsolatedAsyncioWrapperTestCase, ABC):
             self.is_logged(
                 "ERROR",
                 "Unexpected error occurred when listening to public klines. Retrying in 1 seconds..."))
+
+    @patch("hummingbot.data_feed.candles_feed.candles_base.CandlesBase.initialize_exchange_data",
+           new_callable=AsyncMock)
+    @patch("hummingbot.data_feed.candles_feed.candles_base.CandlesBase._sleep", new_callable=AsyncMock)
+    @patch("aiohttp.ClientSession.ws_connect", new_callable=AsyncMock)
+    async def test_listen_for_subscriptions_refreshes_data_and_backs_off_after_connection_errors(
+            self, mock_ws, sleep_mock: AsyncMock, initialize_mock: AsyncMock):
+        if type(self.data_feed).listen_for_subscriptions is not CandlesBase.listen_for_subscriptions:
+            return
+
+        mock_ws.side_effect = [
+            ConnectionError("first connection failed"),
+            ConnectionError("second connection failed"),
+            asyncio.CancelledError(),
+        ]
+
+        with self.assertRaises(asyncio.CancelledError):
+            await self.data_feed.listen_for_subscriptions()
+
+        self.assertEqual(initialize_mock.await_count, 2)
+        initialize_mock.assert_awaited_with(force=True)
+        self.assertEqual([call.args[0] for call in sleep_mock.await_args_list], [1.0, 2.0])
+
+    @patch("hummingbot.data_feed.candles_feed.candles_base.CandlesBase.initialize_exchange_data",
+           new_callable=AsyncMock)
+    @patch("hummingbot.data_feed.candles_feed.candles_base.CandlesBase._sleep", new_callable=AsyncMock)
+    async def test_listen_for_subscriptions_backs_off_when_sessions_drop_before_delivering_candles(
+            self, sleep_mock: AsyncMock, _: AsyncMock):
+        if type(self.data_feed).listen_for_subscriptions is not CandlesBase.listen_for_subscriptions:
+            return
+
+        self.data_feed._connected_websocket_assistant = AsyncMock()
+        self.data_feed._subscribe_channels = AsyncMock()
+        # every session connects and subscribes, then drops without delivering a candle
+        self.data_feed._process_websocket_messages = AsyncMock(side_effect=[
+            ConnectionError("closed"),
+            ConnectionError("closed"),
+            ConnectionError("closed"),
+            asyncio.CancelledError(),
+        ])
+
+        with self.assertRaises(asyncio.CancelledError):
+            await self.data_feed.listen_for_subscriptions()
+
+        self.assertEqual(self.data_feed._subscribe_channels.await_count, 4)
+        self.assertEqual([call.args[0] for call in sleep_mock.await_args_list], [1.0, 2.0, 4.0])
+
+    @patch("hummingbot.data_feed.candles_feed.candles_base.CandlesBase.initialize_exchange_data",
+           new_callable=AsyncMock)
+    @patch("hummingbot.data_feed.candles_feed.candles_base.CandlesBase._sleep", new_callable=AsyncMock)
+    async def test_listen_for_subscriptions_resets_backoff_after_a_session_delivers_candles(
+            self, sleep_mock: AsyncMock, _: AsyncMock):
+        if type(self.data_feed).listen_for_subscriptions is not CandlesBase.listen_for_subscriptions:
+            return
+
+        sessions = []
+
+        def process_messages(**_):
+            sessions.append(len(sessions) + 1)
+            if len(sessions) == 4:
+                raise asyncio.CancelledError()
+            if len(sessions) == 3:
+                # the third session delivers a candle before dropping
+                self.data_feed._ws_candle_available.set()
+            raise ConnectionError("closed")
+
+        self.data_feed._connected_websocket_assistant = AsyncMock()
+        self.data_feed._subscribe_channels = AsyncMock()
+        self.data_feed._process_websocket_messages = AsyncMock(side_effect=process_messages)
+
+        with self.assertRaises(asyncio.CancelledError):
+            await self.data_feed.listen_for_subscriptions()
+
+        self.assertEqual([call.args[0] for call in sleep_mock.await_args_list], [1.0, 2.0, 1.0])
 
     async def test_subscribe_channels_raises_cancel_exception(self):
         mock_ws = MagicMock()
