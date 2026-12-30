@@ -17,7 +17,7 @@ from hummingbot.connector.derivative.bybit_perpetual.bybit_perpetual_user_stream
 from hummingbot.connector.derivative.position import Position
 from hummingbot.connector.perpetual_derivative_py_base import PerpetualDerivativePyBase
 from hummingbot.connector.trading_rule import TradingRule
-from hummingbot.connector.utils import combine_to_hb_trading_pair
+from hummingbot.connector.utils import combine_to_hb_trading_pair, split_hb_trading_pair
 from hummingbot.core.api_throttler.data_types import RateLimit
 from hummingbot.core.clock import Clock
 from hummingbot.core.data_type.common import OrderType, PositionAction, PositionMode, PositionSide, TradeType
@@ -853,11 +853,21 @@ class BybitPerpetualDerivative(PerpetualDerivativePyBase):
 
         return success, msg
 
-    async def _fetch_last_fee_payment(self, trading_pair: str) -> Tuple[int, Decimal, Decimal]:
-        # exchange_symbol = await self.exchange_symbol_associated_to_pair(trading_pair)
+    async def _fetch_last_fee_payment(self, trading_pair: str) -> Tuple[float, Decimal, Decimal]:
+        """
+        Fetches the latest non-zero funding settlement for `trading_pair` from Bybit's transaction log.
 
-        params = {
+        In Bybit V5 transaction logs (`type=SETTLEMENT`), `funding` is already the settled funding
+        amount in settlement currency (positive = received, negative = paid) and `feeRate` is the
+        funding fee rate (negated by Bybit when `side == "Sell"`).
+        """
+        exchange_symbol = await self.exchange_symbol_associated_to_pair(trading_pair)
+        base_asset, _ = split_hb_trading_pair(trading_pair)
+
+        params: Dict[str, Any] = {
             "type": "SETTLEMENT",
+            "baseCoin": base_asset,
+            "limit": 50,
         }
         if bybit_utils.is_linear_perpetual(trading_pair):
             params["category"] = "linear"
@@ -865,20 +875,36 @@ class BybitPerpetualDerivative(PerpetualDerivativePyBase):
             path_url=CONSTANTS.GET_LAST_FUNDING_RATE_PATH_URL,
             params=params,
             is_auth_required=True,
-            trading_pair=trading_pair
+            trading_pair=trading_pair,
         )
-        data: Dict[str, Any] = raw_response["result"]["list"]
+        if "retCode" in raw_response:
+            self._validate_exchange_response(raw_response)
 
-        if not data:
+        data: List[Dict[str, Any]] = (raw_response.get("result") or {}).get("list") or []
+        settlement_entries = [
+            entry
+            for entry in data
+            if entry.get("symbol") == exchange_symbol
+            and entry.get("type") == "SETTLEMENT"
+            and entry.get("funding") not in (None, "")
+            and Decimal(str(entry["funding"])) != s_decimal_0
+        ]
+
+        if not settlement_entries:
             # An empty funding fee/payment is retrieved.
-            timestamp, funding_rate, payment = 0, Decimal("-1"), Decimal("-1")
+            return 0, Decimal("-1"), Decimal("-1")
+
+        last_data = max(settlement_entries, key=lambda entry: int(entry["transactionTime"]))
+        payment: Decimal = Decimal(str(last_data["funding"]))
+        raw_fee_rate = last_data.get("feeRate")
+        if raw_fee_rate not in (None, ""):
+            funding_rate: Decimal = Decimal(str(raw_fee_rate))
+            # Bybit V5 reports SETTLEMENT feeRate as `-market_rate` when position side is Sell
+            if funding_rate != s_decimal_0 and last_data.get("side") == "Sell":
+                funding_rate = -funding_rate
         else:
-            # TODO: Check how to handle - signs and filter by exchange_symbol
-            last_data = data[0]
-            funding_rate: Decimal = Decimal(str(last_data["funding"]))
-            position_size: Decimal = Decimal(str(last_data["size"]))
-            payment: Decimal = funding_rate * position_size
-            timestamp: int = int(last_data["transactionTime"]) / 1e3
+            funding_rate = Decimal("-1")
+        timestamp: float = int(last_data["transactionTime"]) / 1e3
 
         return timestamp, funding_rate, payment
 
