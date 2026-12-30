@@ -22,6 +22,8 @@ class _Executor:
 
 
 def _sharpe(pnl_path):
+    # pnl_path is as simulate_execution records it: the first candle is
+    # recorded before any executor action, so it starts at 0 PnL.
     executors = [_Executor(1)]
     timeseries = [{"total_pnl": pnl} for pnl in pnl_path]
     result = BacktestingEngineBase.summarize_results(
@@ -38,8 +40,8 @@ def _sharpe_from_executor_pnls(pnls):
 
 class TestBacktestingSharpeRatio(unittest.TestCase):
     def test_steady_path_scores_far_above_volatile_path_with_same_drift(self):
-        steady = [float(i + 1) for i in range(100)]
-        volatile = []
+        steady = [float(i) for i in range(101)]
+        volatile = [0.0]
         pnl = 0.0
         for i in range(100):
             pnl += 11 if i % 2 == 0 else -9
@@ -48,8 +50,8 @@ class TestBacktestingSharpeRatio(unittest.TestCase):
         self.assertLess(_sharpe(volatile), 0.5)
 
     def test_single_gain_timing_does_not_change_the_score_much(self):
-        late = [0.0] * 99 + [100.0]
-        early = [0.0] + [100.0] * 99
+        late = [0.0] * 100 + [100.0]
+        early = [0.0, 0.0] + [100.0] * 99
         self.assertAlmostEqual(_sharpe(late), _sharpe(early), delta=0.05)
         self.assertAlmostEqual(_sharpe(late), 0.1, delta=0.05)
 
@@ -57,16 +59,22 @@ class TestBacktestingSharpeRatio(unittest.TestCase):
         # A large first loss followed by small gains is a losing path overall;
         # omitting the first return flips the sign of the score.
         self.assertAlmostEqual(_sharpe_from_executor_pnls([-100, 5, 6]), -0.48, delta=0.01)
-        self.assertAlmostEqual(_sharpe([-100.0, -95.0, -89.0]), -0.48, delta=0.01)
+        self.assertAlmostEqual(_sharpe([0.0, -100.0, -95.0, -89.0]), -0.48, delta=0.01)
 
     def test_steady_path_score_includes_starting_equity(self):
-        steady = [float(i + 1) for i in range(100)]
+        steady = [float(i) for i in range(101)]
         self.assertAlmostEqual(_sharpe(steady), 36.14, delta=0.05)
+
+    def test_two_candle_timeseries_has_no_extra_starting_period(self):
+        # Recorded as [0, 100]: one observed return, so no Sharpe score.
+        # Prepending another starting point would invent a 0% return
+        # before it and report 0.707.
+        self.assertEqual(_sharpe([0.0, 100.0]), 0.0)
 
     def test_further_losses_on_negative_equity_score_below_zero(self):
         # Equity 1000 -> -100 -> -200 -> -400: every step is a loss, so the
         # score must be negative even though equity itself is negative.
-        self.assertLess(_sharpe([-1100.0, -1200.0, -1400.0]), 0)
+        self.assertLess(_sharpe([0.0, -1100.0, -1200.0, -1400.0]), 0)
 
 
 if __name__ == "__main__":
