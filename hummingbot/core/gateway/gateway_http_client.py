@@ -429,7 +429,7 @@ class GatewayHttpClient:
         """
         It is hard to consistently return a timeout error from gateway
         because it uses many different libraries to communicate with the
-        chains with their own idiosyncracies and they do not necessarilly
+        chains with their own idiosyncrasies and they do not necessarilly
         return HTTP status code 504 when there is a timeout error. It is
         easier to rely on the presence of the word 'timeout' in the error.
         """

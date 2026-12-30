@@ -511,13 +511,13 @@ class FoxbitExchange(ExchangePyBase):
                 ixm_id = foxbit_utils.int_val_or_none(order_data.get(field_name), on_error_return_none=False)
                 if ixm_id == 0:
                     self.logger().debug(f"Received a message type {event_type} with no instrument. raw message {event_message}.")
-                    # When it occours, this instance receibed a message from other instance... Nothing to do...
+                    # When it occurs, this instance receibed a message from other instance... Nothing to do...
                     continue
 
                 rec_symbol = await self.trading_pair_associated_to_exchange_instrument_id(instrument_id=ixm_id)
                 if rec_symbol not in self.trading_pairs:
                     self.logger().debug(f"Received a message type {event_type} with no instrument. raw message {event_message}.")
-                    # When it occours, this instance receibed a message from other instance... Nothing to do...
+                    # When it occurs, this instance receibed a message from other instance... Nothing to do...
                     continue
 
                 if CONSTANTS.WS_ORDER_STATE or CONSTANTS.WS_ORDER_TRADE in event_type:

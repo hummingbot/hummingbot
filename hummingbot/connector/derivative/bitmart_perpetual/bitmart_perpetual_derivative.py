@@ -736,7 +736,7 @@ class BitmartPerpetualDerivative(PerpetualDerivativePyBase):
                 self._order_tracker.process_order_update(new_order_update)
 
     async def _trading_pair_position_mode_set(self, mode: PositionMode, trading_pair: str) -> Tuple[bool, str]:
-        # Set only once because at 2025-04-10 bitmart only supports one position mode accross all markets
+        # Set only once because at 2025-04-10 bitmart only supports one position mode across all markets
         msg = ""
         if not self._position_mode_set:
             position_mode = "hedge_mode" if mode == PositionMode.HEDGE else "one_way_mode"
