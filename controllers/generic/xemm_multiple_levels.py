@@ -251,7 +251,7 @@ class XEMMMultipleLevels(ControllerBase):
         for target_profitability, amount in self.buy_levels_targets_amount:
             if self._level_in_backoff(TradeType.BUY, target_profitability, now):
                 continue
-            active_buy_executors_target = [e.config.target_profitability == target_profitability for e in active_buy_executors]
+            active_buy_executors_target = [e for e in active_buy_executors if e.config.target_profitability == target_profitability]
 
             if len(active_buy_executors_target) == 0 and imbalance < self.config.max_executors_imbalance:
                 # Calculate proportional amount: (level_amount / total_side_amount) * (total_quote * 0.5)
@@ -275,7 +275,7 @@ class XEMMMultipleLevels(ControllerBase):
         for target_profitability, amount in self.sell_levels_targets_amount:
             if self._level_in_backoff(TradeType.SELL, target_profitability, now):
                 continue
-            active_sell_executors_target = [e.config.target_profitability == target_profitability for e in active_sell_executors]
+            active_sell_executors_target = [e for e in active_sell_executors if e.config.target_profitability == target_profitability]
             if len(active_sell_executors_target) == 0 and imbalance > -self.config.max_executors_imbalance:
                 # Calculate proportional amount: (level_amount / total_side_amount) * (total_quote * 0.5)
                 proportional_amount_quote = (amount / total_sell_amount) * sell_side_quote
