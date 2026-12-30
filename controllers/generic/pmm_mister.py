@@ -368,6 +368,28 @@ class PMMister(ControllerBase):
             return self.config.target_base_pct
         return self.config.max_base_pct
 
+    def _get_hedge_exchange_positions(self) -> Optional[List[Tuple[Decimal, TradeType]]]:
+        """Return non-zero (abs_amount, side) legs when the connector is in HEDGE mode,
+        or None when not in HEDGE mode."""
+        try:
+            connector = self.market_data_provider.get_connector(self.config.connector_name)
+            if not hasattr(connector, '_perpetual_trading'):
+                return None
+            perp = connector._perpetual_trading
+            if perp.position_mode != PositionMode.HEDGE:
+                return None
+            legs: List[Tuple[Decimal, TradeType]] = []
+            long_pos = perp.get_position(self.config.trading_pair, PositionSide.LONG)
+            if long_pos is not None and long_pos.amount != Decimal("0"):
+                legs.append((abs(long_pos.amount), TradeType.BUY))
+            short_pos = perp.get_position(self.config.trading_pair, PositionSide.SHORT)
+            if short_pos is not None and short_pos.amount != Decimal("0"):
+                legs.append((abs(short_pos.amount), TradeType.SELL))
+            return legs
+        except Exception as e:
+            self.logger().warning(f"Failed to read hedge exchange positions: {e}")
+            return []
+
     def _get_exchange_position(self) -> Tuple[Decimal, Optional[TradeType]]:
         """Read the REAL position from the exchange connector (WebSocket-updated, no orchestrator delay).
         Returns (abs_amount, side) where side is BUY for long, SELL for short, None if no position."""
@@ -376,6 +398,14 @@ class PMMister(ControllerBase):
             if not hasattr(connector, '_perpetual_trading'):
                 return Decimal("0"), None
             perp = connector._perpetual_trading
+            if perp.position_mode == PositionMode.HEDGE:
+                long_pos = perp.get_position(self.config.trading_pair, PositionSide.LONG)
+                if long_pos is not None and long_pos.amount != Decimal("0"):
+                    return abs(long_pos.amount), TradeType.BUY
+                short_pos = perp.get_position(self.config.trading_pair, PositionSide.SHORT)
+                if short_pos is not None and short_pos.amount != Decimal("0"):
+                    return abs(short_pos.amount), TradeType.SELL
+                return Decimal("0"), None
             pos = perp.get_position(self.config.trading_pair, PositionSide.BOTH)
             if pos is None or pos.amount == Decimal("0"):
                 return Decimal("0"), None
@@ -432,6 +462,41 @@ class PMMister(ControllerBase):
 
             # Read position from the EXCHANGE CONNECTOR (WebSocket-updated, no orchestrator delay)
             # This avoids the race condition where positions_held is stale
+            hedge_legs = self._get_hedge_exchange_positions()
+            if hedge_legs is not None:
+                if not hedge_legs:
+                    self.logger().info("Global close phase=closing: exchange position is 0. Done.")
+                    self._global_close_phase = None
+                    self._global_close_side = None
+                    self._global_close_retries = 0
+                    self._global_close_cooling_down = True
+                    return []
+
+                close_actions: List[ExecutorAction] = []
+                for leg_amount, leg_side in hedge_legs:
+                    quantized = self.market_data_provider.quantize_order_amount(
+                        self.config.connector_name, self.config.trading_pair, leg_amount
+                    )
+                    if quantized == Decimal("0"):
+                        continue
+                    close_side = TradeType.SELL if leg_side == TradeType.BUY else TradeType.BUY
+                    action = self._create_close_action_with_side(close_side, leg_amount)
+                    if action:
+                        close_actions.append(action)
+
+                if not close_actions:
+                    self._global_close_phase = None
+                    self._global_close_side = None
+                    self._global_close_retries = 0
+                    return []
+
+                self._global_close_retries += 1
+                self.logger().info(
+                    f"=== GLOBAL CLOSE — PHASE 2: CLOSING HEDGE POSITIONS "
+                    f"(attempt {self._global_close_retries}/3) ==="
+                )
+                return close_actions
+
             exchange_amount, exchange_side = self._get_exchange_position()
 
             if exchange_amount == Decimal("0") or exchange_side is None:

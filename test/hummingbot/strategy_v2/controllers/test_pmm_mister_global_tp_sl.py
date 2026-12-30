@@ -225,3 +225,158 @@ class TestPMMisterGlobalCloseCooldown(TestCase):
         self.assertEqual(actions, [])
         self.assertTrue(controller._global_close_cooling_down)
         self.assertEqual(controller._global_close_retries, 0)
+
+
+class TestPMMisterExchangePosition(TestCase):
+    """Tests for `_get_exchange_position()` and global TP/SL close in ONEWAY and HEDGE modes."""
+
+    def _make_controller(self) -> PMMister:
+        config = PMMisterConfig(
+            id="test",
+            connector_name="binance_perpetual",
+            trading_pair="ETH-USDT",
+        )
+        controller = PMMister(
+            config=config,
+            market_data_provider=MagicMock(spec=MarketDataProvider),
+            actions_queue=AsyncMock(spec=asyncio.Queue),
+        )
+        controller.executors_info = []
+        controller.positions_held = []
+        controller.processed_data = {}
+        return controller
+
+    def _attach_perp(self, controller: PMMister, mode, positions=()):
+        from hummingbot.connector.derivative.position import Position
+        from hummingbot.connector.perpetual_trading import PerpetualTrading
+
+        perp = PerpetualTrading([controller.config.trading_pair])
+        perp.set_position_mode(mode)
+        for pos_side, amount in positions:
+            pos = Position(
+                trading_pair=controller.config.trading_pair,
+                position_side=pos_side,
+                unrealized_pnl=Decimal("0"),
+                entry_price=Decimal("2000"),
+                amount=amount,
+                leverage=Decimal("10"),
+            )
+            perp.set_position(perp.position_key(controller.config.trading_pair, pos_side), pos)
+
+        connector = MagicMock()
+        connector._perpetual_trading = perp
+        controller.market_data_provider.get_connector = MagicMock(return_value=connector)
+        return perp
+
+    def test_oneway_mode_positions(self):
+        from hummingbot.core.data_type.common import PositionMode, PositionSide
+
+        controller = self._make_controller()
+        self._attach_perp(controller, PositionMode.ONEWAY, [(PositionSide.BOTH, Decimal("2"))])
+        self.assertEqual(controller._get_exchange_position(), (Decimal("2"), TradeType.BUY))
+
+        self._attach_perp(controller, PositionMode.ONEWAY, [(PositionSide.BOTH, Decimal("-3"))])
+        self.assertEqual(controller._get_exchange_position(), (Decimal("3"), TradeType.SELL))
+
+        self._attach_perp(controller, PositionMode.ONEWAY, [])
+        self.assertEqual(controller._get_exchange_position(), (Decimal("0"), None))
+
+    def test_hedge_mode_single_and_equal_positions(self):
+        from hummingbot.core.data_type.common import PositionMode, PositionSide
+
+        controller = self._make_controller()
+
+        # LONG only
+        self._attach_perp(controller, PositionMode.HEDGE, [(PositionSide.LONG, Decimal("2"))])
+        self.assertEqual(controller._get_exchange_position(), (Decimal("2"), TradeType.BUY))
+        self.assertEqual(controller._get_hedge_exchange_positions(), [(Decimal("2"), TradeType.BUY)])
+
+        # SHORT only (negative amount as stored by Binance/Bybit/OKX)
+        self._attach_perp(controller, PositionMode.HEDGE, [(PositionSide.SHORT, Decimal("-2"))])
+        self.assertEqual(controller._get_exchange_position(), (Decimal("2"), TradeType.SELL))
+        self.assertEqual(controller._get_hedge_exchange_positions(), [(Decimal("2"), TradeType.SELL)])
+
+        # SHORT only (positive amount)
+        self._attach_perp(controller, PositionMode.HEDGE, [(PositionSide.SHORT, Decimal("2"))])
+        self.assertEqual(controller._get_exchange_position(), (Decimal("2"), TradeType.SELL))
+
+        # Empty
+        self._attach_perp(controller, PositionMode.HEDGE, [])
+        self.assertEqual(controller._get_exchange_position(), (Decimal("0"), None))
+        self.assertEqual(controller._get_hedge_exchange_positions(), [])
+
+        # Both LONG and SHORT open (including equal sizes): neither nets to zero
+        self._attach_perp(
+            controller,
+            PositionMode.HEDGE,
+            [(PositionSide.LONG, Decimal("5")), (PositionSide.SHORT, Decimal("-2"))],
+        )
+        self.assertEqual(
+            controller._get_hedge_exchange_positions(),
+            [(Decimal("5"), TradeType.BUY), (Decimal("2"), TradeType.SELL)],
+        )
+        self.assertNotEqual(controller._get_exchange_position(), (Decimal("0"), None))
+
+        self._attach_perp(
+            controller,
+            PositionMode.HEDGE,
+            [(PositionSide.LONG, Decimal("2")), (PositionSide.SHORT, Decimal("-2"))],
+        )
+        self.assertEqual(
+            controller._get_hedge_exchange_positions(),
+            [(Decimal("2"), TradeType.BUY), (Decimal("2"), TradeType.SELL)],
+        )
+        self.assertNotEqual(controller._get_exchange_position(), (Decimal("0"), None))
+
+    def test_hedge_mode_global_close_phase2_closes_both_legs_and_clears_cooldown(self):
+        from unittest.mock import patch
+
+        from hummingbot.core.data_type.common import PositionAction, PositionMode, PositionSide
+        from hummingbot.strategy_v2.models.executor_actions import CreateExecutorAction
+
+        controller = self._make_controller()
+        self._attach_perp(
+            controller,
+            PositionMode.HEDGE,
+            [(PositionSide.LONG, Decimal("5")), (PositionSide.SHORT, Decimal("-2"))],
+        )
+        controller._global_close_phase = "closing"
+        controller._global_close_side = TradeType.BUY
+        controller._global_close_retries = 0
+        controller.market_data_provider.quantize_order_amount = MagicMock(
+            side_effect=lambda _conn, _pair, amt: amt
+        )
+        controller.market_data_provider.get_price_by_type = MagicMock(return_value=Decimal("2000"))
+
+        actions = controller._check_global_tp_sl()
+
+        self.assertEqual(len(actions), 2)
+        for action in actions:
+            self.assertIsInstance(action, CreateExecutorAction)
+            self.assertEqual(action.executor_config.position_action, PositionAction.CLOSE)
+            self.assertEqual(action.executor_config.level_id, "global_close")
+        self.assertEqual(
+            [(a.executor_config.side, a.executor_config.amount) for a in actions],
+            [(TradeType.SELL, Decimal("5")), (TradeType.BUY, Decimal("2"))],
+        )
+
+        # Phase 2 completes only once both legs are empty
+        self._attach_perp(controller, PositionMode.HEDGE, [])
+        done_actions = controller._check_global_tp_sl()
+        self.assertEqual(done_actions, [])
+        self.assertIsNone(controller._global_close_phase)
+        self.assertTrue(controller._global_close_cooling_down)
+
+        # Cooldown check with stale nonzero position_amount reaches _get_exchange_position()
+        # and clears once a new HEDGE position (even SHORT-only) is present on exchange
+        self._attach_perp(controller, PositionMode.HEDGE, [(PositionSide.SHORT, Decimal("-1"))])
+        controller.processed_data = {
+            "position_amount": Decimal("1"),
+            "unrealized_pnl_pct": Decimal("0"),
+        }
+        with patch.object(
+            controller, "_get_exchange_position", wraps=controller._get_exchange_position
+        ) as spy:
+            controller._check_global_tp_sl()
+            spy.assert_called_once()
+        self.assertFalse(controller._global_close_cooling_down)
