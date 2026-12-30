@@ -35,7 +35,9 @@ class PositionExecutorSimulator(ExecutorSimulatorBase):
         df_filtered["current_position_average_price"] = float(config.entry_price)
 
         if pd.isna(start_timestamp):
-            return ExecutorSimulation(config=config, executor_simulation=df_filtered, close_type=CloseType.TIME_LIMIT)
+            # The entry price was never reached, so the entry order never filled and no position was opened.
+            # The live executor records this as EARLY_STOP, not TIME_LIMIT.
+            return ExecutorSimulation(config=config, executor_simulation=df_filtered, close_type=CloseType.EARLY_STOP)
 
         entry_price = df.loc[start_timestamp, 'close']
         side_multiplier = 1 if config.side == TradeType.BUY else -1

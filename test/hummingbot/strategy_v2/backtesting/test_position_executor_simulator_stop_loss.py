@@ -103,3 +103,26 @@ def test_close_price_is_the_bar_close_without_a_stop_loss():
                            low=[100.0, 99.0, 98.0, 97.0], close=[100.0, 100.5, 101.0, 102.0])
 
     assert _final(simulation).custom_info["close_price"] == pytest.approx(102.0)
+
+
+def test_unfilled_limit_entry_ends_as_early_stop_not_time_limit():
+    # The market never trades down to the LIMIT entry price, so the entry order never fills and no position
+    # is opened: the simulation ends as EARLY_STOP, matching what the live position executor records.
+    config = PositionExecutorConfig(
+        timestamp=TIMESTAMPS[0], connector_name="binance", trading_pair="ETH-USDT",
+        side=TradeType.BUY, entry_price=Decimal("90"), amount=Decimal("1"),
+        triple_barrier_config=TripleBarrierConfig(stop_loss=Decimal("0.05"), time_limit=180,
+                                                  open_order_type=OrderType.LIMIT),
+    )
+    df = pd.DataFrame({
+        "timestamp": TIMESTAMPS,
+        "open": [100.0, 100.0, 100.0, 100.0],
+        "high": [101.0, 101.0, 101.0, 101.0],
+        "low": [99.0, 99.0, 99.0, 99.0],
+        "close": [100.0, 100.5, 101.0, 102.0],
+    }).set_index("timestamp", drop=False)
+
+    simulation = PositionExecutorSimulator().simulate(df, config, trade_cost=TRADE_COST)
+
+    assert simulation.close_type == CloseType.EARLY_STOP
+    assert _final(simulation).filled_amount_quote == 0
