@@ -57,6 +57,9 @@ POSITION_INFORMATION_URL = "v2/positionRisk"
 # Private API Endpoints
 BINANCE_USER_STREAM_ENDPOINT = "v1/listenKey"
 
+# Minimum time in seconds between two account requests triggered by order updates
+BALANCE_REFRESH_MIN_INTERVAL = 1.0
+
 # Funding Settlement Time Span
 FUNDING_SETTLEMENT_DURATION = (0, 30)  # seconds before snapshot, seconds after snapshot
 
