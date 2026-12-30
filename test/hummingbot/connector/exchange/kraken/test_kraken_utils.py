@@ -38,5 +38,14 @@ class KrakenUtilTestCases(unittest.TestCase):
                          utils.convert_from_exchange_trading_pair(self.ex_trading_pair, ("BTC-USDT", "ETH-USDT")))
         self.assertEqual(self.trading_pair, utils.convert_from_exchange_trading_pair(self.ex_ws_trading_pair))
 
+    def test_nano_is_named_xno(self):
+        # Kraken still lists Nano under its pre-2021 code NANO; other exchanges use XNO
+        self.assertEqual("XNO", utils.convert_from_exchange_symbol("NANO"))
+        self.assertEqual("NANO", utils.convert_to_exchange_symbol("XNO"))
+        self.assertEqual("XNO-USD", utils.convert_from_exchange_trading_pair("NANO/USD"))
+        self.assertEqual("XNO-EUR", utils.convert_from_exchange_trading_pair("NANOEUR", ("XNO-EUR", "BTC-EUR")))
+        self.assertEqual("NANOUSD", utils.convert_to_exchange_trading_pair("XNO-USD"))
+        self.assertEqual("NANO/USD", utils.convert_to_exchange_trading_pair("XNO-USD", delimiter="/"))
+
     def test_build_rate_limits_by_tier(self):
         self.assertIsNotNone(utils.build_rate_limits_by_tier())
