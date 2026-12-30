@@ -48,6 +48,18 @@ def _install_standalone_hummingbot_shims() -> None:
     for key in [k for k in sys.modules if k == "hummingbot" or k.startswith("hummingbot.")]:
         del sys.modules[key]
 
+    # Minimal pydantic shim if not installed
+    try:
+        import pydantic  # noqa: F401
+    except ImportError:
+        pydantic_mod = types.ModuleType("pydantic")
+
+        def _shim_field(default: Any = None, **kwargs: Any) -> Any:
+            return default
+
+        pydantic_mod.Field = _shim_field  # type: ignore[attr-defined]
+        sys.modules["pydantic"] = pydantic_mod
+
     # Minimal bidict shim if not installed
     try:
         import bidict  # noqa: F401
@@ -82,9 +94,11 @@ def _install_standalone_hummingbot_shims() -> None:
     _register_pkg("hummingbot.core")
     _register_pkg("hummingbot.core.api_throttler")
     _register_pkg("hummingbot.core.data_type")
+    _register_pkg("hummingbot.core.event")
     _register_pkg("hummingbot.core.utils")
     _register_pkg("hummingbot.core.web_assistant")
     _register_pkg("hummingbot.core.web_assistant.connections")
+    _register_pkg("hummingbot.strategy")
 
     # hummingbot.logger
     logger_mod = types.ModuleType("hummingbot.logger")
@@ -164,6 +178,10 @@ def _install_standalone_hummingbot_shims() -> None:
         BestAsk = 3
         LastTrade = 4
 
+    class MarketDict(dict):
+        pass
+
+    common_mod.MarketDict = MarketDict  # type: ignore[attr-defined]
     common_mod.TradeType = TradeType  # type: ignore[attr-defined]
     common_mod.OrderType = OrderType  # type: ignore[attr-defined]
     common_mod.PositionAction = PositionAction  # type: ignore[attr-defined]
@@ -205,6 +223,7 @@ def _install_standalone_hummingbot_shims() -> None:
 
     @dataclass
     class TradeFeeSchema:
+        percent_fee_token: Optional[str] = None
         maker_percent_fee_decimal: Decimal = Decimal("0")
         taker_percent_fee_decimal: Decimal = Decimal("0")
 
@@ -219,11 +238,12 @@ def _install_standalone_hummingbot_shims() -> None:
             cls,
             fee_schema: TradeFeeSchema,
             position_action: Any,
+            percent: Decimal = Decimal("0"),
             percent_token: Optional[str] = None,
             flat_fees: Optional[List[TokenAmount]] = None,
         ) -> "TradeFeeBase":
             return cls(
-                percent=Decimal("0"),
+                percent=percent,
                 percent_token=percent_token,
                 flat_fees=flat_fees or [],
             )
@@ -257,12 +277,22 @@ def _install_standalone_hummingbot_shims() -> None:
         exchange_order_id: Optional[str] = None
         position: PositionAction = PositionAction.OPEN
         executed_amount_base: Decimal = Decimal("0")
+        executed_amount_quote: Decimal = Decimal("0")
+        order_fills: Dict[str, Any] = field(default_factory=dict)
 
         def update_exchange_order_id(self, exchange_order_id: str) -> None:
             self.exchange_order_id = exchange_order_id
 
         async def get_exchange_order_id(self) -> str:
             return str(self.exchange_order_id or "")
+
+        def update_with_trade_update(self, trade_update: Any) -> bool:
+            if trade_update.trade_id in self.order_fills:
+                return False
+            self.order_fills[trade_update.trade_id] = trade_update
+            self.executed_amount_base += trade_update.fill_base_amount
+            self.executed_amount_quote += trade_update.fill_quote_amount
+            return True
 
     @dataclass
     class OrderUpdate:
@@ -545,6 +575,10 @@ def _install_standalone_hummingbot_shims() -> None:
             self.order_updates.append(update)
 
         def process_trade_update(self, update: TradeUpdate) -> None:
+            tracked = self.all_fillable_orders.get(update.client_order_id)
+            if tracked is not None:
+                if not tracked.update_with_trade_update(update):
+                    return
             self.trade_updates.append(update)
 
     class _SimplePerpetualTrading:
@@ -578,6 +612,7 @@ def _install_standalone_hummingbot_shims() -> None:
             self._account_available_balances: Dict[str, Decimal] = {}
             self._order_tracker = _SimpleOrderTracker()
             self._perpetual_trading = _SimplePerpetualTrading()
+            self._last_funding_fee_payment_ts: Dict[str, float] = {}
             self._current_timestamp: float = float("nan")
 
         @property
@@ -624,6 +659,99 @@ def _install_standalone_hummingbot_shims() -> None:
 
     pdb_mod.PerpetualDerivativePyBase = PerpetualDerivativePyBase  # type: ignore[attr-defined]
     sys.modules["hummingbot.connector.perpetual_derivative_py_base"] = pdb_mod
+
+    # Minimal StrategyV2 / strategy-script shims for testing scripts/parcl_v4_pure_mm.py
+    cb_mod = types.ModuleType("hummingbot.connector.connector_base")
+
+    class ConnectorBase:
+        pass
+
+    cb_mod.ConnectorBase = ConnectorBase  # type: ignore[attr-defined]
+    sys.modules["hummingbot.connector.connector_base"] = cb_mod
+
+    oc_mod = types.ModuleType("hummingbot.core.data_type.order_candidate")
+
+    @dataclass
+    class PerpetualOrderCandidate:
+        trading_pair: str
+        is_maker: bool
+        order_type: OrderType
+        order_side: TradeType
+        amount: Decimal
+        price: Decimal
+        leverage: Decimal = Decimal("1")
+
+    oc_mod.PerpetualOrderCandidate = PerpetualOrderCandidate  # type: ignore[attr-defined]
+    sys.modules["hummingbot.core.data_type.order_candidate"] = oc_mod
+
+    ev_mod = types.ModuleType("hummingbot.core.event.events")
+
+    @dataclass
+    class OrderFilledEvent:
+        timestamp: float
+        order_id: str
+        trading_pair: str
+        trade_type: TradeType
+        order_type: OrderType
+        price: Decimal
+        amount: Decimal
+
+    ev_mod.OrderFilledEvent = OrderFilledEvent  # type: ignore[attr-defined]
+    sys.modules["hummingbot.core.event.events"] = ev_mod
+
+    sv2_mod = types.ModuleType("hummingbot.strategy.strategy_v2_base")
+
+    class StrategyV2ConfigBase(BaseClientModel):
+        script_file_name: str = ""
+        controllers_config: List[str] = []
+
+        def __init__(self, **kwargs: Any) -> None:
+            for cls in reversed(type(self).__mro__):
+                for key, value in vars(cls).items():
+                    if not key.startswith("_") and not callable(value):
+                        if key not in kwargs:
+                            setattr(self, key, value)
+            for key, value in kwargs.items():
+                setattr(self, key, value)
+
+        def load_controller_configs(self) -> List[Any]:
+            return []
+
+        def update_markets(self, markets: MarketDict) -> MarketDict:
+            return markets
+
+    class StrategyV2Base:
+        markets: Dict[str, Any] = {}
+
+        @classmethod
+        def logger(cls) -> logging.Logger:
+            return logging.getLogger(cls.__name__)
+
+        @classmethod
+        def init_markets(cls, config: StrategyV2ConfigBase) -> None:
+            markets = MarketDict({})
+            for controller_config in config.load_controller_configs():
+                markets = controller_config.update_markets(markets)
+            markets = config.update_markets(markets)
+            cls.markets = markets
+
+        def __init__(self, connectors: Dict[str, ConnectorBase], config: Optional[StrategyV2ConfigBase] = None) -> None:
+            self.connectors = connectors
+            self.config = config
+            self.current_timestamp: float = 0.0
+
+        def get_active_orders(self, connector_name: str) -> List[Any]:
+            return []
+
+        def log_with_clock(self, log_level: int, msg: str) -> None:
+            self.logger().log(log_level, msg)
+
+        def notify_hb_app_with_timestamp(self, msg: str) -> None:
+            pass
+
+    sv2_mod.StrategyV2ConfigBase = StrategyV2ConfigBase  # type: ignore[attr-defined]
+    sv2_mod.StrategyV2Base = StrategyV2Base  # type: ignore[attr-defined]
+    sys.modules["hummingbot.strategy.strategy_v2_base"] = sv2_mod
 
 
 _install_standalone_hummingbot_shims()
@@ -1238,7 +1366,9 @@ class TestParclV4DerivativeOrdersEventsAndOracleGate(unittest.IsolatedAsyncioTes
         self.assertEqual(readonly.name, CONSTANTS.TESTNET_DOMAIN)
         self.assertIsNone(readonly.authenticator)
         self.assertFalse(readonly.is_trading_required)
+        readonly._api_get = AsyncMock(return_value={"tiers": []})  # type: ignore[method-assign]
         await readonly._update_trading_fees()
+        self.assertEqual(readonly._fee_tiers, [])
 
         # Verify OTHER_DOMAINS_KEYS exposes a distinct testnet config map
         self.assertEqual(utils.KEYS.connector, CONSTANTS.DEFAULT_DOMAIN)
@@ -1561,6 +1691,8 @@ class TestParclV4DerivativeOrdersEventsAndOracleGate(unittest.IsolatedAsyncioTes
                 ]
             if path_url == "/v1/markets/65537/funding":
                 return {"fundingRate": "8000", "lastFundingTimestamp": 1791997929000}
+            if path_url == "/v1/markets/65537/trades":
+                return []
             if path_url == "/v1/markets":
                 return SAMPLE_MARKETS
             raise AssertionError(f"Unexpected path: {path_url}")
@@ -1579,10 +1711,9 @@ class TestParclV4DerivativeOrdersEventsAndOracleGate(unittest.IsolatedAsyncioTes
         status_update = await self.connector._request_order_status(tracked)
         self.assertEqual(status_update.new_state, OrderState.PARTIALLY_FILLED)
 
+        # Flat account -> no funding payment event emitted
         ts_sec, rate, payment = await self.connector._fetch_last_fee_payment("NYC-USDC")
-        self.assertEqual(ts_sec, 1791997929.0)
-        self.assertEqual(rate, Decimal("0.000008"))
-        self.assertEqual(payment, Decimal("0"))
+        self.assertEqual((ts_sec, rate, payment), (0, Decimal("-1"), Decimal("-1")))
 
         prices = await self.connector.get_last_traded_prices(["NYC-USDC"])
         self.assertEqual(prices["NYC-USDC"], 473.64)
@@ -1770,6 +1901,505 @@ class TestParclV4DerivativeOrdersEventsAndOracleGate(unittest.IsolatedAsyncioTes
         canceled = await self.connector._place_cancel("HBOT-E2E-1", tracked)
         self.assertTrue(canceled)
         self.assertEqual(len(posted_bodies), 2)
+
+    async def test_duplicate_fill_dedup_across_tx_ws_and_rest(self) -> None:
+        """
+        Verify POST /v1/tx Fill, WS fill (different local/emission timestamp & tx_hash),
+        and REST /v1/markets/{id}/trades produce the exact same deterministic trade_id
+        and never double-count executed_amount_base.
+        """
+        order = InFlightOrder(
+            client_order_id="HBOT-DEDUP-1",
+            trading_pair="NYC-USDC",
+            order_type=OrderType.LIMIT,
+            trade_type=TradeType.BUY,
+            amount=Decimal("0.1"),
+            creation_timestamp=1_792_000_000.0,
+            price=Decimal("446.48"),
+            exchange_order_id="12345",
+            position=PositionAction.OPEN,
+        )
+        self.connector._order_tracker.start_tracking_order(order)
+        self.connector._exchange_order_id_to_client_id["12345"] = "HBOT-DEDUP-1"
+
+        # 1. Synchronous Fill from POST /v1/tx (integer price/size, no timestamp, 0x-prefixed hash)
+        self.connector._set_current_timestamp(1_792_000_001.234)
+        tx_fill = {
+            "market_id": 65537,
+            "price": 44648000000,
+            "size": 50000,
+            "taker_order_id": 12345,
+            "maker_order_id": 12300,
+            "taker_account_id": 27,
+            "maker_account_id": 5,
+            "taker_fee": 22324,
+            "maker_fee": -4465,
+        }
+        tu_tx = self.connector._process_fill_event(tx_fill, tx_hash="0xdeadbeef")
+        self.assertIsNotNone(tu_tx)
+
+        # 2. Same fill arriving over WS later with wall-clock timestamp and stringified fields
+        self.connector._set_current_timestamp(1_792_000_005.999)
+        ws_fill = {
+            "type": "fill",
+            "market_id": 65537,
+            "price": "44648000000",
+            "size": "50000",
+            "taker_order_id": 12345,
+            "maker_order_id": 12300,
+            "taker_account_id": 27,
+            "maker_account_id": 5,
+            "taker_fee": "22324",
+            "maker_fee": "-4465",
+            "timestamp": 1792000002456,
+            "tx_hash": "deadbeef",
+        }
+        tu_ws = self.connector._process_fill_event(ws_fill)
+        self.assertIsNotNone(tu_ws)
+
+        # 3. Same fill recovered via REST /v1/markets/65537/trades (block timestamp, no tx_hash)
+        async def _fake_trades_get(path_url: str, **kwargs: Any) -> Any:
+            self.assertEqual(path_url, "/v1/markets/65537/trades")
+            return [
+                {
+                    "price": "44648000000",
+                    "size": "50000",
+                    "side": "Long",
+                    "timestamp": 1792000001000,
+                    "taker_order_id": 12345,
+                    "maker_order_id": 12300,
+                    "taker_fee": "22324",
+                    "maker_fee": "-4465",
+                }
+            ]
+
+        self.connector._api_get = _fake_trades_get  # type: ignore[method-assign]
+        rest_updates = await self.connector._all_trade_updates_for_order(order)
+        self.assertEqual(len(rest_updates), 1)
+        tu_rest = rest_updates[0]
+        self.connector._order_tracker.process_trade_update(tu_rest)
+
+        expected_id = "65537:12345:12300:44648000000:50000"
+        self.assertEqual(tu_tx.trade_id, expected_id)
+        self.assertEqual(tu_ws.trade_id, expected_id)
+        self.assertEqual(tu_rest.trade_id, expected_id)
+        # Dedup ensures the 0.05 fill was counted exactly ONCE
+        self.assertEqual(order.executed_amount_base, Decimal("0.05"))
+        self.assertEqual(len(order.order_fills), 1)
+
+    async def test_fee_tier_updates_and_maker_rebate_estimation(self) -> None:
+        """
+        Verify _update_trading_fees fetches /v1/fee-tiers and _get_fee resolves
+        assetClass + feeTierVolume30d (including negative maker rebates).
+        """
+        markets_with_crypto = list(SAMPLE_MARKETS) + [
+            {
+                "marketId": 65550,
+                "name": "BTC",
+                "status": "Active",
+                "markPrice": "9000000000000",
+                "oraclePrice": "9000000000000",
+                "oracleStatus": "Active",
+                "oracleValidUntil": 1899999999,
+                "tickSize": "10000000",
+                "assetClass": "Crypto",
+                "priceBandBps": 500,
+                "isolatedOnly": False,
+            }
+        ]
+        self.connector._initialize_trading_pair_symbols_from_exchange_info(markets_with_crypto)
+        await self.connector._format_trading_rules(markets_with_crypto)
+
+        # Before fee tiers are fetched, fallback default fee is returned
+        fallback_fee = self.connector._get_fee(
+            base_currency="NYC",
+            quote_currency="USDC",
+            order_type=OrderType.LIMIT_MAKER,
+            order_side=TradeType.BUY,
+            position_action=PositionAction.OPEN,
+            amount=Decimal("1"),
+            price=Decimal("470"),
+        )
+        self.assertIsNotNone(fallback_fee)
+
+        fee_tiers_payload = {
+            "tier_count": 4,
+            "tiers": [
+                {"asset_class": "RealEstate", "min_volume_30d": 0, "maker_fee_bps": 1, "taker_fee_bps": 10},
+                {"asset_class": "RealEstate", "min_volume_30d": 1_000_000_000_000, "maker_fee_bps": -2, "taker_fee_bps": 7},
+                {"asset_class": "Crypto", "min_volume_30d": 0, "maker_fee_bps": 1, "taker_fee_bps": 5},
+                {"asset_class": "Crypto", "min_volume_30d": 1_000_000_000_000, "maker_fee_bps": -1, "taker_fee_bps": 4},
+            ],
+        }
+
+        async def _fake_api_get(path_url: str, **kwargs: Any) -> Any:
+            if path_url == "/v1/fee-tiers":
+                return fee_tiers_payload
+            if path_url == "/v1/accounts/27":
+                return {
+                    "accountId": 27,
+                    "collateral": "500000000",
+                    "availableCollateral": "400000000",
+                    "feeTierVolume30d": 1_500_000_000_000,
+                }
+            raise AssertionError(f"Unexpected path: {path_url}")
+
+        self.connector._api_get = _fake_api_get  # type: ignore[method-assign]
+        await self.connector._update_trading_fees()
+        await self.connector._update_balances()
+
+        # RealEstate at $1.5M volume -> -2 bps maker rebate, 7 bps taker
+        re_maker_fee = self.connector._get_fee(
+            base_currency="NYC",
+            quote_currency="USDC",
+            order_type=OrderType.LIMIT_MAKER,
+            order_side=TradeType.BUY,
+            position_action=PositionAction.OPEN,
+            amount=Decimal("1"),
+            price=Decimal("470"),
+            is_maker=True,
+        )
+        re_taker_fee = self.connector._get_fee(
+            base_currency="NYC",
+            quote_currency="USDC",
+            order_type=OrderType.MARKET,
+            order_side=TradeType.BUY,
+            position_action=PositionAction.OPEN,
+            amount=Decimal("1"),
+            price=Decimal("470"),
+            is_maker=False,
+        )
+        self.assertEqual(re_maker_fee.percent, Decimal("-0.0002"))
+        self.assertEqual(re_taker_fee.percent, Decimal("0.0007"))
+
+        # Crypto at $1.5M volume -> -1 bps maker rebate, 4 bps taker
+        crypto_maker_fee = self.connector._get_fee(
+            base_currency="BTC",
+            quote_currency="USDC",
+            order_type=OrderType.LIMIT_MAKER,
+            order_side=TradeType.SELL,
+            position_action=PositionAction.OPEN,
+            amount=Decimal("0.1"),
+            price=Decimal("90000"),
+            is_maker=True,
+        )
+        crypto_taker_fee = self.connector._get_fee(
+            base_currency="BTC",
+            quote_currency="USDC",
+            order_type=OrderType.MARKET,
+            order_side=TradeType.SELL,
+            position_action=PositionAction.OPEN,
+            amount=Decimal("0.1"),
+            price=Decimal("90000"),
+            is_maker=False,
+        )
+        self.assertEqual(crypto_maker_fee.percent, Decimal("-0.0001"))
+        self.assertEqual(crypto_taker_fee.percent, Decimal("0.0004"))
+
+        # Tier 0 volume -> positive RealEstate maker fee (+1 bp) and 10 bps taker
+        self.connector._fee_tier_volume_30d = 0
+        tier0_maker = self.connector._get_fee(
+            base_currency="NYC",
+            quote_currency="USDC",
+            order_type=OrderType.LIMIT_MAKER,
+            order_side=TradeType.BUY,
+            position_action=PositionAction.OPEN,
+            amount=Decimal("1"),
+            price=Decimal("470"),
+            is_maker=True,
+        )
+        self.assertEqual(tier0_maker.percent, Decimal("0.0001"))
+
+    async def test_funding_payment_no_position_vs_open_position_and_direction(self) -> None:
+        """
+        Verify _fetch_last_fee_payment returns (0, -1, -1) when flat or when
+        funding settled before openedAt, and returns accurately signed payments
+        for open Long and Short positions.
+        """
+        funding_resp = {"fundingRate": "8000", "lastFundingTimestamp": 1791997929000}
+        positions_resp: List[Dict[str, Any]] = []
+
+        async def _fake_api_get(path_url: str, **kwargs: Any) -> Any:
+            if path_url == "/v1/markets/65537/funding":
+                return funding_resp
+            if path_url == "/v1/accounts/27/positions":
+                return positions_resp
+            raise AssertionError(f"Unexpected path: {path_url}")
+
+        self.connector._api_get = _fake_api_get  # type: ignore[method-assign]
+
+        # 1. Flat (no position) -> (0, -1, -1)
+        self.assertEqual(
+            await self.connector._fetch_last_fee_payment("NYC-USDC"),
+            (0, Decimal("-1"), Decimal("-1")),
+        )
+
+        # 2. Long opened AFTER lastFundingTimestamp -> no payment yet -> (0, -1, -1)
+        positions_resp[:] = [
+            {
+                "marketId": 65537,
+                "side": "Long",
+                "size": "2000000",
+                "entryPrice": "47410000000",
+                "unrealizedPnl": "0",
+                "lastOraclePrice": "47260000000",
+                "openedAt": 1791997930000,  # 1s AFTER lastFundingTimestamp
+                "leverage": 5,
+            }
+        ]
+        await self.connector._update_positions()
+        self.assertEqual(
+            await self.connector._fetch_last_fee_payment("NYC-USDC"),
+            (0, Decimal("-1"), Decimal("-1")),
+        )
+
+        # 3. Long opened BEFORE lastFundingTimestamp, positive funding rate -> Long PAYS (negative payment)
+        positions_resp[0]["openedAt"] = 1791990000000
+        await self.connector._update_positions()
+        ts_sec, rate, payment = await self.connector._fetch_last_fee_payment("NYC-USDC")
+        self.assertEqual(ts_sec, 1791997929.0)
+        self.assertEqual(rate, Decimal("0.000008"))
+        # -(+2) * 472.60 * 0.000008 = -0.0075616
+        self.assertEqual(payment, Decimal("-2") * Decimal("472.6") * Decimal("0.000008"))
+        self.assertLess(payment, Decimal("0"))
+
+        # 4. Duplicate funding timestamp already recorded -> (0, -1, -1)
+        self.connector._last_funding_fee_payment_ts["NYC-USDC"] = 1791997929.0
+        self.assertEqual(
+            await self.connector._fetch_last_fee_payment("NYC-USDC"),
+            (0, Decimal("-1"), Decimal("-1")),
+        )
+
+        # 5. Short opened before a NEW funding timestamp, positive funding -> Short RECEIVES (positive payment)
+        positions_resp[0]["side"] = "Short"
+        funding_resp["lastFundingTimestamp"] = 1792001529000
+        await self.connector._update_positions()
+        ts_sec_s, rate_s, payment_s = await self.connector._fetch_last_fee_payment("NYC-USDC")
+        self.assertEqual(ts_sec_s, 1792001529.0)
+        self.assertEqual(rate_s, Decimal("0.000008"))
+        self.assertEqual(payment_s, Decimal("2") * Decimal("472.6") * Decimal("0.000008"))
+        self.assertGreater(payment_s, Decimal("0"))
+
+        # 6. Short with NEGATIVE funding rate -> Short PAYS (negative payment)
+        funding_resp["fundingRate"] = "-50000"
+        funding_resp["lastFundingTimestamp"] = 1792005129000
+        ts_sec_neg, rate_neg, payment_neg = await self.connector._fetch_last_fee_payment("NYC-USDC")
+        self.assertEqual(ts_sec_neg, 1792005129.0)
+        self.assertEqual(rate_neg, Decimal("-0.00005"))
+        self.assertEqual(payment_neg, Decimal("-2") * Decimal("472.6") * Decimal("0.00005"))
+        self.assertLess(payment_neg, Decimal("0"))
+
+    async def test_all_trade_updates_for_order_recovers_disconnected_fills(self) -> None:
+        """
+        Verify _all_trade_updates_for_order queries GET /v1/markets/{id}/trades,
+        filters for our order as taker or maker, attributes fees accurately,
+        and emits deterministic trade_ids.
+        """
+        order = InFlightOrder(
+            client_order_id="HBOT-RECOVER-1",
+            trading_pair="NYC-USDC",
+            order_type=OrderType.LIMIT,
+            trade_type=TradeType.BUY,
+            amount=Decimal("0.3"),
+            creation_timestamp=1_792_000_000.0,
+            price=Decimal("470.00"),
+            exchange_order_id="55501",
+            position=PositionAction.OPEN,
+        )
+
+        async def _fake_api_get(path_url: str, **kwargs: Any) -> Any:
+            self.assertEqual(path_url, "/v1/markets/65537/trades")
+            return [
+                # Unrelated fill
+                {
+                    "price": "47100000000",
+                    "size": "100000",
+                    "side": "Short",
+                    "timestamp": 1792000001000,
+                    "taker_order_id": 99001,
+                    "maker_order_id": 99002,
+                    "taker_fee": "47100",
+                    "maker_fee": "0",
+                },
+                # Our order filled as TAKER (partial 0.1)
+                {
+                    "price": "47000000000",
+                    "size": "100000",
+                    "side": "Long",
+                    "timestamp": 1792000002000,
+                    "taker_order_id": 55501,
+                    "maker_order_id": 44001,
+                    "taker_fee": "32900",
+                    "maker_fee": "-9400",
+                },
+                # Our order rested and filled as MAKER (remaining 0.2) with negative rebate
+                {
+                    "price": "47000000000",
+                    "size": "200000",
+                    "side": "Short",
+                    "timestamp": 1792000003000,
+                    "taker_order_id": 66001,
+                    "maker_order_id": 55501,
+                    "taker_fee": "65800",
+                    "maker_fee": "-18800",
+                },
+            ]
+
+        self.connector._api_get = _fake_api_get  # type: ignore[method-assign]
+        updates = await self.connector._all_trade_updates_for_order(order)
+        self.assertEqual(len(updates), 2)
+
+        taker_upd, maker_upd = updates
+        self.assertTrue(taker_upd.is_taker)
+        self.assertEqual(taker_upd.trade_id, "65537:55501:44001:47000000000:100000")
+        self.assertEqual(taker_upd.fill_base_amount, Decimal("0.1"))
+        self.assertEqual(taker_upd.fill_price, Decimal("470"))
+        self.assertEqual(taker_upd.fee.flat_fees[0].amount, Decimal("0.0329"))
+
+        self.assertFalse(maker_upd.is_taker)
+        self.assertEqual(maker_upd.trade_id, "65537:66001:55501:47000000000:200000")
+        self.assertEqual(maker_upd.fill_base_amount, Decimal("0.2"))
+        self.assertEqual(maker_upd.fill_price, Decimal("470"))
+        self.assertEqual(maker_upd.fee.flat_fees[0].amount, Decimal("-0.0188"))
+
+
+class TestParclV4PureMMStrategy(unittest.TestCase):
+    def _make_strategy(
+        self,
+        net_position: Decimal = Decimal("0"),
+        active_orders: Optional[List[Any]] = None,
+        max_position_size: Decimal = Decimal("2.0"),
+        order_amount: Decimal = Decimal("0.25"),
+        min_order_size: Decimal = Decimal("0.01"),
+    ) -> Any:
+        from hummingbot.connector.derivative.position import Position
+        from hummingbot.connector.trading_rule import TradingRule
+        from scripts.parcl_v4_pure_mm import ParclV4PureMM, ParclV4PureMMConfig
+
+        config = ParclV4PureMMConfig(
+            exchange="parcl_v4_perpetual_testnet",
+            trading_pair="NYC-USDC",
+            order_amount=order_amount,
+            max_position_size=max_position_size,
+        )
+
+        class _FakeConnector:
+            def __init__(self) -> None:
+                self.account_positions: Dict[str, Any] = {}
+                if net_position != Decimal("0"):
+                    side = PositionSide.LONG if net_position > Decimal("0") else PositionSide.SHORT
+                    self.account_positions["NYC-USDC"] = Position(
+                        trading_pair="NYC-USDC",
+                        position_side=side,
+                        unrealized_pnl=Decimal("0"),
+                        entry_price=Decimal("472.60"),
+                        amount=net_position,
+                        leverage=Decimal("5"),
+                    )
+                self.trading_rules = {
+                    "NYC-USDC": TradingRule(
+                        trading_pair="NYC-USDC",
+                        min_order_size=min_order_size,
+                        min_price_increment=Decimal("0.01"),
+                        min_base_amount_increment=Decimal("0.000001"),
+                    )
+                }
+
+            def get_cached_market_info(self, trading_pair: str) -> Dict[str, Any]:
+                return dict(SAMPLE_MARKETS[0])
+
+            def get_price_by_type(self, trading_pair: str, price_type: Any) -> Decimal:
+                return Decimal("472.60")
+
+            def quantize_order_price(self, trading_pair: str, price: Decimal) -> Decimal:
+                return price.quantize(Decimal("0.01"))
+
+            def quantize_order_amount(self, trading_pair: str, amount: Decimal) -> Decimal:
+                return amount.quantize(Decimal("0.000001"))
+
+        strategy = object.__new__(ParclV4PureMM)
+        strategy.connectors = {config.exchange: _FakeConnector()}
+        strategy.config = config
+        strategy._create_timestamp = 0.0
+        strategy._leverage_initialized = True
+        strategy.get_active_orders = lambda connector_name: list(active_orders or [])  # type: ignore[method-assign]
+        return strategy
+
+    def test_strategy_uses_strategy_v2_base_and_init_markets(self) -> None:
+        from hummingbot.core.data_type.common import MarketDict
+        from hummingbot.strategy.strategy_v2_base import StrategyV2Base, StrategyV2ConfigBase
+        from scripts.parcl_v4_pure_mm import ParclV4PureMM, ParclV4PureMMConfig
+
+        script_src = (REPO_ROOT / "scripts" / "parcl_v4_pure_mm.py").read_text(encoding="utf-8")
+        self.assertNotIn("script_strategy_base", script_src)
+        self.assertTrue(issubclass(ParclV4PureMM, StrategyV2Base))
+        self.assertTrue(issubclass(ParclV4PureMMConfig, StrategyV2ConfigBase))
+
+        cfg = ParclV4PureMMConfig(exchange="parcl_v4_perpetual_testnet", trading_pair="MIAMI-USDC")
+        updated = cfg.update_markets(MarketDict({}))
+        self.assertEqual(updated["parcl_v4_perpetual_testnet"], {"MIAMI-USDC"})
+
+        ParclV4PureMM.init_markets(cfg)
+        self.assertEqual(ParclV4PureMM.markets["parcl_v4_perpetual_testnet"], {"MIAMI-USDC"})
+
+    def test_inventory_cap_clamps_quotes_including_open_orders_and_min_size(self) -> None:
+        @dataclass
+        class _OpenOrder:
+            trading_pair: str
+            is_buy: bool
+            quantity: Decimal
+            filled_quantity: Decimal = Decimal("NaN")
+
+        # 1. Near long cap (pos=1.90, max=2.0, order_amount=0.25) -> bid clamped to 0.10
+        strat = self._make_strategy(net_position=Decimal("1.90"))
+        proposals = strat.create_proposal()
+        by_side = {p.order_side: p for p in proposals}
+        self.assertEqual(by_side[TradeType.BUY].amount, Decimal("0.10"))
+        self.assertEqual(by_side[TradeType.SELL].amount, Decimal("0.25"))
+
+        # 2. Active open buy order consumes capacity (pos=1.70 + open_buy=0.20 = 1.90 -> bid clamped to 0.10)
+        strat_open = self._make_strategy(
+            net_position=Decimal("1.70"),
+            active_orders=[_OpenOrder("NYC-USDC", is_buy=True, quantity=Decimal("0.20"))],
+        )
+        by_side_open = {p.order_side: p for p in strat_open.create_proposal()}
+        self.assertEqual(by_side_open[TradeType.BUY].amount, Decimal("0.10"))
+        self.assertEqual(by_side_open[TradeType.SELL].amount, Decimal("0.25"))
+
+        # 3. Partially filled open buy (qty=0.25, filled=0.10 -> 0.15 open; pos=1.75 -> 0.10 remaining)
+        strat_partial = self._make_strategy(
+            net_position=Decimal("1.75"),
+            active_orders=[_OpenOrder("NYC-USDC", is_buy=True, quantity=Decimal("0.25"), filled_quantity=Decimal("0.10"))],
+        )
+        by_side_partial = {p.order_side: p for p in strat_partial.create_proposal()}
+        self.assertEqual(by_side_partial[TradeType.BUY].amount, Decimal("0.10"))
+
+        # 4. At cap via position + open buy (1.75 + 0.25 = 2.00) -> opening bid skipped completely
+        strat_full = self._make_strategy(
+            net_position=Decimal("1.75"),
+            active_orders=[_OpenOrder("NYC-USDC", is_buy=True, quantity=Decimal("0.25"))],
+        )
+        by_side_full = {p.order_side: p for p in strat_full.create_proposal()}
+        self.assertNotIn(TradeType.BUY, by_side_full)
+        self.assertEqual(by_side_full[TradeType.SELL].amount, Decimal("0.25"))
+
+        # 5. Clamped size below min_order_size (remaining 0.04 < min 0.05) -> bid skipped
+        strat_min = self._make_strategy(
+            net_position=Decimal("1.96"),
+            min_order_size=Decimal("0.05"),
+        )
+        by_side_min = {p.order_side: p for p in strat_min.create_proposal()}
+        self.assertNotIn(TradeType.BUY, by_side_min)
+        self.assertEqual(by_side_min[TradeType.SELL].amount, Decimal("0.25"))
+
+        # 6. Short side mirror (pos=-1.80, open_sell=0.10 -> effective short=1.90 -> ask clamped to 0.10)
+        strat_short = self._make_strategy(
+            net_position=Decimal("-1.80"),
+            active_orders=[_OpenOrder("NYC-USDC", is_buy=False, quantity=Decimal("0.10"))],
+        )
+        by_side_short = {p.order_side: p for p in strat_short.create_proposal()}
+        self.assertEqual(by_side_short[TradeType.SELL].amount, Decimal("0.10"))
+        self.assertEqual(by_side_short[TradeType.BUY].amount, Decimal("0.25"))
 
 
 if __name__ == "__main__":

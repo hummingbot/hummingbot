@@ -1,31 +1,30 @@
-from __future__ import annotations
-
-from decimal import Decimal
+import logging
 import os
-from typing import Dict, List, Optional
+from decimal import Decimal
+from typing import Dict, List, Optional, Tuple
 
 from pydantic import Field
 
-from hummingbot.client.config.config_data_types import BaseClientModel
 from hummingbot.connector.connector_base import ConnectorBase
 from hummingbot.connector.derivative.parcl_v4_perpetual.parcl_v4_perpetual_utils import (
     clamp_price_to_band,
     is_oracle_healthy,
     unscale_price,
 )
-from hummingbot.core.data_type.common import OrderType, PositionAction, PriceType, TradeType
+from hummingbot.core.data_type.common import MarketDict, OrderType, PositionAction, PriceType, TradeType
 from hummingbot.core.data_type.order_candidate import PerpetualOrderCandidate
 from hummingbot.core.event.events import OrderFilledEvent
-from hummingbot.strategy.script_strategy_base import ScriptStrategyBase
+from hummingbot.strategy.strategy_v2_base import StrategyV2Base, StrategyV2ConfigBase
 
 
-class ParclV4PureMMConfig(BaseClientModel):
+class ParclV4PureMMConfig(StrategyV2ConfigBase):
     """
     Configuration for passive two-sided quoting with inventory skew on Parcl V4
     Real Estate perpetual markets.
     """
 
     script_file_name: str = os.path.basename(__file__)
+    controllers_config: List[str] = []
     exchange: str = Field(
         default="parcl_v4_perpetual_testnet",
         description="Connector name ('parcl_v4_perpetual' for mainnet or 'parcl_v4_perpetual_testnet' for devnet)",
@@ -81,8 +80,12 @@ class ParclV4PureMMConfig(BaseClientModel):
         description="Submit passive LIMIT_MAKER quotes to capture maker fee rebates",
     )
 
+    def update_markets(self, markets: MarketDict) -> MarketDict:
+        markets[self.exchange] = markets.get(self.exchange, set()) | {self.trading_pair}
+        return markets
 
-class ParclV4PureMM(ScriptStrategyBase):
+
+class ParclV4PureMM(StrategyV2Base):
     """
     Passive two-sided market-making strategy tailored for Parcl V4 Real Estate
     perpetuals.
@@ -100,12 +103,8 @@ class ParclV4PureMM(ScriptStrategyBase):
        (`post_only: true`) orders.
     """
 
-    @classmethod
-    def init_markets(cls, config: ParclV4PureMMConfig) -> None:
-        cls.markets = {config.exchange: {config.trading_pair}}
-
     def __init__(self, connectors: Dict[str, ConnectorBase], config: ParclV4PureMMConfig) -> None:
-        super().__init__(connectors)
+        super().__init__(connectors, config)
         self.config = config
         self._create_timestamp: float = 0.0
         self._leverage_initialized: bool = False
@@ -121,6 +120,40 @@ class ParclV4PureMM(ScriptStrategyBase):
             if pos.trading_pair == self.config.trading_pair:
                 net += pos.amount
         return net
+
+    def _active_open_order_amounts(self) -> Tuple[Decimal, Decimal]:
+        """
+        Return `(open_buy_qty, open_sell_qty)` for active orders on the configured
+        trading pair, accounting for any partial fills.
+        """
+        open_buy = Decimal("0")
+        open_sell = Decimal("0")
+        for order in self.get_active_orders(connector_name=self.config.exchange):
+            if order.trading_pair != self.config.trading_pair:
+                continue
+            qty = Decimal(str(order.quantity))
+            filled = getattr(order, "filled_quantity", None)
+            if filled is not None:
+                filled_dec = Decimal(str(filled))
+                if not filled_dec.is_nan() and filled_dec > Decimal("0"):
+                    qty = max(Decimal("0"), qty - filled_dec)
+            if qty <= Decimal("0"):
+                continue
+            if order.is_buy:
+                open_buy += qty
+            else:
+                open_sell += qty
+        return open_buy, open_sell
+
+    def _min_order_size(self) -> Decimal:
+        """Return the market's minimum order size if trading rules are loaded."""
+        connector = self._connector()
+        trading_rules = getattr(connector, "trading_rules", None)
+        if isinstance(trading_rules, dict):
+            rule = trading_rules.get(self.config.trading_pair)
+            if rule is not None and getattr(rule, "min_order_size", None) is not None:
+                return Decimal(str(rule.min_order_size))
+        return Decimal("0")
 
     def _compute_reference_price(self) -> Optional[Decimal]:
         """Blend Parcl V4 oracle price with CLOB mid price."""
@@ -199,21 +232,37 @@ class ParclV4PureMM(ScriptStrategyBase):
             return []
 
         net_position = self._net_position_amount()
+        open_buy, open_sell = self._active_open_order_amounts()
+        min_order_size = self._min_order_size()
         quotes = self._compute_skewed_quotes(reference_price, net_position)
         order_type = OrderType.LIMIT_MAKER if self.config.post_only else OrderType.LIMIT
         candidates: List[PerpetualOrderCandidate] = []
 
         # Bid side (BUY): reduces exposure if net short; opens/adds if flat or long
         bid_reduces = net_position < Decimal("0")
-        if bid_reduces or (oracle_ok and net_position < self.config.max_position_size):
-            bid_size = min(self.config.order_amount, abs(net_position)) if bid_reduces else self.config.order_amount
+        if bid_reduces:
+            remaining_reduce = max(Decimal("0"), abs(net_position) - open_buy)
+            raw_bid_size = min(self.config.order_amount, remaining_reduce)
+        elif oracle_ok:
+            effective_long_exposure = net_position + open_buy
+            remaining_long_capacity = max(Decimal("0"), self.config.max_position_size - effective_long_exposure)
+            raw_bid_size = min(self.config.order_amount, remaining_long_capacity)
+        else:
+            raw_bid_size = Decimal("0")
+
+        bid_amount = (
+            connector.quantize_order_amount(self.config.trading_pair, raw_bid_size)
+            if raw_bid_size > Decimal("0")
+            else Decimal("0")
+        )
+        if bid_amount > Decimal("0") and bid_amount >= min_order_size:
             candidates.append(
                 PerpetualOrderCandidate(
                     trading_pair=self.config.trading_pair,
                     is_maker=self.config.post_only,
                     order_type=order_type,
                     order_side=TradeType.BUY,
-                    amount=connector.quantize_order_amount(self.config.trading_pair, bid_size),
+                    amount=bid_amount,
                     price=quotes[TradeType.BUY],
                     leverage=Decimal(self.config.leverage),
                 )
@@ -221,15 +270,29 @@ class ParclV4PureMM(ScriptStrategyBase):
 
         # Ask side (SELL): reduces exposure if net long; opens/adds if flat or short
         ask_reduces = net_position > Decimal("0")
-        if ask_reduces or (oracle_ok and abs(net_position) < self.config.max_position_size):
-            ask_size = min(self.config.order_amount, abs(net_position)) if ask_reduces else self.config.order_amount
+        if ask_reduces:
+            remaining_reduce = max(Decimal("0"), net_position - open_sell)
+            raw_ask_size = min(self.config.order_amount, remaining_reduce)
+        elif oracle_ok:
+            effective_short_exposure = abs(net_position) + open_sell
+            remaining_short_capacity = max(Decimal("0"), self.config.max_position_size - effective_short_exposure)
+            raw_ask_size = min(self.config.order_amount, remaining_short_capacity)
+        else:
+            raw_ask_size = Decimal("0")
+
+        ask_amount = (
+            connector.quantize_order_amount(self.config.trading_pair, raw_ask_size)
+            if raw_ask_size > Decimal("0")
+            else Decimal("0")
+        )
+        if ask_amount > Decimal("0") and ask_amount >= min_order_size:
             candidates.append(
                 PerpetualOrderCandidate(
                     trading_pair=self.config.trading_pair,
                     is_maker=self.config.post_only,
                     order_type=order_type,
                     order_side=TradeType.SELL,
-                    amount=connector.quantize_order_amount(self.config.trading_pair, ask_size),
+                    amount=ask_amount,
                     price=quotes[TradeType.SELL],
                     leverage=Decimal(self.config.leverage),
                 )
@@ -286,7 +349,8 @@ class ParclV4PureMM(ScriptStrategyBase):
             f"{event.trade_type.name} {round(event.amount, 4)} {event.trading_pair} "
             f"@ {round(event.price, 2)} USDC on {self.config.exchange}"
         )
-        self.log_with_clock(self.logger().info, msg)
+        self.log_with_clock(logging.INFO, msg)
+        self.notify_hb_app_with_timestamp(msg)
 
     def format_status(self) -> str:
         connector = self._connector()

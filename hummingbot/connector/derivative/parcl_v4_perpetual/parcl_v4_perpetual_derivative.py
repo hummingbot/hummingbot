@@ -22,11 +22,12 @@ from hummingbot.connector.derivative.parcl_v4_perpetual.parcl_v4_perpetual_user_
 from hummingbot.connector.derivative.position import Position
 from hummingbot.connector.perpetual_derivative_py_base import PerpetualDerivativePyBase
 from hummingbot.connector.trading_rule import TradingRule
+from hummingbot.connector.utils import combine_to_hb_trading_pair
 from hummingbot.core.api_throttler.data_types import RateLimit
 from hummingbot.core.data_type.common import OrderType, PositionAction, PositionMode, PositionSide, TradeType
 from hummingbot.core.data_type.in_flight_order import InFlightOrder, OrderState, OrderUpdate, TradeUpdate
 from hummingbot.core.data_type.order_book_tracker_data_source import OrderBookTrackerDataSource
-from hummingbot.core.data_type.trade_fee import TokenAmount, TradeFeeBase
+from hummingbot.core.data_type.trade_fee import TokenAmount, TradeFeeBase, TradeFeeSchema
 from hummingbot.core.data_type.user_stream_tracker_data_source import UserStreamTrackerDataSource
 from hummingbot.core.utils.estimate_fee import build_perpetual_trade_fee
 from hummingbot.core.web_assistant.web_assistants_factory import WebAssistantsFactory
@@ -73,8 +74,13 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
         self._node_capabilities: Dict[str, Any] = {}
         # Exchange order_id (str) -> Hummingbot client_order_id mapping
         self._exchange_order_id_to_client_id: Dict[str, str] = {}
-        # Account trailing 30d volume used for /v1/fee-tiers resolution
+        # Live fee tier schedule from GET /v1/fee-tiers, per-pair assetClass, and 30d volume
+        self._fee_tiers: List[Dict[str, Any]] = []
+        self._pair_asset_class: Dict[str, str] = {}
         self._fee_tier_volume_30d: int = 0
+        # Per-pair position open timestamp (seconds) & last oracle price for funding payment attribution
+        self._position_opened_at: Dict[str, float] = {}
+        self._position_oracle_price: Dict[str, Decimal] = {}
 
         super().__init__(balance_asset_limit, rate_limits_share_pct)
 
@@ -210,6 +216,34 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
         is_maker: Optional[bool] = None,
     ) -> TradeFeeBase:
         is_maker = is_maker if is_maker is not None else (order_type is OrderType.LIMIT_MAKER)
+        if self._fee_tiers:
+            trading_pair = combine_to_hb_trading_pair(base=base_currency, quote=quote_currency)
+            asset_class = self._pair_asset_class.get(trading_pair)
+            if asset_class is None:
+                market_info = self._market_info_cache.get(trading_pair) or {}
+                asset_class = str(market_info.get("assetClass") or market_info.get("asset_class") or "RealEstate")
+            tier = utils.select_fee_tier(
+                self._fee_tiers,
+                asset_class=asset_class,
+                fee_tier_volume_30d=self._fee_tier_volume_30d,
+            )
+            if tier is not None:
+                maker_bps = Decimal(str(tier.get("maker_fee_bps", tier.get("makerFeeBps", 0))))
+                taker_bps = Decimal(str(tier.get("taker_fee_bps", tier.get("takerFeeBps", 0))))
+                maker_pct = maker_bps / CONSTANTS.BPS_SCALE
+                taker_pct = taker_bps / CONSTANTS.BPS_SCALE
+                fee_schema = TradeFeeSchema(
+                    percent_fee_token=CONSTANTS.QUOTE_ASSET,
+                    maker_percent_fee_decimal=maker_pct,
+                    taker_percent_fee_decimal=taker_pct,
+                )
+                return TradeFeeBase.new_perpetual_fee(
+                    fee_schema=fee_schema,
+                    position_action=position_action,
+                    percent=maker_pct if is_maker else taker_pct,
+                    percent_token=CONSTANTS.QUOTE_ASSET,
+                )
+
         return build_perpetual_trade_fee(
             self.name,
             is_maker,
@@ -224,11 +258,21 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
 
     async def _update_trading_fees(self) -> None:
         """
-        Update fees information from the exchange.
-        Per-tier maker/taker schedules are resolved via `utils.select_fee_tier`
-        when fee tiers are queried; default schema fees apply otherwise.
+        Fetch the live volume-tiered fee schedule from `GET /v1/fee-tiers`
+        so `_get_fee` reflects the account's active maker/taker tier (including
+        negative maker rebates).
         """
-        pass
+        response = await self._api_get(
+            path_url=CONSTANTS.FEE_TIERS_PATH_URL,
+            limit_id=CONSTANTS.FEE_TIERS_PATH_URL,
+        )
+        if isinstance(response, dict):
+            tiers = response.get("tiers", [])
+        elif isinstance(response, list):
+            tiers = response
+        else:
+            tiers = []
+        self._fee_tiers = [dict(tier) for tier in tiers if isinstance(tier, dict)]
 
     def _safe_current_timestamp(self) -> float:
         ts = self.current_timestamp
@@ -249,6 +293,9 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
             pair = id_to_pair.get(market_id)
             if pair is not None:
                 self._market_info_cache[pair] = dict(market)
+                asset_class = market.get("assetClass") or market.get("asset_class")
+                if asset_class:
+                    self._pair_asset_class[pair] = str(asset_class)
 
     async def _format_trading_rules(self, exchange_info_dict: Any) -> List[TradingRule]:
         markets = exchange_info_dict if isinstance(exchange_info_dict, list) else exchange_info_dict.get("markets", [])
@@ -263,6 +310,9 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
             if trading_pair is None:
                 continue
             self._market_info_cache[trading_pair] = dict(market)
+            asset_class = market.get("assetClass") or market.get("asset_class")
+            if asset_class:
+                self._pair_asset_class[trading_pair] = str(asset_class)
 
             tick_size = utils.unscale_price(market.get("tickSize", "1000000"))
             min_size_increment = Decimal("1") / CONSTANTS.SIZE_SCALE
@@ -299,6 +349,9 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
             if pair is None:
                 continue
             self._market_info_cache[pair] = dict(market)
+            asset_class = market.get("assetClass") or market.get("asset_class")
+            if asset_class:
+                self._pair_asset_class[pair] = str(asset_class)
             if not wanted or pair in wanted:
                 raw_price = market.get("markPrice") or market.get("oraclePrice") or "0"
                 prices[pair] = float(utils.unscale_price(raw_price))
@@ -632,8 +685,15 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
             self._account_available_balances["PRCL"] = prcl_bal
 
         self._fee_tier_volume_30d = int(
-            account_data.get("feeTierVolume30d", account_data.get("volume30d", 0))
+            account_data.get("feeTierVolume30d")
+            if account_data.get("feeTierVolume30d") is not None
+            else (account_data.get("volume30d") or 0)
         )
+
+    @staticmethod
+    def _timestamp_to_seconds(raw_ts: Any) -> float:
+        ts_val = float(raw_ts)
+        return ts_val / 1000.0 if ts_val > 1e12 else ts_val
 
     async def _update_positions(self) -> None:
         if not self._account_id:
@@ -643,6 +703,7 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
             limit_id=CONSTANTS.ACCOUNT_POSITIONS_PATH_URL,
         )
         active_keys = set()
+        active_pairs = set()
         for raw_pos in positions_data:
             market_id = str(raw_pos["marketId"])
             try:
@@ -663,6 +724,11 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
 
             pos_key = self._perpetual_trading.position_key(trading_pair, position_side)
             active_keys.add(pos_key)
+            active_pairs.add(trading_pair)
+            if raw_pos.get("openedAt") is not None:
+                self._position_opened_at[trading_pair] = self._timestamp_to_seconds(raw_pos["openedAt"])
+            if raw_pos.get("lastOraclePrice") is not None:
+                self._position_oracle_price[trading_pair] = utils.unscale_price(raw_pos["lastOraclePrice"])
             self._perpetual_trading.set_position(
                 pos_key,
                 Position(
@@ -679,6 +745,10 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
         for existing_key in list(self._perpetual_trading.account_positions.keys()):
             if existing_key not in active_keys:
                 self._perpetual_trading.remove_position(existing_key)
+        for pair in list(self._position_opened_at.keys()):
+            if pair not in active_pairs:
+                self._position_opened_at.pop(pair, None)
+                self._position_oracle_price.pop(pair, None)
 
     def _default_max_leverage(self, trading_pair: str) -> int:
         info = self._market_info_cache.get(trading_pair) or {}
@@ -686,8 +756,61 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
         return max(1, 10000 // imr_bps) if imr_bps > 0 else 10
 
     async def _all_trade_updates_for_order(self, order: InFlightOrder) -> List[TradeUpdate]:
-        # Live fills arrive synchronously in TxExecutionResponse and via the WS `fills` channel.
-        return []
+        """
+        Recover fills for `order` via `GET /v1/markets/{market_id}/trades` when
+        WebSocket fill events were missed during a disconnect.
+
+        Uses the exact same deterministic `trade_id` helper as live tx/WS fills
+        so Hummingbot's `InFlightOrder.order_fills` deduplicates any overlapping
+        fills cleanly.
+        """
+        exchange_order_id = order.exchange_order_id
+        if not exchange_order_id:
+            try:
+                exchange_order_id = await order.get_exchange_order_id()
+            except asyncio.TimeoutError:
+                return []
+        if not exchange_order_id:
+            return []
+
+        market_id = await self.exchange_symbol_associated_to_pair(trading_pair=order.trading_pair)
+        raw_trades = await self._api_get(
+            path_url=CONSTANTS.TRADES_PATH_URL.format(market_id=market_id),
+            limit_id=CONSTANTS.TRADES_PATH_URL,
+        )
+        trades_list = (
+            raw_trades
+            if isinstance(raw_trades, list)
+            else (raw_trades.get("trades", []) if isinstance(raw_trades, dict) else [])
+        )
+
+        target_id = str(exchange_order_id)
+        trade_updates: List[TradeUpdate] = []
+        for fill in trades_list:
+            if not isinstance(fill, dict):
+                continue
+            taker_oid = fill.get("taker_order_id", fill.get("takerOrderId"))
+            maker_oid = fill.get("maker_order_id", fill.get("makerOrderId"))
+            if taker_oid is not None and str(taker_oid) == target_id:
+                is_maker = False
+                raw_fee = fill.get("taker_fee", fill.get("takerFee", 0))
+            elif maker_oid is not None and str(maker_oid) == target_id:
+                is_maker = True
+                raw_fee = fill.get("maker_fee", fill.get("makerFee", 0))
+            else:
+                continue
+
+            trade_updates.append(
+                self._build_trade_update_from_fill(
+                    fill_event=fill,
+                    tracked_order=order,
+                    exchange_order_id=target_id,
+                    market_id=fill.get("market_id", fill.get("marketId", market_id)),
+                    is_maker=is_maker,
+                    raw_fee=raw_fee,
+                )
+            )
+        return trade_updates
 
     async def _request_order_status(self, tracked_order: InFlightOrder) -> OrderUpdate:
         exchange_order_id = tracked_order.exchange_order_id or await tracked_order.get_exchange_order_id()
@@ -746,19 +869,143 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
             return False, "Parcl V4 only supports ONEWAY net position mode."
         return True, ""
 
+    def _get_open_position_for_pair(self, trading_pair: str) -> Optional[Position]:
+        for pos in self._perpetual_trading.account_positions.values():
+            if pos.trading_pair == trading_pair and pos.amount != Decimal("0"):
+                return pos
+        return None
+
     async def _fetch_last_fee_payment(self, trading_pair: str) -> Tuple[float, Decimal, Decimal]:
+        """
+        Return `(last_funding_ts_sec, funding_rate, signed_payment)` when the
+        account holds an open position on `trading_pair` and a new funding
+        settlement occurred after the position opened.
+
+        Returns `(0, Decimal("-1"), Decimal("-1"))` when flat, when no new
+        funding settlement has occurred for the open position, or on error.
+        Positive funding rate means Long pays Short (negative payment = debit,
+        positive payment = credit).
+        """
         try:
+            position = self._get_open_position_for_pair(trading_pair)
+            if position is None:
+                return 0, Decimal("-1"), Decimal("-1")
+
             market_id = await self.exchange_symbol_associated_to_pair(trading_pair=trading_pair)
             funding_data = await self._api_get(
                 path_url=CONSTANTS.FUNDING_PATH_URL.format(market_id=market_id),
                 limit_id=CONSTANTS.FUNDING_PATH_URL,
             )
-            last_ts_sec = float(funding_data.get("lastFundingTimestamp", 0)) / 1000.0
+            raw_last_ts = funding_data.get("lastFundingTimestamp", 0)
+            if not raw_last_ts:
+                return 0, Decimal("-1"), Decimal("-1")
+            last_ts_sec = self._timestamp_to_seconds(raw_last_ts)
+            if last_ts_sec <= 0:
+                return 0, Decimal("-1"), Decimal("-1")
+
+            # Do not report funding settlements that occurred before this position opened
+            opened_at_sec = self._position_opened_at.get(trading_pair, 0.0)
+            if opened_at_sec > 0 and last_ts_sec <= opened_at_sec:
+                return 0, Decimal("-1"), Decimal("-1")
+
+            # Do not re-report an already processed funding timestamp
+            prev_ts = getattr(self, "_last_funding_fee_payment_ts", {}).get(trading_pair, 0)
+            if prev_ts > 0 and last_ts_sec <= prev_ts:
+                return 0, Decimal("-1"), Decimal("-1")
+
             funding_rate = utils.unscale_funding_rate(funding_data.get("fundingRate", "0"))
-            # Net funding payment is accounted into position collateral on settlement
-            return last_ts_sec, funding_rate, Decimal("0")
+            market_info = self._market_info_cache.get(trading_pair) or {}
+            raw_oracle = market_info.get("oraclePrice") or market_info.get("markPrice")
+            oracle_price = utils.unscale_price(raw_oracle) if raw_oracle else Decimal("0")
+            if oracle_price <= Decimal("0"):
+                oracle_price = self._position_oracle_price.get(trading_pair, Decimal("0"))
+            if oracle_price <= Decimal("0"):
+                oracle_price = position.entry_price
+            if oracle_price <= Decimal("0"):
+                return 0, Decimal("-1"), Decimal("-1")
+
+            # Positive funding_rate: Long (+amount) pays (negative), Short (-amount) receives (positive)
+            payment = -position.amount * oracle_price * funding_rate
+            if payment == Decimal("0"):
+                return 0, Decimal("-1"), Decimal("-1")
+            return last_ts_sec, funding_rate, payment
         except Exception:
-            return 0.0, Decimal("-1"), Decimal("-1")
+            return 0, Decimal("-1"), Decimal("-1")
+
+    @staticmethod
+    def build_deterministic_trade_id(
+        market_id: Any,
+        taker_order_id: Any,
+        maker_order_id: Any,
+        price: Any,
+        size: Any,
+    ) -> str:
+        """
+        Build a deterministic `trade_id` from immutable fill fields only
+        (`market_id`, `taker_order_id`, `maker_order_id`, scaled `price`,
+        scaled `size`).
+
+        Identical across `POST /v1/tx` `Fill` events, WebSocket `fill` messages,
+        and REST `GET /v1/markets/{id}/trades` rows so Hummingbot deduplicates
+        fills reliably across all channels.
+        """
+        def _norm(val: Any) -> str:
+            try:
+                return str(int(val))
+            except (TypeError, ValueError):
+                return str(val)
+
+        return (
+            f"{_norm(market_id)}:{_norm(taker_order_id)}:{_norm(maker_order_id)}"
+            f":{_norm(price)}:{_norm(size)}"
+        )
+
+    def _build_trade_update_from_fill(
+        self,
+        fill_event: Dict[str, Any],
+        tracked_order: InFlightOrder,
+        exchange_order_id: str,
+        market_id: Any,
+        is_maker: bool,
+        raw_fee: Any,
+    ) -> TradeUpdate:
+        taker_oid = fill_event.get("taker_order_id", fill_event.get("takerOrderId", 0))
+        maker_oid = fill_event.get("maker_order_id", fill_event.get("makerOrderId", 0))
+        raw_price = fill_event["price"]
+        raw_size = fill_event["size"]
+
+        fill_price = utils.unscale_price(raw_price)
+        fill_size = utils.unscale_size(raw_size)
+        fee_usdc = utils.unscale_usdc(raw_fee)  # Can be negative (maker rebate)
+        raw_ts = fill_event.get("timestamp")
+        fill_ts = self._timestamp_to_seconds(raw_ts) if raw_ts is not None else self._safe_current_timestamp()
+        trade_id = self.build_deterministic_trade_id(
+            market_id=market_id,
+            taker_order_id=taker_oid,
+            maker_order_id=maker_oid,
+            price=raw_price,
+            size=raw_size,
+        )
+
+        fee = TradeFeeBase.new_perpetual_fee(
+            fee_schema=self.trade_fee_schema(),
+            position_action=tracked_order.position,
+            percent_token=CONSTANTS.QUOTE_ASSET,
+            flat_fees=[TokenAmount(amount=fee_usdc, token=CONSTANTS.QUOTE_ASSET)],
+        )
+
+        return TradeUpdate(
+            trade_id=trade_id,
+            client_order_id=tracked_order.client_order_id,
+            exchange_order_id=exchange_order_id,
+            trading_pair=tracked_order.trading_pair,
+            fill_timestamp=fill_ts,
+            fill_price=fill_price,
+            fill_base_amount=fill_size,
+            fill_quote_amount=fill_price * fill_size,
+            fee=fee,
+            is_taker=not is_maker,
+        )
 
     def _find_tracked_order_by_exchange_id(
         self,
@@ -804,32 +1051,17 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
         if tracked_order is None:
             return None
 
-        fill_price = utils.unscale_price(fill_event["price"])
-        fill_size = utils.unscale_size(fill_event["size"])
-        fee_usdc = utils.unscale_usdc(raw_fee)  # Can be negative (maker rebate)
-        raw_ts = fill_event.get("timestamp")
-        fill_ts = (float(raw_ts) / 1000.0) if raw_ts is not None else self._safe_current_timestamp()
-        resolved_hash = tx_hash or fill_event.get("tx_hash") or ""
-        trade_id = f"{resolved_hash}:{exch_order_id}:{fill_event.get('size')}:{int(fill_ts * 1000)}"
+        resolved_market_id = fill_event.get("market_id", fill_event.get("marketId"))
+        if resolved_market_id is None and self._trading_pair_symbol_map is not None:
+            resolved_market_id = self._trading_pair_symbol_map.inverse.get(tracked_order.trading_pair, 0)
 
-        fee = TradeFeeBase.new_perpetual_fee(
-            fee_schema=self.trade_fee_schema(),
-            position_action=tracked_order.position,
-            percent_token=CONSTANTS.QUOTE_ASSET,
-            flat_fees=[TokenAmount(amount=fee_usdc, token=CONSTANTS.QUOTE_ASSET)],
-        )
-
-        trade_update = TradeUpdate(
-            trade_id=trade_id,
-            client_order_id=tracked_order.client_order_id,
+        trade_update = self._build_trade_update_from_fill(
+            fill_event=fill_event,
+            tracked_order=tracked_order,
             exchange_order_id=exch_order_id,
-            trading_pair=tracked_order.trading_pair,
-            fill_timestamp=fill_ts,
-            fill_price=fill_price,
-            fill_base_amount=fill_size,
-            fill_quote_amount=fill_price * fill_size,
-            fee=fee,
-            is_taker=not is_maker,
+            market_id=resolved_market_id if resolved_market_id is not None else 0,
+            is_maker=is_maker,
+            raw_fee=raw_fee,
         )
         self._order_tracker.process_trade_update(trade_update)
         return trade_update
