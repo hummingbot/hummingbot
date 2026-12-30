@@ -292,6 +292,8 @@ class TradingCore:
             if connector_name in self._metrics_collectors:
                 collector = self._metrics_collectors[connector_name]
 
+                collector.stop()
+
                 # Remove from clock if it was added
                 if self.clock:
                     self.clock.remove_iterator(collector)
@@ -801,6 +803,7 @@ class TradingCore:
             # Stop all metrics collectors first
             for connector_name, collector in list(self._metrics_collectors.items()):
                 try:
+                    collector.stop()
                     if self.clock:
                         self.clock.remove_iterator(collector)
                     self.logger().debug(f"Stopped metrics collector for {connector_name}")

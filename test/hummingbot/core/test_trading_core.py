@@ -773,6 +773,7 @@ class TradingCoreTest(IsolatedAsyncioWrapperTestCase):
                 # Verify
                 self.assertTrue(result)
                 self.assertNotIn("binance", self.trading_core._metrics_collectors)
+                mock_collector.stop.assert_called_once_with()
                 self.trading_core.clock.remove_iterator.assert_any_call(mock_collector)
                 self.mock_connector.stop.assert_called_with(self.trading_core.clock)
 
@@ -835,5 +836,7 @@ class TradingCoreTest(IsolatedAsyncioWrapperTestCase):
         # Verify
         self.assertTrue(result)
         self.assertEqual(len(self.trading_core._metrics_collectors), 0)
+        mock_collector1.stop.assert_called_once_with()
+        mock_collector2.stop.assert_called_once_with()
         # Verify both collectors were attempted to be removed
         self.assertEqual(self.trading_core.clock.remove_iterator.call_count, 2)

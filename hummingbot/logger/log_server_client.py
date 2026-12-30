@@ -51,8 +51,12 @@ class LogServerClient(NetworkBase):
         while True:
             try:
                 req = await self.queue.get()
-                self.logger().debug(f"Remote logging payload: {req}")
-                await self.send_log(session, req)
+                try:
+                    self.logger().debug(f"Remote logging payload: {req}")
+                    await self.send_log(session, req)
+                finally:
+                    # lets queue.join() return once every queued request has been sent (or given up on)
+                    self.queue.task_done()
             except asyncio.CancelledError:
                 raise
             except aiohttp.ClientError:
