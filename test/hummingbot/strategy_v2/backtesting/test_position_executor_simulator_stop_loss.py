@@ -103,3 +103,71 @@ def test_close_price_is_the_bar_close_without_a_stop_loss():
                            low=[100.0, 99.0, 98.0, 97.0], close=[100.0, 100.5, 101.0, 102.0])
 
     assert _final(simulation).custom_info["close_price"] == pytest.approx(102.0)
+
+
+def test_unfilled_limit_entry_ends_as_early_stop_not_time_limit():
+    # The market never trades down to the LIMIT entry price, so the entry order never fills and no position
+    # is opened: the simulation ends as EARLY_STOP, matching what the live position executor records.
+    config = PositionExecutorConfig(
+        timestamp=TIMESTAMPS[0], connector_name="binance", trading_pair="ETH-USDT",
+        side=TradeType.BUY, entry_price=Decimal("90"), amount=Decimal("1"),
+        triple_barrier_config=TripleBarrierConfig(stop_loss=Decimal("0.05"), time_limit=180,
+                                                  open_order_type=OrderType.LIMIT),
+    )
+    df = pd.DataFrame({
+        "timestamp": TIMESTAMPS,
+        "open": [100.0, 100.0, 100.0, 100.0],
+        "high": [101.0, 101.0, 101.0, 101.0],
+        "low": [99.0, 99.0, 99.0, 99.0],
+        "close": [100.0, 100.5, 101.0, 102.0],
+    }).set_index("timestamp", drop=False)
+
+    simulation = PositionExecutorSimulator().simulate(df, config, trade_cost=TRADE_COST)
+
+    assert simulation.close_type == CloseType.EARLY_STOP
+    assert _final(simulation).filled_amount_quote == 0
+
+
+def _limit_simulation(side, entry_price, close, time_limit):
+    config = PositionExecutorConfig(
+        timestamp=TIMESTAMPS[0], connector_name="binance", trading_pair="ETH-USDT",
+        side=side, entry_price=entry_price, amount=Decimal("1"),
+        triple_barrier_config=TripleBarrierConfig(stop_loss=Decimal("0.05"), time_limit=time_limit,
+                                                  open_order_type=OrderType.LIMIT),
+    )
+    df = pd.DataFrame({
+        "timestamp": TIMESTAMPS,
+        "open": [100.0, 100.0, 100.0, 100.0],
+        "high": [101.0, 101.0, 101.0, 120.0],
+        "low": [99.0, 99.0, 99.0, 80.0],
+        "close": close,
+    }).set_index("timestamp", drop=False)
+    return PositionExecutorSimulator().simulate(df, config, trade_cost=TRADE_COST)
+
+
+@pytest.mark.parametrize("side, entry_price, close", [
+    # BUY LIMIT at 90: the first close at or below 90 is the bar after the 120s time_limit (t=1180 > 1120)
+    (TradeType.BUY, Decimal("90"), [100.0, 100.5, 101.0, 85.0]),
+    # SELL LIMIT at 110: the first close at or above 110 is the bar after the time_limit
+    (TradeType.SELL, Decimal("110"), [100.0, 100.5, 101.0, 115.0]),
+])
+def test_limit_entry_reached_after_time_limit_is_not_filled(side, entry_price, close):
+    # A candle after the time_limit can no longer fill the entry order, so the simulation must end as
+    # EARLY_STOP (not TIME_LIMIT) with nothing filled, and stop at the time_limit bar.
+    simulation = _limit_simulation(side, entry_price, close, time_limit=120)
+
+    assert simulation.close_type == CloseType.EARLY_STOP
+    assert simulation.executor_simulation.index[-1] == TIMESTAMPS[2]
+    info = _final(simulation)
+    assert info.close_type == CloseType.EARLY_STOP
+    assert info.filled_amount_quote == 0
+    assert info.net_pnl_pct == 0
+
+
+def test_limit_entry_filled_before_time_limit_still_ends_as_time_limit():
+    # BUY LIMIT at 96 fills on bar 1 (close 95), before the 120s time_limit at t=1120.
+    simulation = _limit_simulation(TradeType.BUY, Decimal("96"), [100.0, 95.0, 96.0, 97.0], time_limit=120)
+
+    assert simulation.close_type == CloseType.TIME_LIMIT
+    assert simulation.executor_simulation.index[-1] == TIMESTAMPS[2]
+    assert _final(simulation).filled_amount_quote == pytest.approx(Decimal(95 * 2))

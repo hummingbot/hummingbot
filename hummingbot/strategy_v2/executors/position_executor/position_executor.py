@@ -554,12 +554,14 @@ class PositionExecutor(ExecutorBase):
     def control_time_limit(self):
         """
         This method is responsible for controlling the time limit. If the position is expired, it places the close order
-        and cancels the open orders.
+        and cancels the open orders. When the entry order never filled, no position was opened, so the resting entry
+        order is cancelled and the executor ends as EARLY_STOP instead of TIME_LIMIT.
 
         :return: None
         """
         if self.is_expired:
-            self.place_close_order_and_cancel_open_orders(close_type=CloseType.TIME_LIMIT)
+            close_type = CloseType.TIME_LIMIT if self.open_filled_amount > Decimal("0") else CloseType.EARLY_STOP
+            self.place_close_order_and_cancel_open_orders(close_type=close_type)
 
     def place_take_profit_limit_order(self):
         """

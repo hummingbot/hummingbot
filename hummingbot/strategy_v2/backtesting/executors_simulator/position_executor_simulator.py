@@ -8,11 +8,6 @@ from hummingbot.strategy_v2.models.executors import CloseType
 
 class PositionExecutorSimulator(ExecutorSimulatorBase):
     def simulate(self, df: pd.DataFrame, config: PositionExecutorConfig, trade_cost: float) -> ExecutorSimulation:
-        if config.triple_barrier_config.open_order_type.is_limit_type():
-            entry_condition = (df['close'] <= config.entry_price) if config.side == TradeType.BUY else (df['close'] >= config.entry_price)
-            start_timestamp = df[entry_condition]['timestamp'].min()
-        else:
-            start_timestamp = df['timestamp'].min()
         last_timestamp = df['timestamp'].max()
 
         # Set up barriers
@@ -28,6 +23,14 @@ class PositionExecutorSimulator(ExecutorSimulatorBase):
         # Filter dataframe based on the conditions
         df_filtered = df[:tl_timestamp].copy()
 
+        # Look for the entry only up to the time limit: a candle after it can no longer fill the entry order,
+        # and matching one would skip the unfilled branch below and report TIME_LIMIT with no filled volume.
+        if config.triple_barrier_config.open_order_type.is_limit_type():
+            entry_condition = (df_filtered['close'] <= config.entry_price) if config.side == TradeType.BUY else (df_filtered['close'] >= config.entry_price)
+            start_timestamp = df_filtered[entry_condition]['timestamp'].min()
+        else:
+            start_timestamp = df_filtered['timestamp'].min()
+
         df_filtered['net_pnl_pct'] = 0.0
         df_filtered['net_pnl_quote'] = 0.0
         df_filtered['cum_fees_quote'] = 0.0
@@ -35,7 +38,9 @@ class PositionExecutorSimulator(ExecutorSimulatorBase):
         df_filtered["current_position_average_price"] = float(config.entry_price)
 
         if pd.isna(start_timestamp):
-            return ExecutorSimulation(config=config, executor_simulation=df_filtered, close_type=CloseType.TIME_LIMIT)
+            # The entry price was never reached, so the entry order never filled and no position was opened.
+            # The live executor records this as EARLY_STOP, not TIME_LIMIT.
+            return ExecutorSimulation(config=config, executor_simulation=df_filtered, close_type=CloseType.EARLY_STOP)
 
         entry_price = df.loc[start_timestamp, 'close']
         side_multiplier = 1 if config.side == TradeType.BUY else -1

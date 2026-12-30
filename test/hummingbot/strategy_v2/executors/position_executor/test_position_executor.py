@@ -1,6 +1,6 @@
 from decimal import Decimal
 from test.isolated_asyncio_wrapper_test_case import IsolatedAsyncioWrapperTestCase
-from unittest.mock import MagicMock, PropertyMock, patch
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 from hummingbot.connector.exchange_py_base import ExchangePyBase
 from hummingbot.connector.trading_rule import TradingRule
@@ -336,6 +336,105 @@ class TestPositionExecutor(IsolatedAsyncioWrapperTestCase):
         self.assertEqual(position_executor._close_order.order_id, "OID-SELL-2")
         self.assertEqual(position_executor.close_type, CloseType.TIME_LIMIT)
         self.assertEqual(position_executor.trade_pnl_pct, Decimal("0.0"))
+
+    @patch.object(PositionExecutor, "get_trading_rules")
+    @patch("hummingbot.strategy_v2.executors.position_executor.position_executor.PositionExecutor.get_price",
+           return_value=Decimal("100"))
+    async def test_control_position_unfilled_entry_close_by_time_limit_as_early_stop(self, _, trading_rules_mock):
+        # hummingbot-api#139: a resting LIMIT entry that never fills is cancelled at time_limit, but no
+        # position was opened, so the executor must end as EARLY_STOP instead of TIME_LIMIT.
+        trading_rules = MagicMock(spec=TradingRule)
+        trading_rules.min_order_size = Decimal("0.1")
+        trading_rules.min_notional_size = Decimal("1")
+        trading_rules_mock.return_value = trading_rules
+        position_config = self.get_position_config_market_long()
+        type(self.strategy).current_timestamp = PropertyMock(return_value=1234567890 + 61)
+        position_executor = self.get_position_executor_running_from_config(position_config)
+        position_executor._open_order = TrackedOrder(order_id="OID-BUY-1")
+        position_executor._open_order.order = InFlightOrder(
+            client_order_id="OID-BUY-1", exchange_order_id="EOID4",
+            trading_pair=position_config.trading_pair,
+            order_type=OrderType.LIMIT, trade_type=TradeType.BUY,
+            amount=position_config.amount, price=Decimal("90"),
+            creation_timestamp=1640001112.223, initial_state=OrderState.OPEN
+        )
+        self.strategy.connectors["binance"].quantize_order_amount.return_value = Decimal("0")
+
+        await position_executor.control_task()
+
+        self.strategy.cancel.assert_called_once_with(
+            connector_name="binance", trading_pair="ETH-USDT", order_id="OID-BUY-1")
+        self.strategy.sell.assert_not_called()
+        self.assertIsNone(position_executor._close_order)
+        self.assertEqual(position_executor.close_type, CloseType.EARLY_STOP)
+        self.assertEqual(position_executor.status, RunnableStatus.SHUTTING_DOWN)
+
+        # The exchange confirms the cancel: with nothing filled the executor terminates still as EARLY_STOP
+        position_executor.process_order_canceled_event(
+            1, MagicMock(), OrderCancelledEvent(timestamp=1234567890 + 61, order_id="OID-BUY-1"))
+        with patch.object(PositionExecutor, "_sleep", new=AsyncMock(return_value=None)):
+            await position_executor.control_task()
+        self.assertEqual(position_executor.status, RunnableStatus.TERMINATED)
+        self.assertEqual(position_executor.close_type, CloseType.EARLY_STOP)
+        self.assertEqual(position_executor.open_filled_amount, Decimal("0"))
+
+    @patch.object(PositionExecutor, "get_trading_rules")
+    @patch("hummingbot.strategy_v2.executors.position_executor.position_executor.PositionExecutor.get_price",
+           return_value=Decimal("100"))
+    async def test_control_position_partially_filled_entry_close_by_time_limit(self, _, trading_rules_mock):
+        # A partial fill means a position is open: time_limit must close it and report TIME_LIMIT.
+        trading_rules = MagicMock(spec=TradingRule)
+        trading_rules.min_order_size = Decimal("0.1")
+        trading_rules.min_notional_size = Decimal("1")
+        trading_rules_mock.return_value = trading_rules
+        position_config = self.get_position_config_market_long_tp_market()
+        type(self.strategy).current_timestamp = PropertyMock(return_value=1234567890 + 61)
+        position_executor = self.get_position_executor_running_from_config(position_config)
+        position_executor._open_order = TrackedOrder(order_id="OID-BUY-1")
+        position_executor._open_order.order = InFlightOrder(
+            client_order_id="OID-BUY-1", exchange_order_id="EOID4",
+            trading_pair=position_config.trading_pair,
+            order_type=OrderType.LIMIT, trade_type=TradeType.BUY,
+            amount=position_config.amount, price=position_config.entry_price,
+            creation_timestamp=1640001112.223, initial_state=OrderState.PARTIALLY_FILLED
+        )
+        position_executor._open_order.order.update_with_trade_update(TradeUpdate(
+            trade_id="1", client_order_id="OID-BUY-1", exchange_order_id="EOID4",
+            trading_pair=position_config.trading_pair,
+            fill_price=position_config.entry_price,
+            fill_base_amount=Decimal("0.5"),
+            fill_quote_amount=Decimal("50"),
+            fee=AddedToCostTradeFee(flat_fees=[TokenAmount(token="USDT", amount=Decimal("0.2"))]),
+            fill_timestamp=10,
+        ))
+        self.strategy.connectors["binance"].quantize_order_amount.return_value = Decimal("0.5")
+
+        await position_executor.control_task()
+
+        self.assertEqual(position_executor._close_order.order_id, "OID-SELL-1")
+        self.assertEqual(position_executor.close_type, CloseType.TIME_LIMIT)
+        self.assertEqual(position_executor.open_filled_amount, Decimal("0.5"))
+
+    @patch.object(PositionExecutor, "get_trading_rules")
+    @patch("hummingbot.strategy_v2.executors.position_executor.position_executor.PositionExecutor.get_price",
+           return_value=Decimal("100"))
+    async def test_control_position_no_order_details_close_by_time_limit_as_early_stop(self, _, trading_rules_mock):
+        # Entry order placed but nothing filled and no order details yet: still no position -> EARLY_STOP.
+        trading_rules = MagicMock(spec=TradingRule)
+        trading_rules.min_order_size = Decimal("0.1")
+        trading_rules.min_notional_size = Decimal("1")
+        trading_rules_mock.return_value = trading_rules
+        position_config = self.get_position_config_market_long()
+        type(self.strategy).current_timestamp = PropertyMock(return_value=1234567890 + 61)
+        position_executor = self.get_position_executor_running_from_config(position_config)
+        position_executor._open_order = TrackedOrder(order_id="OID-BUY-1")
+        self.strategy.connectors["binance"].quantize_order_amount.return_value = Decimal("0")
+
+        await position_executor.control_task()
+
+        self.assertIsNone(position_executor._close_order)
+        self.assertEqual(position_executor.close_type, CloseType.EARLY_STOP)
+        self.assertEqual(position_executor.status, RunnableStatus.SHUTTING_DOWN)
 
     @patch.object(PositionExecutor, "get_trading_rules")
     @patch("hummingbot.strategy_v2.executors.position_executor.position_executor.PositionExecutor.get_price",
