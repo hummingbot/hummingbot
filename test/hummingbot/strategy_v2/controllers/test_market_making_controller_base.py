@@ -71,6 +71,115 @@ class TestMarketMakingControllerBase(IsolatedAsyncioWrapperTestCase):
         for action in stop_actions:
             self.assertIsInstance(action, StopExecutorAction)
 
+    @patch(
+        "hummingbot.strategy_v2.controllers.market_making_controller_base.MarketMakingControllerBase.get_executor_config",
+        new_callable=MagicMock,
+    )
+    def test_create_actions_proposal_skips_invalid_price_and_amount(self, executor_config_mock: MagicMock):
+        self.controller.processed_data = {"reference_price": Decimal("NaN"), "spread_multiplier": Decimal("1")}
+        self.controller.executors_info = []
+
+        actions = self.controller.create_actions_proposal()
+
+        self.assertEqual([], actions)
+        executor_config_mock.assert_not_called()
+
+    def test_create_actions_proposal_skips_only_levels_with_invalid_price_or_amount(self):
+        self.controller.processed_data = {"reference_price": Decimal("100"), "spread_multiplier": Decimal("1")}
+        self.controller.executors_info = []
+        valid = (Decimal("101"), Decimal("0.5"))
+        invalid_levels = {
+            "zero price": (Decimal("0"), Decimal("0.5")),
+            "negative price": (Decimal("-1"), Decimal("0.5")),
+            "NaN price": (Decimal("NaN"), Decimal("0.5")),
+            "zero amount": (Decimal("99"), Decimal("0")),
+            "infinite amount": (Decimal("99"), Decimal("Infinity")),
+            "NaN amount": (Decimal("99"), Decimal("NaN")),
+        }
+        for name, invalid in invalid_levels.items():
+            with self.subTest(name):
+                executor_config = PositionExecutorConfig(
+                    timestamp=1234, controller_id=self.controller.config.id, connector_name="binance_perpetual",
+                    trading_pair="ETH-USDT", side=TradeType.SELL, entry_price=valid[0], amount=valid[1])
+                levels = {"buy_0": invalid, "sell_0": valid}
+                with patch.object(self.controller, "get_levels_to_execute", return_value=list(levels)):
+                    with patch.object(self.controller, "get_price_and_amount", side_effect=levels.get):
+                        with patch.object(
+                                self.controller, "get_executor_config", return_value=executor_config) as config_mock:
+                            actions = self.controller.create_actions_proposal()
+
+                config_mock.assert_called_once_with("sell_0", *valid)
+                self.assertEqual(1, len(actions))
+                self.assertIs(executor_config, actions[0].executor_config)
+
+    def test_create_actions_proposal_skips_level_priced_at_zero_by_its_spread(self):
+        # A 100% buy spread prices the level at zero, so its amount cannot be derived from the price
+        self.mock_controller_config.buy_spreads = [1.0, 0.02]
+        self.controller.processed_data = {"reference_price": Decimal("100"), "spread_multiplier": Decimal("1")}
+        self.controller.executors_info = []
+
+        with patch.object(self.controller, "get_executor_config", return_value=None) as config_mock:
+            actions = self.controller.create_actions_proposal()
+
+        self.assertEqual([], actions)
+        self.assertEqual(
+            ["buy_1", "sell_0", "sell_1"], [executor_call.args[0] for executor_call in config_mock.call_args_list])
+
+    def test_check_position_rebalance_skips_invalid_reference_price(self):
+        self.mock_controller_config.connector_name = "binance"
+        controller = MarketMakingControllerBase(
+            config=self.mock_controller_config,
+            market_data_provider=self.mock_market_data_provider,
+            actions_queue=self.mock_actions_queue
+        )
+        controller.processed_data = {"reference_price": Decimal("NaN")}
+        controller.executors_info = []
+
+        result = controller.check_position_rebalance()
+
+        self.assertIsNone(result)
+
+    def test_create_actions_proposal_skips_invalid_reference_price(self):
+        self.mock_controller_config.connector_name = "binance"
+        for reference_price in ("0", "NaN", "Infinity", "-1"):
+            with self.subTest(reference_price=reference_price):
+                controller = MarketMakingControllerBase(
+                    config=self.mock_controller_config,
+                    market_data_provider=self.mock_market_data_provider,
+                    actions_queue=self.mock_actions_queue
+                )
+                controller.processed_data = {
+                    "reference_price": Decimal(reference_price), "spread_multiplier": Decimal("1")}
+                controller.executors_info = []
+
+                with patch.object(controller, "get_executor_config") as executor_config_mock:
+                    with patch.object(controller, "check_position_rebalance") as rebalance_mock:
+                        actions = controller.create_actions_proposal()
+
+                self.assertEqual([], actions)
+                executor_config_mock.assert_not_called()
+                rebalance_mock.assert_not_called()
+
+    def test_create_actions_proposal_warns_once_per_invalid_reference_price_period(self):
+        self.controller.executors_info = []
+        valid_data = {"reference_price": Decimal("100"), "spread_multiplier": Decimal("1")}
+        invalid_data = {"reference_price": Decimal("0"), "spread_multiplier": Decimal("1")}
+
+        with patch.object(MarketMakingControllerBase, "logger") as logger_mock:
+            with patch.object(self.controller, "get_executor_config", return_value=None):
+                self.controller.processed_data = invalid_data
+                self.controller.create_actions_proposal()
+                self.controller.create_actions_proposal()
+                self.assertEqual(1, logger_mock.return_value.warning.call_count)
+
+                self.controller.processed_data = valid_data
+                self.controller.create_actions_proposal()
+                self.assertEqual(1, logger_mock.return_value.warning.call_count)
+
+                self.controller.processed_data = invalid_data
+                self.controller.create_actions_proposal()
+                self.assertEqual(2, logger_mock.return_value.warning.call_count)
+
     def test_validate_order_type(self):
         for order_type_name in OrderType.__members__:
             self.assertEqual(
