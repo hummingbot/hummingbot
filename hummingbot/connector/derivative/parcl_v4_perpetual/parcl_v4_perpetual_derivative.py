@@ -78,9 +78,10 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
         self._fee_tiers: List[Dict[str, Any]] = []
         self._pair_asset_class: Dict[str, str] = {}
         self._fee_tier_volume_30d: int = 0
-        # Per-pair position open timestamp (seconds) & last oracle price for funding payment attribution
+        # Per-pair position open timestamp (seconds) & baseline settled cumulativeFunding (USDC)
         self._position_opened_at: Dict[str, float] = {}
         self._position_oracle_price: Dict[str, Decimal] = {}
+        self._position_cumulative_funding: Dict[str, Tuple[float, Decimal]] = {}
 
         super().__init__(balance_asset_limit, rate_limits_share_pct)
 
@@ -726,9 +727,17 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
             active_keys.add(pos_key)
             active_pairs.add(trading_pair)
             if raw_pos.get("openedAt") is not None:
-                self._position_opened_at[trading_pair] = self._timestamp_to_seconds(raw_pos["openedAt"])
+                opened_at_sec = self._timestamp_to_seconds(raw_pos["openedAt"])
+                self._position_opened_at[trading_pair] = opened_at_sec
+            else:
+                opened_at_sec = 0.0
             if raw_pos.get("lastOraclePrice") is not None:
                 self._position_oracle_price[trading_pair] = utils.unscale_price(raw_pos["lastOraclePrice"])
+            if raw_pos.get("cumulativeFunding") is not None:
+                cum_funding = utils.unscale_usdc(raw_pos["cumulativeFunding"])
+                prev_baseline = self._position_cumulative_funding.get(trading_pair)
+                if prev_baseline is None or prev_baseline[0] != opened_at_sec:
+                    self._position_cumulative_funding[trading_pair] = (opened_at_sec, cum_funding)
             self._perpetual_trading.set_position(
                 pos_key,
                 Position(
@@ -749,6 +758,7 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
             if pair not in active_pairs:
                 self._position_opened_at.pop(pair, None)
                 self._position_oracle_price.pop(pair, None)
+                self._position_cumulative_funding.pop(pair, None)
 
     def _default_max_leverage(self, trading_pair: str) -> int:
         info = self._market_info_cache.get(trading_pair) or {}
@@ -875,22 +885,50 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
                 return pos
         return None
 
+    async def _fetch_live_position_funding_state(
+        self,
+        market_id: str,
+    ) -> Optional[Tuple[float, Decimal]]:
+        """
+        Fetch the live `(opened_at_sec, cumulative_funding_usdc)` for `market_id`
+        directly from `GET /v1/accounts/{account_id}/positions`. Returns `None`
+        when the account is flat on `market_id` or unconfigured.
+        """
+        if not self._account_id:
+            return None
+        positions_data = await self._api_get(
+            path_url=CONSTANTS.ACCOUNT_POSITIONS_PATH_URL.format(account_id=self._account_id),
+            limit_id=CONSTANTS.ACCOUNT_POSITIONS_PATH_URL,
+        )
+        for raw_pos in positions_data:
+            if str(raw_pos.get("marketId")) != str(market_id):
+                continue
+            size = utils.unscale_size(raw_pos.get("size", "0"))
+            if size == Decimal("0"):
+                return None
+            opened_at_raw = raw_pos.get("openedAt")
+            opened_at_sec = self._timestamp_to_seconds(opened_at_raw) if opened_at_raw is not None else 0.0
+            cum_funding = utils.unscale_usdc(raw_pos.get("cumulativeFunding", "0"))
+            return opened_at_sec, cum_funding
+        return None
+
     async def _fetch_last_fee_payment(self, trading_pair: str) -> Tuple[float, Decimal, Decimal]:
         """
-        Return `(last_funding_ts_sec, funding_rate, signed_payment)` when the
-        account holds an open position on `trading_pair` and a new funding
-        settlement occurred after the position opened.
+        Return `(last_funding_ts_sec, funding_rate, signed_payment)` using the
+        exact on-chain `cumulativeFunding` delta from Parcl V4 when a new
+        funding settlement has occurred for an open position.
 
-        Returns `(0, Decimal("-1"), Decimal("-1"))` when flat, when no new
-        funding settlement has occurred for the open position, or on error.
-        Positive funding rate means Long pays Short (negative payment = debit,
-        positive payment = credit).
+        - On the initial startup poll (`trading_pair` not yet in
+          `_last_funding_fee_payment_ts`, invoked with `fire_event_on_new=False`),
+          returns `(last_ts_sec, Decimal("-1"), Decimal("-1"))` and seeds the
+          position's `cumulativeFunding` baseline so pre-start settlements are
+          never replayed once positions load.
+        - On subsequent polls, computes exact `current_cumulative_funding -
+          baseline_cumulative_funding` from live account state so post-settlement
+          position size changes and oracle price moves never distort reported
+          payments.
         """
         try:
-            position = self._get_open_position_for_pair(trading_pair)
-            if position is None:
-                return 0, Decimal("-1"), Decimal("-1")
-
             market_id = await self.exchange_symbol_associated_to_pair(trading_pair=trading_pair)
             funding_data = await self._api_get(
                 path_url=CONSTANTS.FUNDING_PATH_URL.format(market_id=market_id),
@@ -903,31 +941,48 @@ class ParclV4PerpetualDerivative(PerpetualDerivativePyBase):
             if last_ts_sec <= 0:
                 return 0, Decimal("-1"), Decimal("-1")
 
-            # Do not report funding settlements that occurred before this position opened
-            opened_at_sec = self._position_opened_at.get(trading_pair, 0.0)
-            if opened_at_sec > 0 and last_ts_sec <= opened_at_sec:
-                return 0, Decimal("-1"), Decimal("-1")
+            ts_map = getattr(self, "_last_funding_fee_payment_ts", {})
+            # Initial startup baseline poll (fire_event_on_new=False in base class):
+            # record last_ts_sec and seed cumulativeFunding without emitting an old payment.
+            if trading_pair not in ts_map:
+                try:
+                    live_state = await self._fetch_live_position_funding_state(market_id)
+                    if live_state is not None:
+                        self._position_cumulative_funding[trading_pair] = live_state
+                except Exception:
+                    pass
+                return last_ts_sec, Decimal("-1"), Decimal("-1")
 
-            # Do not re-report an already processed funding timestamp
-            prev_ts = getattr(self, "_last_funding_fee_payment_ts", {}).get(trading_pair, 0)
+            prev_ts = ts_map.get(trading_pair, 0)
             if prev_ts > 0 and last_ts_sec <= prev_ts:
                 return 0, Decimal("-1"), Decimal("-1")
 
-            funding_rate = utils.unscale_funding_rate(funding_data.get("fundingRate", "0"))
-            market_info = self._market_info_cache.get(trading_pair) or {}
-            raw_oracle = market_info.get("oraclePrice") or market_info.get("markPrice")
-            oracle_price = utils.unscale_price(raw_oracle) if raw_oracle else Decimal("0")
-            if oracle_price <= Decimal("0"):
-                oracle_price = self._position_oracle_price.get(trading_pair, Decimal("0"))
-            if oracle_price <= Decimal("0"):
-                oracle_price = position.entry_price
-            if oracle_price <= Decimal("0"):
+            # A new funding settlement occurred on the exchange; read live on-chain
+            # cumulativeFunding delta for this position.
+            live_state = await self._fetch_live_position_funding_state(market_id)
+            if live_state is None:
+                self._position_cumulative_funding.pop(trading_pair, None)
+                ts_map[trading_pair] = last_ts_sec
                 return 0, Decimal("-1"), Decimal("-1")
 
-            # Positive funding_rate: Long (+amount) pays (negative), Short (-amount) receives (positive)
-            payment = -position.amount * oracle_price * funding_rate
-            if payment == Decimal("0"):
+            opened_at_sec, current_cum = live_state
+            if opened_at_sec > 0 and last_ts_sec <= opened_at_sec:
+                self._position_cumulative_funding[trading_pair] = (opened_at_sec, current_cum)
+                ts_map[trading_pair] = last_ts_sec
                 return 0, Decimal("-1"), Decimal("-1")
+
+            prev_baseline = self._position_cumulative_funding.get(trading_pair)
+            if prev_baseline is not None and prev_baseline[0] == opened_at_sec:
+                payment = current_cum - prev_baseline[1]
+            else:
+                payment = current_cum
+
+            self._position_cumulative_funding[trading_pair] = (opened_at_sec, current_cum)
+            if payment == Decimal("0"):
+                ts_map[trading_pair] = last_ts_sec
+                return 0, Decimal("-1"), Decimal("-1")
+
+            funding_rate = utils.unscale_funding_rate(funding_data.get("fundingRate", "0"))
             return last_ts_sec, funding_rate, payment
         except Exception:
             return 0, Decimal("-1"), Decimal("-1")

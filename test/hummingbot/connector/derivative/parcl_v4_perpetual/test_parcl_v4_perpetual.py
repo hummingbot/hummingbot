@@ -1689,6 +1689,8 @@ class TestParclV4DerivativeOrdersEventsAndOracleGate(unittest.IsolatedAsyncioTes
                         "timestamp": 1792000001000,
                     }
                 ]
+            if path_url == "/v1/accounts/27/positions":
+                return []
             if path_url == "/v1/markets/65537/funding":
                 return {"fundingRate": "8000", "lastFundingTimestamp": 1791997929000}
             if path_url == "/v1/markets/65537/trades":
@@ -1711,9 +1713,15 @@ class TestParclV4DerivativeOrdersEventsAndOracleGate(unittest.IsolatedAsyncioTes
         status_update = await self.connector._request_order_status(tracked)
         self.assertEqual(status_update.new_state, OrderState.PARTIALLY_FILLED)
 
-        # Flat account -> no funding payment event emitted
+        # Initial startup baseline poll records lastFundingTimestamp without emitting a payment;
+        # a subsequent poll with no new settlement returns (0, -1, -1).
         ts_sec, rate, payment = await self.connector._fetch_last_fee_payment("NYC-USDC")
-        self.assertEqual((ts_sec, rate, payment), (0, Decimal("-1"), Decimal("-1")))
+        self.assertEqual((ts_sec, rate, payment), (1791997929.0, Decimal("-1"), Decimal("-1")))
+        self.connector._last_funding_fee_payment_ts["NYC-USDC"] = ts_sec
+        self.assertEqual(
+            await self.connector._fetch_last_fee_payment("NYC-USDC"),
+            (0, Decimal("-1"), Decimal("-1")),
+        )
 
         prices = await self.connector.get_last_traded_prices(["NYC-USDC"])
         self.assertEqual(prices["NYC-USDC"], 473.64)
@@ -2112,12 +2120,25 @@ class TestParclV4DerivativeOrdersEventsAndOracleGate(unittest.IsolatedAsyncioTes
 
     async def test_funding_payment_no_position_vs_open_position_and_direction(self) -> None:
         """
-        Verify _fetch_last_fee_payment returns (0, -1, -1) when flat or when
-        funding settled before openedAt, and returns accurately signed payments
-        for open Long and Short positions.
+        Verify startup baseline prevents replaying pre-start settlements even
+        before positions load, and verify subsequent settlements report exact
+        on-chain cumulativeFunding deltas regardless of post-settlement size or
+        oracle price changes.
         """
         funding_resp = {"fundingRate": "8000", "lastFundingTimestamp": 1791997929000}
-        positions_resp: List[Dict[str, Any]] = []
+        positions_resp: List[Dict[str, Any]] = [
+            {
+                "marketId": 65537,
+                "side": "Long",
+                "size": "1000000",
+                "entryPrice": "47410000000",
+                "unrealizedPnl": "0",
+                "cumulativeFunding": "-15000",  # -$0.015000 already settled pre-start
+                "lastOraclePrice": "47260000000",
+                "openedAt": 1791990000000,
+                "leverage": 5,
+            }
+        ]
 
         async def _fake_api_get(path_url: str, **kwargs: Any) -> Any:
             if path_url == "/v1/markets/65537/funding":
@@ -2128,66 +2149,75 @@ class TestParclV4DerivativeOrdersEventsAndOracleGate(unittest.IsolatedAsyncioTes
 
         self.connector._api_get = _fake_api_get  # type: ignore[method-assign]
 
-        # 1. Flat (no position) -> (0, -1, -1)
+        # 1. Cold start BEFORE _update_positions has run (fire_event_on_new=False in base):
+        #    returns baseline timestamp with (-1, -1) and seeds cumulativeFunding=-0.015.
+        ts0, rate0, pay0 = await self.connector._fetch_last_fee_payment("NYC-USDC")
+        self.assertEqual((ts0, rate0, pay0), (1791997929.0, Decimal("-1"), Decimal("-1")))
+        self.connector._last_funding_fee_payment_ts["NYC-USDC"] = ts0
+
+        # After positions load, the SAME pre-start settlement must NOT replay.
+        await self.connector._update_positions()
         self.assertEqual(
             await self.connector._fetch_last_fee_payment("NYC-USDC"),
             (0, Decimal("-1"), Decimal("-1")),
         )
 
-        # 2. Long opened AFTER lastFundingTimestamp -> no payment yet -> (0, -1, -1)
+        # 2. New settlement occurs AND trader doubles size + oracle moves before next poll:
+        #    exact on-chain delta (-0.018780 - (-0.015000) = -0.003780) is reported,
+        #    unaffected by the post-settlement size increase or oracle drift.
+        funding_resp["lastFundingTimestamp"] = 1792001529000
+        positions_resp[0]["size"] = "2000000"  # doubled AFTER settlement
+        positions_resp[0]["lastOraclePrice"] = "50000000000"  # drifted AFTER settlement
+        positions_resp[0]["cumulativeFunding"] = "-18780"  # exact -$0.003780 settled
+        ts1, rate1, pay1 = await self.connector._fetch_last_fee_payment("NYC-USDC")
+        self.assertEqual(ts1, 1792001529.0)
+        self.assertEqual(rate1, Decimal("0.000008"))
+        self.assertEqual(pay1, Decimal("-0.003780"))
+        self.connector._last_funding_fee_payment_ts["NYC-USDC"] = ts1
+
+        # 3. Duplicate poll for same settlement -> (0, -1, -1)
+        self.assertEqual(
+            await self.connector._fetch_last_fee_payment("NYC-USDC"),
+            (0, Decimal("-1"), Decimal("-1")),
+        )
+
+        # 4. Flat account on new settlement -> advances timestamp, returns (0, -1, -1)
+        positions_resp.clear()
+        funding_resp["lastFundingTimestamp"] = 1792005129000
+        self.assertEqual(
+            await self.connector._fetch_last_fee_payment("NYC-USDC"),
+            (0, Decimal("-1"), Decimal("-1")),
+        )
+        self.assertEqual(self.connector._last_funding_fee_payment_ts["NYC-USDC"], 1792005129.0)
+
+        # 5. Newly opened Short position after settlement -> no payment emitted
         positions_resp[:] = [
             {
                 "marketId": 65537,
-                "side": "Long",
+                "side": "Short",
                 "size": "2000000",
                 "entryPrice": "47410000000",
                 "unrealizedPnl": "0",
+                "cumulativeFunding": "0",
                 "lastOraclePrice": "47260000000",
-                "openedAt": 1791997930000,  # 1s AFTER lastFundingTimestamp
+                "openedAt": 1792008730000,  # 1s AFTER next settlement
                 "leverage": 5,
             }
         ]
-        await self.connector._update_positions()
+        funding_resp["lastFundingTimestamp"] = 1792008729000
         self.assertEqual(
             await self.connector._fetch_last_fee_payment("NYC-USDC"),
             (0, Decimal("-1"), Decimal("-1")),
         )
 
-        # 3. Long opened BEFORE lastFundingTimestamp, positive funding rate -> Long PAYS (negative payment)
-        positions_resp[0]["openedAt"] = 1791990000000
-        await self.connector._update_positions()
-        ts_sec, rate, payment = await self.connector._fetch_last_fee_payment("NYC-USDC")
-        self.assertEqual(ts_sec, 1791997929.0)
-        self.assertEqual(rate, Decimal("0.000008"))
-        # -(+2) * 472.60 * 0.000008 = -0.0075616
-        self.assertEqual(payment, Decimal("-2") * Decimal("472.6") * Decimal("0.000008"))
-        self.assertLess(payment, Decimal("0"))
-
-        # 4. Duplicate funding timestamp already recorded -> (0, -1, -1)
-        self.connector._last_funding_fee_payment_ts["NYC-USDC"] = 1791997929.0
-        self.assertEqual(
-            await self.connector._fetch_last_fee_payment("NYC-USDC"),
-            (0, Decimal("-1"), Decimal("-1")),
-        )
-
-        # 5. Short opened before a NEW funding timestamp, positive funding -> Short RECEIVES (positive payment)
-        positions_resp[0]["side"] = "Short"
-        funding_resp["lastFundingTimestamp"] = 1792001529000
-        await self.connector._update_positions()
-        ts_sec_s, rate_s, payment_s = await self.connector._fetch_last_fee_payment("NYC-USDC")
-        self.assertEqual(ts_sec_s, 1792001529.0)
+        # 6. Short receives positive funding on subsequent settlement (+0.007562 USDC)
+        funding_resp["lastFundingTimestamp"] = 1792012329000
+        positions_resp[0]["cumulativeFunding"] = "7562"
+        ts_s, rate_s, pay_s = await self.connector._fetch_last_fee_payment("NYC-USDC")
+        self.assertEqual(ts_s, 1792012329.0)
         self.assertEqual(rate_s, Decimal("0.000008"))
-        self.assertEqual(payment_s, Decimal("2") * Decimal("472.6") * Decimal("0.000008"))
-        self.assertGreater(payment_s, Decimal("0"))
-
-        # 6. Short with NEGATIVE funding rate -> Short PAYS (negative payment)
-        funding_resp["fundingRate"] = "-50000"
-        funding_resp["lastFundingTimestamp"] = 1792005129000
-        ts_sec_neg, rate_neg, payment_neg = await self.connector._fetch_last_fee_payment("NYC-USDC")
-        self.assertEqual(ts_sec_neg, 1792005129.0)
-        self.assertEqual(rate_neg, Decimal("-0.00005"))
-        self.assertEqual(payment_neg, Decimal("-2") * Decimal("472.6") * Decimal("0.00005"))
-        self.assertLess(payment_neg, Decimal("0"))
+        self.assertEqual(pay_s, Decimal("0.007562"))
+        self.assertGreater(pay_s, Decimal("0"))
 
     async def test_all_trade_updates_for_order_recovers_disconnected_fills(self) -> None:
         """
@@ -2317,7 +2347,7 @@ class TestParclV4PureMMStrategy(unittest.TestCase):
             def quantize_order_amount(self, trading_pair: str, amount: Decimal) -> Decimal:
                 return amount.quantize(Decimal("0.000001"))
 
-        strategy = object.__new__(ParclV4PureMM)
+        strategy = ParclV4PureMM.__new__(ParclV4PureMM)
         strategy.connectors = {config.exchange: _FakeConnector()}
         strategy.config = config
         strategy._create_timestamp = 0.0
