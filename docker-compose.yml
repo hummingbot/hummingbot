@@ -43,11 +43,20 @@ services:
    container_name: gateway
    image: hummingbot/gateway:latest
    ports:
-     - "15888:15888"
+     # Loopback only: Gateway binds 0.0.0.0 in the container, so the
+     # publish address governs exposure. The hummingbot service uses
+     # network_mode: host and reaches Gateway via host loopback.
+     - "127.0.0.1:15888:15888"
    volumes:
      - "./gateway-files/conf:/home/gateway/conf"
      - "./gateway-files/logs:/home/gateway/logs"
      - "./certs:/home/gateway/certs"
    environment:
-     - GATEWAY_PASSPHRASE=admin
+     # Required, no default: this passphrase encrypts the wallet files
+     # in gateway-files/conf. Set it in your shell or a .env file next
+     # to this compose file before starting the gateway profile.
+     # Empty default keeps `docker compose` working without Gateway
+     # (Compose expands variables before profile filtering); Gateway
+     # itself refuses to start with an empty passphrase.
+     - GATEWAY_PASSPHRASE=${GATEWAY_PASSPHRASE:-}
      - DEV=true
