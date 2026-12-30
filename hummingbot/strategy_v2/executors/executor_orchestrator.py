@@ -260,7 +260,18 @@ class ExecutorOrchestrator:
 
         # Load positions from database only for controllers without initial position overrides
         db_positions = MarketsRecorder.get_instance().get_all_positions()
+        # Spot markets hold a single net position per trading pair, but older databases can still have a row
+        # for the side a position had before it flipped or closed. Only the most recent row is loaded.
+        latest_spot_positions = {}
         for position in db_positions:
+            if "_perpetual" not in position.connector_name:
+                key = (position.controller_id, position.connector_name, position.trading_pair)
+                if key not in latest_spot_positions or position.timestamp > latest_spot_positions[key].timestamp:
+                    latest_spot_positions[key] = position
+        for position in db_positions:
+            if "_perpetual" not in position.connector_name and latest_spot_positions[
+                    (position.controller_id, position.connector_name, position.trading_pair)] is not position:
+                continue
             controller_id = position.controller_id
             # Skip if this controller has initial position overrides
             if controller_id in self.initial_positions_by_controller or controller_id not in self.strategy.controllers:
@@ -488,6 +499,10 @@ class ExecutorOrchestrator:
                 mid_price = self.strategy.market_data_provider.get_price_by_type(
                     position.connector_name, position.trading_pair, PriceType.MidPrice)
                 position_summary = position.get_position_summary(mid_price if not mid_price.is_nan() else Decimal("0"))
+                hedge_mode = self._is_hedge_mode(position.connector_name)
+                # In HEDGE mode each position hold tracks one side, so a closed short (net 0) stays a SELL
+                # instead of being stored over the long position.
+                side = position.side if hedge_mode and position.side is not None else position_summary.side
 
                 # Create a Position record (id will only be used for new positions)
                 position_record = Position(
@@ -495,7 +510,7 @@ class ExecutorOrchestrator:
                     controller_id=controller_id,
                     connector_name=position_summary.connector_name,
                     trading_pair=position_summary.trading_pair,
-                    side=position_summary.side.name,
+                    side=side.name,
                     timestamp=int(self.strategy.current_timestamp * 1e3),
                     volume_traded_quote=position_summary.volume_traded_quote,
                     amount=position_summary.amount,
@@ -505,7 +520,7 @@ class ExecutorOrchestrator:
                     cum_fees_quote=position_summary.cum_fees_quote,
                 )
                 # Store or update the position in the database
-                markets_recorder.update_or_store_position(position_record)
+                markets_recorder.update_or_store_position(position_record, match_side=hedge_mode)
 
         # Clear all positions after storing (avoid modifying list while iterating)
         self.positions_held.clear()
@@ -693,6 +708,15 @@ class ExecutorOrchestrator:
                     )
                     position.add_orders_from_executor(executor_info)
                     positions.append(position)
+
+    def _is_hedge_mode(self, connector_name: str) -> bool:
+        """
+        Whether the connector can hold a long and a short position on the same trading pair at once.
+        """
+        if "_perpetual" not in connector_name:
+            return False
+        market = self.strategy.connectors.get(connector_name)
+        return getattr(market, "position_mode", None) == PositionMode.HEDGE
 
     def _determine_position_side(self, executor_info: ExecutorInfo) -> Optional[TradeType]:
         """

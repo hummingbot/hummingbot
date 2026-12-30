@@ -1052,6 +1052,86 @@ class TestExecutorOrchestrator(unittest.TestCase):
         sides = {p.side for p in positions}
         self.assertEqual(sides, {TradeType.BUY, TradeType.SELL})
 
+    @patch.object(MarketsRecorder, "get_instance")
+    def test_store_all_positions_spot_flipped_position_replaces_stored_side(self, recorder_mock):
+        """A spot position that turned from short to long is stored over the old short (#8594)."""
+        recorder = recorder_mock.return_value
+        self.mock_strategy.current_timestamp = 1234
+        position = PositionHold("binance", "ETH-USDT", TradeType.SELL)
+        position.add_orders_from_executor(self._build_position_hold_executor(
+            "short", "binance", "ETH-USDT", TradeType.SELL, "SELL", Decimal("1"), Decimal("230")).executor_info)
+        position.add_orders_from_executor(self._build_position_hold_executor(
+            "flip", "binance", "ETH-USDT", TradeType.BUY, "BUY", Decimal("2"), Decimal("460")).executor_info)
+        self.orchestrator.positions_held = {"test": [position]}
+
+        self.orchestrator.store_all_positions()
+
+        recorder.update_or_store_position.assert_called_once()
+        saved_position = recorder.update_or_store_position.call_args.args[0]
+        self.assertEqual(saved_position.side, TradeType.BUY.name)
+        self.assertEqual(saved_position.amount, Decimal("1"))
+        self.assertFalse(recorder.update_or_store_position.call_args.kwargs["match_side"])
+
+    @patch.object(MarketsRecorder, "get_instance")
+    def test_store_all_positions_hedge_keeps_side_of_closed_short(self, recorder_mock):
+        """In HEDGE mode a fully closed short is stored as a SELL so it does not overwrite the long."""
+        from hummingbot.core.data_type.common import PositionMode
+
+        recorder = recorder_mock.return_value
+        mock_market = MagicMock()
+        mock_market.position_mode = PositionMode.HEDGE
+        self.mock_strategy.connectors = {"binance_perpetual": mock_market}
+        self.mock_strategy.markets = {"binance_perpetual": {"ETH-USDT"}}
+        self.mock_strategy.current_timestamp = 1234
+        long_position = PositionHold("binance_perpetual", "ETH-USDT", TradeType.BUY)
+        long_position.add_orders_from_executor(self._build_position_hold_executor(
+            "long", "binance_perpetual", "ETH-USDT", TradeType.BUY, "BUY", Decimal("2"), Decimal("460")).executor_info)
+        short_position = PositionHold("binance_perpetual", "ETH-USDT", TradeType.SELL)
+        short_position.add_orders_from_executor(self._build_position_hold_executor(
+            "short", "binance_perpetual", "ETH-USDT", TradeType.SELL, "SELL", Decimal("1"),
+            Decimal("230")).executor_info)
+        short_position.add_orders_from_executor(self._build_position_hold_executor(
+            "close_short", "binance_perpetual", "ETH-USDT", TradeType.BUY, "BUY", Decimal("1"),
+            Decimal("230")).executor_info)
+        self.orchestrator.positions_held = {"test": [long_position, short_position]}
+
+        self.orchestrator.store_all_positions()
+
+        calls = recorder.update_or_store_position.call_args_list
+        self.assertEqual(2, len(calls))
+        self.assertEqual([(c.args[0].side, c.args[0].amount) for c in calls],
+                         [(TradeType.BUY.name, Decimal("2")), (TradeType.SELL.name, Decimal("0"))])
+        self.assertTrue(all(c.kwargs["match_side"] for c in calls))
+
+    @patch.object(MarketsRecorder, "get_instance")
+    def test_load_positions_skips_outdated_spot_side(self, recorder_mock):
+        """Only the latest spot row per trading pair is loaded; perpetual rows are all loaded (#8594)."""
+        recorder = recorder_mock.return_value
+
+        def build_db_position(position_id, timestamp, connector_name, side, amount):
+            return Position(id=position_id, timestamp=timestamp, controller_id="test", connector_name=connector_name,
+                            trading_pair="ETH-USDT", side=side.name, amount=Decimal(amount),
+                            breakeven_price=Decimal("1000"), unrealized_pnl_quote=Decimal("0"),
+                            realized_pnl_quote=Decimal("0"), cum_fees_quote=Decimal("0"),
+                            volume_traded_quote=Decimal("0"))
+
+        recorder.get_all_executors.return_value = []
+        recorder.get_all_positions.return_value = [
+            build_db_position("old_short", 100, "binance", TradeType.SELL, "0.5"),
+            build_db_position("new_long", 200, "binance", TradeType.BUY, "1"),
+            build_db_position("perp_short", 100, "binance_perpetual", TradeType.SELL, "3"),
+            build_db_position("perp_long", 200, "binance_perpetual", TradeType.BUY, "4"),
+        ]
+        self.mock_strategy.controllers = {"test": MagicMock()}
+        self.mock_strategy.markets = {"binance": {"ETH-USDT"}, "binance_perpetual": {"ETH-USDT"}}
+
+        orchestrator = ExecutorOrchestrator(strategy=self.mock_strategy)
+
+        loaded = [(p.connector_name, p.net_amount_base) for p in orchestrator.positions_held["test"]]
+        self.assertEqual(loaded, [("binance", Decimal("1")),
+                                  ("binance_perpetual", Decimal("-3")),
+                                  ("binance_perpetual", Decimal("4"))])
+
     def test_get_all_reports_with_existing_positions(self):
         """Test get_all_reports with existing positions to exercise find_existing_position logic"""
         # This tests lines 475-476,480-482,485,487 through high-level functionality
