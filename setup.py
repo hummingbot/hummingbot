@@ -1,4 +1,3 @@
-import fnmatch
 import os
 import subprocess
 import sys
@@ -23,15 +22,7 @@ class BuildExt(build_ext):
 
 def main():
     cpu_count = os.cpu_count() or 8
-    all_packages = find_packages(include=["hummingbot", "hummingbot.*"], )
-    excluded_paths = [
-        "hummingbot.connector.gateway.clob_spot.data_sources.injective",
-        "hummingbot.connector.gateway.clob_perp.data_sources.injective_perpetual"
-    ]
-    packages = [
-        pkg for pkg in all_packages
-        if not any(fnmatch.fnmatch(pkg, pattern) for pattern in excluded_paths)
-    ]
+    packages = find_packages(include=["hummingbot", "hummingbot.*"])
     package_data = {
         "hummingbot": [
             "core/cpp/*",
@@ -101,7 +92,7 @@ def main():
     # --- 4. Pass the modified extensions to setup ---
     # name/version/description/author/license/requires-python/dependencies live in
     # pyproject.toml's [project] table now — setup.py only supplies what pyproject.toml
-    # can't express (the Cython build and the fnmatch-filtered package list).
+    # can't express (the Cython build and the package list).
     setup(
         packages=packages,
         package_data=package_data,
