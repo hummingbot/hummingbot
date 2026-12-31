@@ -234,23 +234,38 @@ class MarketsRecorder:
             session.add(position)
             session.commit()
 
-    def update_or_store_position(self, position: Position):
+    def update_or_store_position(self, position: Position, match_side: bool = True):
+        """
+        Store a position or update the stored one for the same controller, connector and trading pair.
+
+        :param position: the position to store
+        :param match_side: when True (perpetual HEDGE mode), a long and a short are stored as separate rows,
+        so only the row with the same side is updated. When False (spot or one-way mode), there is a single
+        net position per trading pair, so the stored row is replaced even if the position changed side, and
+        any other row left for that trading pair is removed.
+        """
         with self._sql_manager.get_new_session() as session:
-            # Check if a position already exists for this controller, connector, trading pair, and side
-            existing_position = session.query(Position).filter(
+            query = session.query(Position).filter(
                 Position.controller_id == position.controller_id,
                 Position.connector_name == position.connector_name,
                 Position.trading_pair == position.trading_pair,
-                Position.side == position.side
-            ).first()
+            )
+            if match_side:
+                query = query.filter(Position.side == position.side)
+            existing_positions = query.order_by(Position.timestamp.desc()).all()
+            existing_position = existing_positions[0] if existing_positions else None
+            for stale_position in existing_positions[1:]:
+                session.delete(stale_position)
 
             if existing_position:
                 # Update the existing position
+                existing_position.side = position.side
                 existing_position.timestamp = position.timestamp
                 existing_position.volume_traded_quote = position.volume_traded_quote
                 existing_position.amount = position.amount
                 existing_position.breakeven_price = position.breakeven_price
                 existing_position.unrealized_pnl_quote = position.unrealized_pnl_quote
+                existing_position.realized_pnl_quote = position.realized_pnl_quote
                 existing_position.cum_fees_quote = position.cum_fees_quote
             else:
                 # Insert new position

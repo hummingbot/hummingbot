@@ -578,6 +578,89 @@ class MarketsRecorderTests(IsolatedAsyncioWrapperTestCase):
         # Should now have 3 positions
         self.assertEqual(3, len(positions))
 
+    def test_update_or_store_position_without_side_match_replaces_flipped_position(self):
+        recorder = MarketsRecorder(
+            sql=self.manager,
+            markets=[self],
+            config_file_path=self.config_file_path,
+            strategy_name=self.strategy_name,
+            market_data_collection=MarketDataCollectionConfigMap(
+                market_data_collection_enabled=False,
+                market_data_collection_interval=60,
+                market_data_collection_depth=20,
+            ),
+        )
+
+        def build_position(position_id: str, timestamp: int, side: TradeType, amount: str, price: str):
+            return Position(id=position_id, timestamp=timestamp, controller_id="test_controller",
+                            connector_name="binance", trading_pair="BTC-FDUSD", side=side.name,
+                            amount=Decimal(amount), breakeven_price=Decimal(price),
+                            unrealized_pnl_quote=Decimal("0"), realized_pnl_quote=Decimal("0"),
+                            cum_fees_quote=Decimal("0"), volume_traded_quote=Decimal("10"))
+
+        # A held short turns long: the short row is replaced instead of staying next to the long
+        recorder.update_or_store_position(build_position("1", 100, TradeType.SELL, "0.00013", "59377.69"),
+                                          match_side=False)
+        recorder.update_or_store_position(build_position("2", 200, TradeType.BUY, "0.00013", "59366.38"),
+                                          match_side=False)
+        with self.manager.get_new_session() as session:
+            positions = session.query(Position).all()
+        self.assertEqual(1, len(positions))
+        self.assertEqual(TradeType.BUY.name, positions[0].side)
+        self.assertEqual(Decimal("0.00013"), positions[0].amount)
+        self.assertEqual(Decimal("59366.38"), positions[0].breakeven_price)
+        self.assertEqual(200, positions[0].timestamp)
+
+        # Rows left behind by earlier versions for the old side are removed as well
+        recorder.store_position(build_position("3", 50, TradeType.SELL, "0.00012", "60031.96"))
+        recorder.update_or_store_position(build_position("4", 300, TradeType.BUY, "0", "0"), match_side=False)
+        with self.manager.get_new_session() as session:
+            positions = session.query(Position).all()
+        self.assertEqual(1, len(positions))
+        self.assertEqual(TradeType.BUY.name, positions[0].side)
+        self.assertEqual(Decimal("0"), positions[0].amount)
+        self.assertEqual(300, positions[0].timestamp)
+
+    def test_update_or_store_position_replacing_side_updates_realized_pnl(self):
+        from hummingbot.strategy_v2.executors.executor_orchestrator import ExecutorOrchestrator
+
+        recorder = MarketsRecorder(
+            sql=self.manager,
+            markets=[self],
+            config_file_path=self.config_file_path,
+            strategy_name=self.strategy_name,
+            market_data_collection=MarketDataCollectionConfigMap(
+                market_data_collection_enabled=False,
+                market_data_collection_interval=60,
+                market_data_collection_depth=20,
+            ),
+        )
+
+        def build_position(position_id: str, timestamp: int, side: TradeType, amount: str, price: str,
+                           realized_pnl: str):
+            return Position(id=position_id, timestamp=timestamp, controller_id="test_controller",
+                            connector_name="binance", trading_pair="BTC-FDUSD", side=side.name,
+                            amount=Decimal(amount), breakeven_price=Decimal(price),
+                            unrealized_pnl_quote=Decimal("0"), realized_pnl_quote=Decimal(realized_pnl),
+                            cum_fees_quote=Decimal("0"), volume_traded_quote=Decimal("10"))
+
+        # A short with some realized PnL is later closed at a profit, leaving a flat BUY snapshot
+        recorder.update_or_store_position(build_position("1", 100, TradeType.SELL, "0.5", "60000", "1.5"),
+                                          match_side=False)
+        recorder.update_or_store_position(build_position("2", 200, TradeType.BUY, "0", "0", "4.25"),
+                                          match_side=False)
+
+        positions = recorder.get_all_positions()
+        self.assertEqual(1, len(positions))
+        self.assertEqual(TradeType.BUY.name, positions[0].side)
+        self.assertEqual(Decimal("4.25"), positions[0].realized_pnl_quote)
+
+        # Loading the stored row on the next start restores the new realized PnL
+        orchestrator = ExecutorOrchestrator.__new__(ExecutorOrchestrator)
+        orchestrator.positions_held = {"test_controller": []}
+        orchestrator._load_position_from_db("test_controller", positions[0])
+        self.assertEqual(Decimal("4.25"), orchestrator.positions_held["test_controller"][0].realized_pnl_quote)
+
     def test_get_positions_methods(self):
         recorder = MarketsRecorder(
             sql=self.manager,
