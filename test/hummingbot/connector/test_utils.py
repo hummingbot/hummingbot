@@ -97,7 +97,7 @@ class UtilsTest(unittest.TestCase):
                 try:
                     util_module = importlib.import_module(util_module_path)
                 except ModuleNotFoundError:
-                    # Optional connector dependency (e.g. injective-py) not installed by default;
+                    # Connector whose optional dependency is not installed;
                     # AllConnectorSettings.create_connector_settings() skips it the same way.
                     continue
                 connector_config = getattr(util_module, "KEYS")

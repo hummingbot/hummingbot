@@ -13,6 +13,7 @@ from test.hummingbot.connector.exchange.xrpl.test_xrpl_exchange_base import XRPL
 from typing import Any, Dict, List
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from hummingbot.connector.exchange.xrpl import xrpl_constants as CONSTANTS
 from hummingbot.core.data_type.common import OrderType, TradeType
 from hummingbot.core.data_type.in_flight_order import InFlightOrder, OrderState
 
@@ -1025,6 +1026,71 @@ class TestUserStreamEventListener(XRPLExchangeTestBase, unittest.IsolatedAsyncio
         # Balances should now be set (not None)
         self.assertIsNotNone(self.connector._account_balances)
         self.assertIn("XRP", self.connector._account_balances)
+
+    @patch("hummingbot.connector.exchange.xrpl.xrpl_auth.XRPLAuth.get_account")
+    async def test_balance_update_advances_balances_ledger_index(self, get_account_mock):
+        """A stream balance write moves the snapshot watermark to the event's ledger, never backwards."""
+        get_account_mock.return_value = OUR_ACCOUNT
+        event = _make_event_message(sequence=84437780)
+
+        for held, expected in [(None, 88954492), (88954000, 88954492), (88954500, 88954500)]:
+            with self.subTest(held=held):
+                self.connector._balances_ledger_index = held
+                with patch.object(self.connector, "_iter_user_event_queue", return_value=_async_generator([event])), \
+                     patch.object(self.connector, "_process_market_order_transaction", new_callable=AsyncMock), \
+                     patch.object(self.connector, "_process_order_book_changes", new_callable=AsyncMock):
+                    await self.connector._user_stream_event_listener()
+                self.assertEqual(expected, self.connector._balances_ledger_index)
+
+    @patch("hummingbot.connector.exchange.xrpl.xrpl_auth.XRPLAuth.get_account")
+    async def test_older_snapshot_does_not_overwrite_stream_balance(self, get_account_mock):
+        """A periodic snapshot from a ledger well behind a stream balance update must be skipped."""
+        get_account_mock.return_value = OUR_ACCOUNT
+        self.connector._account_balances = {"XRP": Decimal("100")}
+        self.connector._account_available_balances = {"XRP": Decimal("100")}
+        # The last periodic snapshot was taken long before the stream event's ledger.
+        self.connector._balances_ledger_index = 88954000
+
+        event = _make_event_message(sequence=84437780)  # ledger_index 88954492
+        with patch.object(self.connector, "_iter_user_event_queue", return_value=_async_generator([event])), \
+             patch.object(self.connector, "_process_market_order_transaction", new_callable=AsyncMock), \
+             patch.object(self.connector, "_process_order_book_changes", new_callable=AsyncMock):
+            await self.connector._user_stream_event_listener()
+        self.assertEqual(Decimal("56.148988"), self.connector._account_balances.get("XRP"))
+
+        stale_ledger = event["ledger_index"] - CONSTANTS.SNAPSHOT_MAX_LAG_LEDGERS - 1
+
+        async def stale_snapshot(request, **kwargs):
+            response = MagicMock()
+            response.result = {
+                "ledger_index": stale_ledger,
+                "validated": True,
+                "account_data": {"Balance": "100000000"},
+                "account_objects": [],
+                "lines": [],
+            }
+            return response
+
+        self.connector._query_xrpl = stale_snapshot
+        with self.assertLogs(level="WARNING") as cm:
+            await self.connector._update_balances()
+
+        self.assertTrue(any("Skipping balance snapshot" in m for m in cm.output))
+        self.assertEqual(Decimal("56.148988"), self.connector._account_balances.get("XRP"))
+        self.assertEqual(event["ledger_index"], self.connector._balances_ledger_index)
+
+    @patch("hummingbot.connector.exchange.xrpl.xrpl_auth.XRPLAuth.get_account")
+    async def test_event_without_our_balances_does_not_advance_balances_ledger_index(self, get_account_mock):
+        get_account_mock.return_value = OTHER_ACCOUNT
+        self.connector._balances_ledger_index = 88954000
+
+        event = _make_event_message(sequence=84437780)
+        with patch.object(self.connector, "_iter_user_event_queue", return_value=_async_generator([event])), \
+             patch.object(self.connector, "_process_market_order_transaction", new_callable=AsyncMock), \
+             patch.object(self.connector, "_process_order_book_changes", new_callable=AsyncMock):
+            await self.connector._user_stream_event_listener()
+
+        self.assertEqual(88954000, self.connector._balances_ledger_index)
 
     @patch("hummingbot.connector.exchange.xrpl.xrpl_auth.XRPLAuth.get_account")
     async def test_no_our_final_balances(self, get_account_mock):
