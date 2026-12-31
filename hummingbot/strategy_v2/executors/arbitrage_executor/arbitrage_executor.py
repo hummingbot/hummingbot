@@ -7,6 +7,7 @@ from hummingbot.connector.utils import split_hb_trading_pair
 from hummingbot.core.data_type.common import OrderType, TradeType
 from hummingbot.core.event.events import BuyOrderCreatedEvent, MarketOrderFailureEvent, SellOrderCreatedEvent
 from hummingbot.core.rate_oracle.rate_oracle import RateOracle
+from hummingbot.core.rate_oracle.utils import normalize_token_symbol
 from hummingbot.logger import HummingbotLogger
 from hummingbot.strategy.strategy_v2_base import StrategyV2Base
 from hummingbot.strategy_v2.executors.arbitrage_executor.data_types import ArbitrageExecutorConfig
@@ -194,21 +195,22 @@ class ArbitrageExecutor(ExecutorBase):
 
     async def update_tx_cost(self):
         base, quote = split_hb_trading_pair(trading_pair=self.buying_market.trading_pair)
-        # TODO: also due the fact that we don't have a good rate oracle source we have to use a fixed token
-        base_without_wrapped = base[1:] if base.startswith("W") else base
+        # Costs are expressed in the asset the base token stands for (WETH is ETH), looked
+        # up in the equivalent tokens map. The symbol's spelling says nothing about it.
+        base_asset = normalize_token_symbol(base, self.buying_market.connector_name)
         buy_fee = await self.get_tx_cost_in_asset(
             exchange=self.buying_market.connector_name,
             trading_pair=self.buying_market.trading_pair,
             is_buy=True,
             order_amount=self.order_amount,
-            asset=base_without_wrapped
+            asset=base_asset
         )
         sell_fee = await self.get_tx_cost_in_asset(
             exchange=self.selling_market.connector_name,
             trading_pair=self.selling_market.trading_pair,
             is_buy=False,
             order_amount=self.order_amount,
-            asset=base_without_wrapped)
+            asset=base_asset)
         self._last_buy_fee = buy_fee
         self._last_sell_fee = sell_fee
         self._last_tx_cost = self._last_buy_fee + self._last_sell_fee
@@ -278,6 +280,7 @@ class ArbitrageExecutor(ExecutorBase):
                 price=price,
                 order_amount=order_amount,
                 token=asset,
+                connector_name=exchange,
             )
 
     def process_order_created_event(self, _, market, event: Union[BuyOrderCreatedEvent, SellOrderCreatedEvent]):

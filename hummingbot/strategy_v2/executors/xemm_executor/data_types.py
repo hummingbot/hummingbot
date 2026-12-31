@@ -42,5 +42,7 @@ class XEMMExecutorConfig(ExecutorConfigBase):
         # The maker order on one venue is hedged with a taker order on the other, so both
         # markets have to trade the same underlying asset.
         require_interchangeable_pairs("buying_market.trading_pair", self.buying_market.trading_pair,
-                                      "selling_market.trading_pair", self.selling_market.trading_pair)
+                                      "selling_market.trading_pair", self.selling_market.trading_pair,
+                                      connector_name=self.buying_market.connector_name,
+                                      other_connector_name=self.selling_market.connector_name)
         return self

@@ -98,13 +98,13 @@ class RateOracleTest(IsolatedAsyncioWrapperTestCase):
         # USDT-equivalence never collapses an actual USDT/USD price to 1:1 — the real
         # de-peg is preserved with or without USD configured as equivalent.
         self.assertEqual(find_rate({"USDT-USD": Decimal("0.999")}, "USDT-USD"), Decimal("0.999"))
-        with patch.object(rate_oracle_utils, "USD_EQUIVALENT_TOKENS", []):
+        with patch.object(rate_oracle_utils, "EQUIVALENT_TOKENS", {}):
             self.assertEqual(find_rate({"USDT-USD": Decimal("0.999")}, "USDT-USD"), Decimal("0.999"))
 
         # The equivalence only provides a fallback when no USD market exists, and it is
-        # gated by the configured list: removing USD leaves USD lookups with no route.
+        # gated by the configured map: removing USD leaves USD lookups with no route.
         prices = {"HYPE-USDT": Decimal("60")}
-        with patch.object(rate_oracle_utils, "USD_EQUIVALENT_TOKENS", []):
+        with patch.object(rate_oracle_utils, "EQUIVALENT_TOKENS", {}):
             self.assertIsNone(find_rate(prices, "HYPE-USD"))
             self.assertIsNone(find_rate(prices, "USD-USDT"))
             self.assertIsNone(find_rate(prices, "USDT-USD"))

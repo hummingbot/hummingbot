@@ -188,7 +188,14 @@ class FundingRateArbitrage(StrategyV2Base):
         return best_combination
 
     def get_normalized_funding_rate_in_seconds(self, funding_info_report, connector_name):
-        return funding_info_report[connector_name].rate / self.funding_payment_interval_map.get(connector_name, 60 * 60 * 8)
+        funding_info = funding_info_report[connector_name]
+        # Prefer the interval reported by the exchange (it varies per contract), and only fall back to
+        # the static map for connectors that do not expose it yet.
+        if funding_info.funding_interval_hours:
+            funding_interval_seconds = funding_info.funding_interval_hours * 60 * 60
+        else:
+            funding_interval_seconds = self.funding_payment_interval_map.get(connector_name, 60 * 60 * 8)
+        return funding_info.rate / funding_interval_seconds
 
     def create_actions_proposal(self) -> List[CreateExecutorAction]:
         """

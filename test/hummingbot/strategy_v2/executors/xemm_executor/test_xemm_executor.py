@@ -1,8 +1,9 @@
 from decimal import Decimal
 from test.isolated_asyncio_wrapper_test_case import IsolatedAsyncioWrapperTestCase
 from test.logger_mixin_for_test import LoggerMixinForTest
-from unittest.mock import MagicMock, Mock, PropertyMock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, PropertyMock, patch
 
+import hummingbot.core.rate_oracle.utils as rate_oracle_utils
 from hummingbot.connector.exchange_py_base import ExchangePyBase
 from hummingbot.connector.trading_rule import TradingRule
 from hummingbot.core.data_type.common import OrderType, TradeType
@@ -73,6 +74,33 @@ class TestXEMMExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
             "kucoin": kucoin_connector,
         }
         return strategy
+
+    def _tx_cost_assets(self, buying_pair: str, selling_pair: str):
+        config = XEMMExecutorConfig(
+            timestamp=1234,
+            buying_market=ConnectorPair(connector_name='binance', trading_pair=buying_pair),
+            selling_market=ConnectorPair(connector_name='kucoin', trading_pair=selling_pair),
+            maker_side=TradeType.BUY,
+            order_amount=Decimal('100'),
+            min_profitability=Decimal('0.01'),
+            target_profitability=Decimal('0.015'),
+            max_profitability=Decimal('0.02'),
+        )
+        executor = XEMMExecutor(self.strategy, config, self.update_interval)
+        with patch.object(XEMMExecutor, "get_tx_cost_in_asset", new=AsyncMock(return_value=Decimal("0"))) as tx_cost:
+            self.run_async_with_timeout(executor.update_tx_costs())
+        return [call.kwargs["asset"] for call in tx_cost.call_args_list]
+
+    def test_tx_costs_keep_the_symbol_of_a_token_that_starts_with_w(self):
+        # WLFI, WIF and WLD are not wrapped tokens: the costs must be asked in the full symbol.
+        for token in ("WLFI", "WIF", "WLD"):
+            self.assertEqual([token, token], self._tx_cost_assets(f"{token}-USDT", f"{token}-USDT"))
+
+    def test_tx_costs_use_the_asset_a_mapped_token_stands_for(self):
+        self.assertEqual(["ETH", "ETH"], self._tx_cost_assets("WETH-USDT", "ETH-USDT"))
+        equivalent_tokens = {"binance:UFOO": "FOO"}
+        with patch.object(rate_oracle_utils, "EQUIVALENT_TOKENS", equivalent_tokens):
+            self.assertEqual(["FOO", "FOO"], self._tx_cost_assets("UFOO-USDT", "FOO-USDT"))
 
     def test_is_arbitrage_valid(self):
         self.assertTrue(self.executor.is_arbitrage_valid('ETH-USDT', 'ETH-USDT'))
