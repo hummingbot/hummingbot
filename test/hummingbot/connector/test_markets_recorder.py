@@ -621,6 +621,46 @@ class MarketsRecorderTests(IsolatedAsyncioWrapperTestCase):
         self.assertEqual(Decimal("0"), positions[0].amount)
         self.assertEqual(300, positions[0].timestamp)
 
+    def test_update_or_store_position_replacing_side_updates_realized_pnl(self):
+        from hummingbot.strategy_v2.executors.executor_orchestrator import ExecutorOrchestrator
+
+        recorder = MarketsRecorder(
+            sql=self.manager,
+            markets=[self],
+            config_file_path=self.config_file_path,
+            strategy_name=self.strategy_name,
+            market_data_collection=MarketDataCollectionConfigMap(
+                market_data_collection_enabled=False,
+                market_data_collection_interval=60,
+                market_data_collection_depth=20,
+            ),
+        )
+
+        def build_position(position_id: str, timestamp: int, side: TradeType, amount: str, price: str,
+                           realized_pnl: str):
+            return Position(id=position_id, timestamp=timestamp, controller_id="test_controller",
+                            connector_name="binance", trading_pair="BTC-FDUSD", side=side.name,
+                            amount=Decimal(amount), breakeven_price=Decimal(price),
+                            unrealized_pnl_quote=Decimal("0"), realized_pnl_quote=Decimal(realized_pnl),
+                            cum_fees_quote=Decimal("0"), volume_traded_quote=Decimal("10"))
+
+        # A short with some realized PnL is later closed at a profit, leaving a flat BUY snapshot
+        recorder.update_or_store_position(build_position("1", 100, TradeType.SELL, "0.5", "60000", "1.5"),
+                                          match_side=False)
+        recorder.update_or_store_position(build_position("2", 200, TradeType.BUY, "0", "0", "4.25"),
+                                          match_side=False)
+
+        positions = recorder.get_all_positions()
+        self.assertEqual(1, len(positions))
+        self.assertEqual(TradeType.BUY.name, positions[0].side)
+        self.assertEqual(Decimal("4.25"), positions[0].realized_pnl_quote)
+
+        # Loading the stored row on the next start restores the new realized PnL
+        orchestrator = ExecutorOrchestrator.__new__(ExecutorOrchestrator)
+        orchestrator.positions_held = {"test_controller": []}
+        orchestrator._load_position_from_db("test_controller", positions[0])
+        self.assertEqual(Decimal("4.25"), orchestrator.positions_held["test_controller"][0].realized_pnl_quote)
+
     def test_get_positions_methods(self):
         recorder = MarketsRecorder(
             sql=self.manager,
