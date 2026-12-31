@@ -228,6 +228,11 @@ class TradeFeeBase(ABC):
             elif same_asset(flat_fee.token, base) and same_asset(quote, token):
                 # In this case instead of looking for the rate we use directly the price in the parameters
                 fee_amount += flat_fee.amount * price
+            elif (self._are_tokens_interchangeable(flat_fee.token, quote)
+                  and self._are_tokens_interchangeable(base, token)):
+                # Quote fee converted to the base asset uses the fill price, not the rate oracle.
+                if price > S_DECIMAL_0:
+                    fee_amount += flat_fee.amount / price
             else:
                 conversion_pair: str = combine_to_hb_trading_pair(base=flat_fee.token, quote=token)
                 conversion_rate: Decimal = self._get_exchange_rate(conversion_pair, rate_source)
