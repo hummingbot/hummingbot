@@ -70,6 +70,17 @@ class TestDCAExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         self.assertEqual(executor.max_amount_quote, Decimal("60"))
         self.assertEqual(executor.close_filled_amount_quote, Decimal("0"))
 
+    def test_target_position_average_price_weights_levels_by_base_amount(self):
+        config = DCAExecutorConfig(id="test", timestamp=123, side=TradeType.BUY, connector_name="binance",
+                                   trading_pair="ETH-USDT",
+                                   amounts_quote=[Decimal(100), Decimal(100)],
+                                   prices=[Decimal(100), Decimal(50)])
+        executor = self.get_dca_executor_from_config(config)
+        # 100 USDT at 100 buys 1 ETH, 100 USDT at 50 buys 2 ETH -> 200 USDT / 3 ETH
+        self.assertEqual(Decimal(200) / Decimal(3), executor.target_position_average_price)
+        # 3 ETH bought for 200 USDT are worth 150 USDT at the last level: 50 USDT unrealized loss
+        self.assertAlmostEqual(Decimal(50), executor.unrealized_pnl_when_last_order_filled, places=20)
+
     @patch.object(DCAExecutor, "get_price")
     def test_get_custom_info(self, get_price_mock):
         get_price_mock.return_value = Decimal("120")

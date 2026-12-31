@@ -163,8 +163,10 @@ class DCAExecutor(ExecutorBase):
 
     @property
     def target_position_average_price(self) -> Decimal:
-        return sum([price * amount for price, amount in
-                    zip(self.config.prices, self.config.amounts_quote)]) / self.max_amount_quote
+        # amounts_quote are quote amounts, so weight by the base bought at each level
+        total_base = sum([amount / price for price, amount in
+                          zip(self.config.prices, self.config.amounts_quote)])
+        return self.max_amount_quote / total_base
 
     @property
     def trade_pnl_pct(self):
