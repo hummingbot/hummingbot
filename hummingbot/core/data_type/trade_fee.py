@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional, Type
 
 from hummingbot.connector.utils import combine_to_hb_trading_pair, split_hb_trading_pair
 from hummingbot.core.data_type.common import PositionAction, TradeType
+from hummingbot.core.rate_oracle.utils import are_tokens_equivalent
 
 if typing.TYPE_CHECKING:  # avoid circular import problems
     from hummingbot.connector.exchange_base import ExchangeBase
@@ -196,13 +197,23 @@ class TradeFeeBase(ABC):
             price: Decimal,
             order_amount: Decimal,
             token: str,
-            rate_source: Optional["RateOracle"] = None      # noqa: F821
+            rate_source: Optional["RateOracle"] = None,     # noqa: F821
+            connector_name: Optional[str] = None,
     ) -> Decimal:
+        """
+        The fee expressed in ``token``. ``connector_name`` is the connector the fee was
+        charged on: with it, tokens that are equivalent on that connector only (see
+        ``equivalent_tokens`` in the client config) need no conversion rate.
+        """
         base, quote = split_hb_trading_pair(trading_pair)
+
+        def same_asset(first_token: str, second_token: str) -> bool:
+            return are_tokens_equivalent(first_token, second_token, connector_name, connector_name)
+
         fee_amount: Decimal = S_DECIMAL_0
         if self.percent != S_DECIMAL_0:
             amount_from_percentage: Decimal = (price * order_amount) * self.percent
-            if self._are_tokens_interchangeable(quote, token):
+            if same_asset(quote, token):
                 fee_amount += amount_from_percentage
             else:
                 conversion_rate: Decimal = self._get_exchange_rate(trading_pair, rate_source)
@@ -211,11 +222,10 @@ class TradeFeeBase(ABC):
                     conversion_rate = price if price > S_DECIMAL_0 else Decimal("1")
                 fee_amount += amount_from_percentage / conversion_rate
         for flat_fee in self.flat_fees:
-            if self._are_tokens_interchangeable(flat_fee.token, token):
+            if same_asset(flat_fee.token, token):
                 # No need to convert the value
                 fee_amount += flat_fee.amount
-            elif (self._are_tokens_interchangeable(flat_fee.token, base)
-                  and (self._are_tokens_interchangeable(quote, token))):
+            elif same_asset(flat_fee.token, base) and same_asset(quote, token):
                 # In this case instead of looking for the rate we use directly the price in the parameters
                 fee_amount += flat_fee.amount * price
             else:
@@ -223,23 +233,6 @@ class TradeFeeBase(ABC):
                 conversion_rate: Decimal = self._get_exchange_rate(conversion_pair, rate_source)
                 fee_amount += flat_fee.amount * conversion_rate
         return fee_amount
-
-    def _are_tokens_interchangeable(self, first_token: str, second_token: str):
-        interchangeable_tokens = [
-            {"WETH", "ETH"},
-            {"WBNB", "BNB"},
-            {"WPOL", "POL"},
-            {"WAVAX", "AVAX"},
-            {"WONE", "ONE"},
-            {"USDC", "USDC.E"},
-            {"WBTC", "BTC"},
-            {"USOL", "SOL"},
-            {"UETH", "ETH"},
-            {"UBTC", "BTC"}
-        ]
-        return first_token == second_token or any(({first_token, second_token} <= interchangeable_pair
-                                                   for interchangeable_pair
-                                                   in interchangeable_tokens))
 
 
 class AddedToCostTradeFee(TradeFeeBase):

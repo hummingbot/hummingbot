@@ -40,7 +40,7 @@ class DydxV4PerpetualUserStreamDataSource(UserStreamTrackerDataSource):
         if self._ws_assistant is None:
             self.logger().info(f"Connecting to {CONSTANTS.DYDX_V4_WS_URL}")
             self._ws_assistant = await self._api_factory.get_ws_assistant()
-            await self._ws_assistant.connect(ws_url=CONSTANTS.DYDX_V4_WS_URL, ping_timeout=CONSTANTS.HEARTBEAT_INTERVAL)
+            await self._ws_assistant.connect(ws_url=CONSTANTS.DYDX_V4_WS_URL, ping_timeout=CONSTANTS.HEARTBEAT_INTERVAL, compress=15)
 
             subaccount_id = f"{self._connector._dydx_v4_perpetual_chain_address}/{self._connector.subaccount_id}"
 

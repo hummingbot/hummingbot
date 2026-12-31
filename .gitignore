@@ -56,6 +56,9 @@ debug.log
 /*.egg-info
 *.whl
 
+# uv-managed venv
+/.venv
+
 
 # VSCode
 .vscode/
@@ -94,7 +97,6 @@ coverage.xml
 
 # External SDK files
 /**/.chain_cookie
-/**/.injective_cookie
 
 .env
 

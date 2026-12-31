@@ -1,11 +1,12 @@
 import asyncio
 import threading
 from decimal import Decimal
-from test.mock.mock_mqtt_server import FakeMQTTBroker
+from test.mock.mock_mqtt_server import FakeMQTTBroker, FakeMQTTClient
 from typing import Awaitable
 from unittest import TestCase
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiomqtt
 from async_timeout import timeout
 
 from hummingbot.client.config.client_config_map import ClientConfigMap
@@ -99,8 +100,8 @@ class RemoteIfaceMQTTTests(TestCase):
         self.gateway._reconnect_interval = 0.0
         self.test_market: MockPaperExchange = MockPaperExchange()
         self.hbapp.trading_core.connector_manager.connectors["test_market_paper_trade"] = self.test_market
-        # No strategy loaded by default (the app no longer initializes this attribute).
-        self.hbapp.strategy = None
+        # No strategy loaded by default.
+        self.hbapp.trading_core.strategy = None
         self.resume_test_event = asyncio.Event()
         self.hbapp.logger().setLevel(1)
         self.hbapp.logger().addHandler(self)
@@ -456,6 +457,52 @@ class RemoteIfaceMQTTTests(TestCase):
         self.async_run_with_timeout(self.wait_for_rcv(topic, msg, msg_key='data'), timeout=10)
         self.assertTrue(self.is_msg_received(topic, msg, msg_key='data'))
 
+    @patch("hummingbot.client.command.start_command.StartCommand.start")
+    @patch("hummingbot.client.command.start_command.StartCommand.start_check", new_callable=AsyncMock)
+    def test_mqtt_command_start_no_strategy_running(self, start_check_mock, start_mock):
+        self.hbapp.trading_core.strategy = None
+        start_check_mock.return_value = None
+        self.start_mqtt()
+        topic = f"test_reply/hbot/{self.instance_id}/start"
+        msg = {'status': 200, 'msg': ''}
+        for async_backend in (True, False):
+            with self.subTest(async_backend=async_backend):
+                start_mock.reset_mock()
+                start_check_mock.reset_mock()
+                self.fake_mqtt_broker.received_msgs.clear()
+                self.fake_mqtt_broker.publish_to_subscription(
+                    self.get_topic_for(self.START_URI),
+                    {'script': 'simple_pmm.py', 'async_backend': async_backend}
+                )
+                self.async_run_with_timeout(self.wait_for_rcv(topic, msg, msg_key='data'), timeout=10)
+                if async_backend:
+                    start_mock.assert_called_once_with(
+                        log_level=None, script='simple_pmm.py', conf=None, is_quickstart=False)
+                    start_check_mock.assert_not_called()
+                else:
+                    start_check_mock.assert_awaited_once_with(
+                        log_level=None, script='simple_pmm.py', conf=None, is_quickstart=False)
+                    start_mock.assert_not_called()
+
+    @patch("hummingbot.client.command.start_command.StartCommand.start")
+    @patch("hummingbot.client.command.start_command.StartCommand.start_check", new_callable=AsyncMock)
+    def test_mqtt_command_start_strategy_running(self, start_check_mock, start_mock):
+        self.hbapp.trading_core.strategy = {}
+        self.start_mqtt()
+        topic = f"test_reply/hbot/{self.instance_id}/start"
+        msg = {'status': 400, 'msg': 'The bot is already running - please run "stop" first'}
+        for async_backend in (True, False):
+            with self.subTest(async_backend=async_backend):
+                self.fake_mqtt_broker.received_msgs.clear()
+                self.fake_mqtt_broker.publish_to_subscription(
+                    self.get_topic_for(self.START_URI),
+                    {'script': 'simple_pmm.py', 'async_backend': async_backend}
+                )
+                self.async_run_with_timeout(self.wait_for_rcv(topic, msg, msg_key='data'), timeout=10)
+                self.assertTrue(self.is_msg_received(topic, msg, msg_key='data'))
+                start_mock.assert_not_called()
+                start_check_mock.assert_not_called()
+
     @patch("hummingbot.client.command.status_command.StatusCommand.strategy_status", new_callable=AsyncMock)
     def test_mqtt_command_status_no_strategy_running(
             self,
@@ -478,7 +525,7 @@ class RemoteIfaceMQTTTests(TestCase):
             strategy_status_mock: AsyncMock
     ):
         strategy_status_mock.side_effect = self._create_exception_and_unlock_test_with_event_async
-        self.hbapp.strategy = {}
+        self.hbapp.trading_core.strategy = {}
         self.start_mqtt()
         self.fake_mqtt_broker.publish_to_subscription(
             self.get_topic_for(self.STATUS_URI),
@@ -488,7 +535,7 @@ class RemoteIfaceMQTTTests(TestCase):
         msg = {'status': 200, 'msg': '', 'data': ''}
         self.async_run_with_timeout(self.wait_for_rcv(topic, msg, msg_key='data'), timeout=10)
         self.assertTrue(self.is_msg_received(topic, msg, msg_key='data'))
-        self.hbapp.strategy = None
+        self.hbapp.trading_core.strategy = None
 
     @patch("hummingbot.client.command.status_command.StatusCommand.strategy_status", new_callable=AsyncMock)
     def test_mqtt_command_status_sync(
@@ -496,7 +543,7 @@ class RemoteIfaceMQTTTests(TestCase):
             strategy_status_mock: AsyncMock
     ):
         strategy_status_mock.side_effect = self._create_exception_and_unlock_test_with_event_async
-        self.hbapp.strategy = {}
+        self.hbapp.trading_core.strategy = {}
         self.start_mqtt()
         self.fake_mqtt_broker.publish_to_subscription(
             self.get_topic_for(self.STATUS_URI),
@@ -506,7 +553,7 @@ class RemoteIfaceMQTTTests(TestCase):
         msg = {'status': 400, 'msg': 'Some error', 'data': ''}
         self.async_run_with_timeout(self.wait_for_rcv(topic, msg, msg_key='data'), timeout=10)
         self.assertTrue(self.is_msg_received(topic, msg, msg_key='data'))
-        self.hbapp.strategy = None
+        self.hbapp.trading_core.strategy = None
 
     @patch("hummingbot.client.command.status_command.StatusCommand.strategy_status", new_callable=AsyncMock)
     def test_mqtt_command_status_failure(
@@ -646,6 +693,64 @@ class RemoteIfaceMQTTTests(TestCase):
         # The single reconnect loop brings it back online by itself.
         self.async_run_with_timeout(self.wait_for_connected(), timeout=10)
         self.assertTrue(self.gateway.health)
+
+    def test_reconnect_backoff_grows_and_caps(self):
+        self.gateway._reconnect_interval = 5.0
+        self.gateway._reconnect_max_interval = 60.0
+        self.gateway._reconnect_attempt = 0
+        delays = [self.gateway._next_reconnect_delay() for _ in range(6)]
+        self.assertEqual(delays, [5.0, 10.0, 20.0, 40.0, 60.0, 60.0])
+
+    def test_reconnect_backoff_survives_long_outage_without_overflow(self):
+        # A sustained outage must not let the exponent keep growing: once the
+        # delay saturates at the cap, 2 ** attempt should stop climbing, or a
+        # long enough outage raises OverflowError and kills the retry loop.
+        self.gateway._reconnect_interval = 5.0
+        self.gateway._reconnect_max_interval = 60.0
+        self.gateway._reconnect_attempt = 0
+        for _ in range(2000):
+            delay = self.gateway._next_reconnect_delay()
+        self.assertEqual(delay, 60.0)
+        self.assertLess(self.gateway._reconnect_attempt, 1024)
+
+    def test_reconnect_backoff_grows_on_outage_then_resets_on_connect(self):
+        # The fake broker's connect always succeeds, so force a few failures
+        # on connect itself to exercise consecutive-failure growth, then let
+        # it through to verify the counter resets once connected.
+        self.gateway._reconnect_interval = 0.01
+        self.gateway._reconnect_max_interval = 0.08
+
+        class _FlakyClient(FakeMQTTClient):
+            fail_times = 3
+
+            async def __aenter__(self):
+                # ``async with`` resolves __aenter__ on the type, so the
+                # failure must live on a real subclass, not an instance patch.
+                if _FlakyClient.fail_times > 0:
+                    _FlakyClient.fail_times -= 1
+                    raise aiomqtt.MqttError("Simulated connect failure")
+                return await super().__aenter__()
+
+        def _flaky_create_client(gw):
+            return _FlakyClient(self.fake_mqtt_broker)
+
+        with patch.object(MQTTGateway, '_create_client', _flaky_create_client):
+            self.start_mqtt()
+            self.async_run_with_timeout(self.wait_for_connected(), timeout=10)
+
+        self.assertTrue(self.gateway.health)
+        # Log volume is bounded: each retry's delay widens instead of a
+        # fixed-rate warning every cycle for as long as the outage lasts.
+        warnings = [
+            record.getMessage() for record in self.log_records
+            if record.levelname == "WARNING" and "Simulated connect failure" in record.getMessage()
+        ]
+        self.assertEqual(len(warnings), 3)
+        self.assertIn("Reconnecting in 0.01s.", warnings[0])
+        self.assertIn("Reconnecting in 0.02s.", warnings[1])
+        self.assertIn("Reconnecting in 0.04s.", warnings[2])
+        # The successful connect resets the counter for the next outage.
+        self.assertEqual(self.gateway._reconnect_attempt, 0)
 
     def test_mqtt_publish_from_non_main_thread(self):
         self.start_mqtt()

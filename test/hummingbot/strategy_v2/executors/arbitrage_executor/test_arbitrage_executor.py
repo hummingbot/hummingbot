@@ -65,6 +65,21 @@ class TestArbitrageExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         self.assertEqual(self.executor.get_net_pnl_quote(), Decimal('98'))
         self.assertEqual(self.executor.get_net_pnl_pct(), Decimal('98'))
 
+    @patch.object(ArbitrageExecutor, "get_tx_cost_in_asset")
+    async def test_tx_cost_keeps_the_symbol_of_a_token_that_starts_with_w(self, tx_cost_mock):
+        # WLFI is not a wrapped token: the costs must be asked in the full symbol.
+        tx_cost_mock.return_value = Decimal("0")
+        self.executor.buying_market = ConnectorPair(connector_name='binance', trading_pair='WLFI-USDT')
+        await self.executor.update_tx_cost()
+        self.assertEqual(["WLFI", "WLFI"], [call.kwargs["asset"] for call in tx_cost_mock.call_args_list])
+
+    @patch.object(ArbitrageExecutor, "get_tx_cost_in_asset")
+    async def test_tx_cost_uses_the_asset_a_mapped_token_stands_for(self, tx_cost_mock):
+        tx_cost_mock.return_value = Decimal("0")
+        self.executor.buying_market = ConnectorPair(connector_name='binance', trading_pair='WETH-USDT')
+        await self.executor.update_tx_cost()
+        self.assertEqual(["ETH", "ETH"], [call.kwargs["asset"] for call in tx_cost_mock.call_args_list])
+
     @patch.object(ArbitrageExecutor, "get_resulting_price_for_amount")
     @patch.object(ArbitrageExecutor, "get_tx_cost_in_asset")
     async def test_control_task_not_started_not_profitable(self, tx_cost_mock, resulting_price_mock):

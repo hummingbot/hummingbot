@@ -453,7 +453,10 @@ class BitmartExchangeTests(AbstractExchangeConnectorTests.ExchangeConnectorTests
             callback: Optional[Callable] = lambda *args, **kwargs: None) -> str:
         url = web_utils.private_rest_url(CONSTANTS.GET_ORDER_DETAIL_PATH_URL)
         regex_url = re.compile(f"^{url}".replace(".", r"\.").replace("?", r"\?"))
-        mock_api.post(regex_url, status=401, callback=callback)
+        # GET_TRADE_DETAIL_PATH_URL ("order-trades") starts with this path too, so the fills request made by
+        # _update_orders_fills() also matches; repeat=True keeps the order-status request (made right after) from
+        # falling through to a real, unmocked connection.
+        mock_api.post(regex_url, status=401, callback=callback, repeat=True)
         return url
 
     def configure_partially_filled_order_status_response(

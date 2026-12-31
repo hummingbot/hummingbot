@@ -36,6 +36,7 @@ class ConfigCommandTest(IsolatedAsyncioWrapperTestCase):
         strategy_name = "some-strategy"
         self.app.trading_core.strategy_name = strategy_name
         self.app.client_config_map.commands_timeout.other_commands_timeout = Decimal("30.0")
+        self.app.client_config_map.global_token.equivalent_tokens = {"USD": "USDT"}
 
         strategy_config_map_mock = {
             "five": ConfigVar(key="five", prompt=""),
@@ -79,7 +80,7 @@ class ConfigCommandTest(IsolatedAsyncioWrapperTestCase):
                            "    | global_token                      |                      |\n"
                            "    | ∟ global_token_name               | USDT                 |\n"
                            "    | ∟ global_token_symbol             | $                    |\n"
-                           "    | ∟ usd_equivalent_tokens           | ['USD']              |\n"
+                           "    | ∟ equivalent_tokens               | {'USD': 'USDT'}      |\n"
                            "    | rate_limits_share_pct             | 100.0                |\n"
                            "    | commands_timeout                  |                      |\n"
                            "    | ∟ create_command_timeout          | 10.0                 |\n"

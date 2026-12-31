@@ -2,9 +2,9 @@
 Backtest bollinger_v2 directional trading strategy with optional chart output.
 
 Usage:
-    conda run -n hummingbot python scripts/backtest_bollinger_v2.py
-    conda run -n hummingbot python scripts/backtest_bollinger_v2.py --days 3 --chart
-    conda run -n hummingbot python scripts/backtest_bollinger_v2.py --chart --output backtest.html
+    uv run python scripts/backtest_bollinger_v2.py
+    uv run python scripts/backtest_bollinger_v2.py --days 3 --chart
+    uv run python scripts/backtest_bollinger_v2.py --chart --output backtest.html
 """
 import argparse
 import asyncio
@@ -14,14 +14,6 @@ import time
 
 # Ensure repo root is on the path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-
-# Patch broken optional dependency (injective proto mismatch)
-try:
-    from pyinjective.proto.injective.stream.v2 import query_pb2
-    if not hasattr(query_pb2, "OrderFailuresFilter"):
-        query_pb2.OrderFailuresFilter = type("OrderFailuresFilter", (), {})
-except ImportError:
-    pass
 
 from hummingbot.strategy_v2.backtesting.backtesting_engine_base import BacktestingEngineBase  # noqa: E402
 from hummingbot.strategy_v2.backtesting.backtesting_result import BacktestingResult  # noqa: E402

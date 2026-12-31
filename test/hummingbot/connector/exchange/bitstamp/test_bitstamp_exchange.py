@@ -417,7 +417,9 @@ class BitstampExchangeTests(AbstractExchangeConnectorTests.ExchangeConnectorTest
             callback: Optional[Callable] = lambda *args, **kwargs: None) -> str:
         url = web_utils.private_rest_url(CONSTANTS.ORDER_STATUS_URL)
         regex_url = re.compile(f"^{url}".replace(".", r"\.").replace("?", r"\?"))
-        mock_api.post(regex_url, status=401, callback=callback)
+        # ORDER_STATUS_URL serves both the fills request (_update_orders_fills) and the order-status request
+        # (_update_orders); repeat=True keeps the second request from falling through to a real connection.
+        mock_api.post(regex_url, status=401, callback=callback, repeat=True)
         return url
 
     def configure_partially_filled_order_status_response(
