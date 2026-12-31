@@ -69,6 +69,9 @@ dependencies = [
 # it directly, and it has no release compatible with every Python this project's requires-python
 # permits, which made dependency resolution unsatisfiable.)
 
+[project.optional-dependencies]
+satarb = ["x402[evm]==2.31.0"]
+
 [project.urls]
 Homepage = "https://github.com/hummingbot/hummingbot"
 
@@ -80,6 +83,7 @@ build = [
     "setuptools==80.8.0",
 ]
 dev = [
+    "x402[evm]==2.31.0", # exercise the optional SATARB script in CI
     {include-group = "build"},
     "autopep8",
     "coverage>=7.2.7",
