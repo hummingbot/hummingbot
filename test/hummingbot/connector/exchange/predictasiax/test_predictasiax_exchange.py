@@ -224,6 +224,27 @@ class PredictasiaxExchangeTests(IsolatedAsyncioWrapperTestCase):
                          [(f.token, f.amount) for f in pair_fill.fee.flat_fees])
 
     @aioresponses()
+    async def test_fills_with_all_other_outcomes_are_read_from_the_fills(self, mock_api):
+        mock_api.post(ORDERS_URL, body=json.dumps({"ok": True, "data": {
+            "ok": True, "status": "PARTIAL", "order_id": EXCHANGE_ORDER_ID, "resting_size": 4,
+            "fills": [{"maker_id": "m1", "size": 2, "price": "0.41", "trade_id": "t1"}],
+            "nway_mint_fills": [{"fill_size": 4, "parties": 3, "trade_ids": ["t2"]}],
+        }, "attribution": {}}))
+        row = {"order_id": EXCHANGE_ORDER_ID, "role": "taker"}
+        mock_api.get(FILLS_URL, body=env({"fills": [
+            {**row, "trade_id": "t2", "size": "4", "price": "0.4", "fee_usdt": "0.003"},
+            {**row, "trade_id": "t1", "size": "2", "price": "0.41", "fee_usdt": "0.001"},
+        ], "next_cursor": None}))
+        order = self._track(exchange_order_id=None)
+        await self.exchange._place_order_and_process_update(order)
+        await asyncio.sleep(0.01)
+        self.assertEqual(Decimal("6"), order.executed_amount_base)
+        self.assertEqual({"t1": Decimal("0.41"), "t2": Decimal("0.4")},
+                         {k: f.fill_price for k, f in order.order_fills.items()})
+        self.assertEqual([("USDT", Decimal("0.003"))],
+                         [(f.token, f.amount) for f in order.order_fills["t2"].fee.flat_fees])
+
+    @aioresponses()
     async def test_place_post_only_sell_on_no(self, mock_api):
         mock_api.post(ORDERS_URL, body=json.dumps({"ok": True, "data": {
             "ok": True, "status": "OPEN", "order_id": EXCHANGE_ORDER_ID}}))
@@ -255,9 +276,13 @@ class PredictasiaxExchangeTests(IsolatedAsyncioWrapperTestCase):
         self.assertEqual(("ioc", "0.4125"), (body["order_type"], body["price"]))
 
     def test_taker_price_bounds(self):
-        with patch.object(self.exchange, "get_price_for_volume", side_effect=Exception("no book")):
-            self.assertEqual(CONSTANTS.MAX_PRICE, self.exchange._taker_price(YES_PAIR, True, Decimal("1")))
-            self.assertEqual(CONSTANTS.MIN_PRICE, self.exchange._taker_price(YES_PAIR, False, Decimal("1")))
+        # no price, no order: a market order is never sent with a bound that lets it fill at any price
+        for no_price in ({"side_effect": Exception("no book")}, {"return_value": MagicMock(result_price=float("nan"))},
+                         {"return_value": MagicMock(result_price=0)}):
+            with patch.object(self.exchange, "get_price_for_volume", **no_price):
+                for is_buy in (True, False):
+                    with self.assertRaises(ValueError):
+                        self.exchange._taker_price(YES_PAIR, is_buy, Decimal("1"))
         with patch.object(self.exchange, "get_price_for_volume", return_value=MagicMock(result_price=0.33339)):
             self.assertEqual(Decimal("0.3333"), self.exchange._taker_price(YES_PAIR, False, Decimal("1")))
         with patch.object(self.exchange, "get_price_for_volume", return_value=MagicMock(result_price=1.5)):
@@ -377,6 +402,16 @@ class PredictasiaxExchangeTests(IsolatedAsyncioWrapperTestCase):
         with patch.object(self.exchange, "get_price_for_volume", return_value=MagicMock(result_price=0.09)):
             await self.exchange._create_order(TradeType.BUY, "PAXB23", YES_PAIR, Decimal("12"), OrderType.MARKET)
         self.assertEqual(("PAXB23", Decimal("0.0900")), placed[-1])
+        # without a price it is not sent, and the strategy is told that it failed
+        await asyncio.sleep(0.01)
+        failed = []
+        self.exchange._order_tracker._trigger_failure_event = lambda order, *a, **kw: failed.append(order.client_order_id)
+        sent = len(placed)
+        with patch.object(self.exchange, "get_price_for_volume", side_effect=Exception("no book")):
+            await self.exchange._create_order(TradeType.BUY, "PAXB24", YES_PAIR, Decimal("12"), OrderType.MARKET)
+        await asyncio.sleep(0.01)
+        self.assertEqual((sent, ["PAXB24"]), (len(placed), failed))
+        self.assertNotIn("PAXB24", self.exchange._order_tracker.active_orders)
 
     async def test_placement_report_with_final_state(self):
         order = self._track(client_id="PAXB7", order_type=OrderType.MARKET)

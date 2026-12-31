@@ -252,14 +252,18 @@ class PredictasiaxExchange(ExchangePyBase):
     # ----- orders -----
 
     def _taker_price(self, trading_pair: str, is_buy: bool, amount: Decimal) -> Decimal:
-        """Worst price needed to fill `amount` against the local book, as the bound of an ioc order."""
+        """
+        Worst price needed to fill `amount` against the local book, as the bound of an ioc order.
+        Without one the order is not sent: any other bound would let it fill at any price.
+        """
         try:
             result = self.get_price_for_volume(trading_pair, is_buy, amount)
             price = Decimal(str(result.result_price))
         except Exception:
             price = s_decimal_NaN
         if not price.is_finite() or price <= 0:
-            return CONSTANTS.MAX_PRICE if is_buy else CONSTANTS.MIN_PRICE
+            raise ValueError(f"No price for a market order of {amount} {trading_pair}: "
+                             f"the order book is not ready or has no price for that size")
         rounding = ROUND_CEILING if is_buy else ROUND_FLOOR
         price = price.quantize(CONSTANTS.TAKER_PRICE_QUANTUM, rounding=rounding)
         return min(max(price, CONSTANTS.MIN_PRICE), CONSTANTS.MAX_PRICE)
@@ -282,7 +286,17 @@ class PredictasiaxExchange(ExchangePyBase):
         if order_type is OrderType.MARKET and (price is None or not price.is_finite() or price <= 0):
             # The ioc bound a market order is sent with is the price its notional is checked at,
             # here and on the platform.
-            price = self._taker_price(trading_pair, trade_type is TradeType.BUY, amount)
+            try:
+                price = self._taker_price(trading_pair, trade_type is TradeType.BUY, amount)
+            except ValueError as e:
+                # Tracked and failed, as the base class does with an order it does not send, so that
+                # the strategy hears of it.
+                self.logger().warning(f"Order {order_id} is not sent. {e}")
+                self.start_tracking_order(
+                    order_id=order_id, exchange_order_id=None, trading_pair=trading_pair, trade_type=trade_type,
+                    price=s_decimal_NaN, amount=amount, order_type=order_type, **kwargs)
+                self._update_order_after_failure(order_id=order_id, trading_pair=trading_pair, exception=e)
+                return
         rule = self._trading_rules.get(trading_pair)
         if (rule is not None and trade_type is TradeType.SELL and rule.min_notional_size > s_decimal_0
                 and self._sells_whole_position(trading_pair, amount)):
@@ -357,6 +371,8 @@ class PredictasiaxExchange(ExchangePyBase):
             exchange_order_id = report.get("order_id")
         if not exchange_order_id and status == "DUPLICATE":
             exchange_order_id = await self._find_order_placed_earlier(order_id)
+        if exchange_order_id and report.get("nway_mint_fills"):
+            report = await self._with_listed_fills(str(exchange_order_id), report)
         if not exchange_order_id:
             raise IOError(f"Error submitting order {order_id}: no order id in {report}")
         self._placement_reports[order_id] = report
@@ -399,6 +415,21 @@ class PredictasiaxExchange(ExchangePyBase):
             trade_ids = [str(t) for t in report.get("trade_ids") or [] if t]
             report["fills"] = await self._arrival_fills(str(exchange_order_id), filled, trade_ids)
         return report
+
+    async def _with_listed_fills(self, exchange_order_id: str, report: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        In a market with several outcomes an order may also fill together with orders of all the other
+        outcomes. The placement report gives the size and trade ids of such fills without their price,
+        so all fills made on arrival are read from the account's fills instead.
+        """
+        parts = (report.get("fills") or []) + (report.get("mint_fills") or [])
+        together = report["nway_mint_fills"]
+        filled = (sum(Decimal(str(f.get("size") or 0)) for f in parts)
+                  + sum(Decimal(str(f.get("fill_size") or 0)) for f in together))
+        trade_ids = ([str(f["trade_id"]) for f in parts if f.get("trade_id")]
+                     + [str(t) for f in together for t in f.get("trade_ids") or [] if t])
+        fills = await self._arrival_fills(exchange_order_id, filled, trade_ids)
+        return {**report, "fills": fills, "mint_fills": []}
 
     async def _arrival_fills(self, exchange_order_id: str, filled: Decimal,
                              trade_ids: Optional[List[str]] = None) -> List[Dict[str, Any]]:
