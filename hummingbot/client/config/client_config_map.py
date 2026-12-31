@@ -4,7 +4,7 @@ import re
 from abc import ABC, abstractmethod
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Optional, Union
 
 from pydantic import ConfigDict, Field, SecretStr, field_validator, model_validator
 from tabulate import tabulate_formats
@@ -356,6 +356,14 @@ class GatewayConfigMap(BaseClientModel):
         default=Decimal("60"),
         gt=Decimal("0"),
         json_schema_extra={"prompt": lambda cm: "Gateway API request timeout (in seconds)"},
+    )
+    # Optional wallet pin: when set, Gateway connectors for this bot use this wallet
+    # instead of the chain's default wallet. Left blank the behaviour is unchanged.
+    gateway_wallet_address: Optional[str] = Field(
+        default=None,
+        json_schema_extra={
+            "prompt": lambda cm: "Wallet address this bot must use on Gateway (blank = default wallet)"
+        },
     )
 
     model_config = ConfigDict(title="gateway")

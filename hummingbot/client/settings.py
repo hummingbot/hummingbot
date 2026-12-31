@@ -164,6 +164,11 @@ class ConnectorSetting(NamedTuple):
             # Connector will handle chain, network, and wallet internally
             params.update(connector_name=self.name)
             params.update(gateway_config=gateway_config)
+            # An explicitly pinned wallet is forwarded as the connector's `address`
+            # (GatewayBase treats None as "use the chain's default wallet").
+            wallet_address = getattr(gateway_config, "gateway_wallet_address", None)
+            if wallet_address:
+                params["address"] = wallet_address
         elif not self.is_sub_domain:
             params = api_keys
         else:
