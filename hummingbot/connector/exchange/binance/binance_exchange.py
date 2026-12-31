@@ -456,6 +456,10 @@ class BinanceExchange(ExchangePyBase):
                             ))
                         self.logger().info(f"Recreating missing trade in TradeFill: {trade}")
 
+    @property
+    def _can_recover_unknown_order_creation(self) -> bool:
+        return True
+
     async def _all_trade_updates_for_order(self, order: InFlightOrder) -> List[TradeUpdate]:
         trade_updates = []
 
