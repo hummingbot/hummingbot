@@ -467,7 +467,7 @@ class KucoinPerpetualDerivativeTests(AbstractPerpetualDerivativeTests.PerpetualD
                     "markPrice": 8058.27,
                     "positionQty": float(self.target_funding_payment_payment_amount / self.target_funding_payment_funding_rate),
                     "positionCost": -0.001241,
-                    "funding": -0.00000464,
+                    "funding": float(self.target_funding_payment_payment_amount),
                     "settleCurrency": self.base_asset,
                 }]
         }
