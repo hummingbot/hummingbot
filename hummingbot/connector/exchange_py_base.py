@@ -256,11 +256,17 @@ class ExchangePyBase(ExchangeBase, ABC):
             return True  # includes the get_exchange_order_id() timeout; the order may never have been created
         return not self._is_transient_request_error(request_exception=error)
 
+    @property
+    def _can_recover_unknown_order_creation(self) -> bool:
+        """Override to True once status polling can find an order by client order id."""
+        return False
+
     CREATION_RESULT_UNKNOWN_HTTP_STATUS_PATTERN = re.compile(r"HTTP status is 5\d\d\b")
 
     def _is_order_creation_result_unknown(self, exception: Exception) -> bool:
         """True when the exchange may have accepted the order even though the request raised."""
-        return (isinstance(exception, (asyncio.TimeoutError, aiohttp.ServerDisconnectedError))
+        unknown_types = (asyncio.TimeoutError, aiohttp.ServerDisconnectedError, aiohttp.ClientPayloadError)
+        return (isinstance(exception, unknown_types)
                 or self.CREATION_RESULT_UNKNOWN_HTTP_STATUS_PATTERN.search(str(exception)) is not None)
 
     def _is_post_only_rejection_error(self, order_type: OrderType, exception: Exception) -> bool:
@@ -518,7 +524,8 @@ class ExchangePyBase(ExchangeBase, ABC):
         except asyncio.CancelledError:
             raise
         except Exception as ex:
-            if self._is_order_creation_result_unknown(exception=ex):
+            if (self._can_recover_unknown_order_creation
+                    and self._is_order_creation_result_unknown(exception=ex)):
                 self.logger().warning(
                     f"Creation of order {order_id} returned a transient error ({ex}). Its state on the exchange "
                     f"is unknown, so it stays pending until a status update confirms or rejects it."
@@ -1104,6 +1111,9 @@ class ExchangePyBase(ExchangeBase, ABC):
         for order in orders:
             try:
                 order_update = await self._request_order_status(tracked_order=order)
+                if order.exchange_order_id is None and order_update.exchange_order_id is not None:
+                    order.update_exchange_order_id(order_update.exchange_order_id)
+                    await self._update_orders_fills(orders=[order])
                 self._order_tracker.process_order_update(order_update)
             except asyncio.CancelledError:
                 raise

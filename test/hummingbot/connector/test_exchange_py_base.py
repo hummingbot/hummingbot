@@ -9,7 +9,7 @@ import aiohttp
 from hummingbot.connector.exchange_py_base import ExchangePyBase
 from hummingbot.connector.trading_rule import TradingRule
 from hummingbot.core.data_type.common import OrderType, TradeType
-from hummingbot.core.data_type.in_flight_order import InFlightOrder, OrderState, TradeUpdate
+from hummingbot.core.data_type.in_flight_order import InFlightOrder, OrderState, OrderUpdate, TradeUpdate
 from hummingbot.core.data_type.trade_fee import AddedToCostTradeFee
 from hummingbot.core.web_assistant.web_assistants_factory import WebAssistantsFactory
 
@@ -30,6 +30,13 @@ class MockExchangePyBase(ExchangePyBase):
 
     place_cancel_exception: Optional[Exception] = None
     place_order_exception: Optional[Exception] = None
+    order_status_update: Optional[OrderUpdate] = None
+    trade_updates: Optional[List[TradeUpdate]] = None
+    recovers_unknown_order_creation: bool = True
+
+    @property
+    def _can_recover_unknown_order_creation(self) -> bool:
+        return self.recovers_unknown_order_creation
 
     @property
     def name(self) -> str:
@@ -123,10 +130,14 @@ class MockExchangePyBase(ExchangePyBase):
         raise NotImplementedError
 
     async def _all_trade_updates_for_order(self, order: InFlightOrder) -> List[TradeUpdate]:
-        return []
+        if order.exchange_order_id is None:
+            return []
+        return list(self.trade_updates or [])
 
     async def _request_order_status(self, tracked_order: InFlightOrder):
-        raise NotImplementedError
+        if self.order_status_update is None:
+            raise NotImplementedError
+        return self.order_status_update
 
     def _create_web_assistants_factory(self) -> WebAssistantsFactory:
         return MagicMock()
@@ -358,3 +369,55 @@ class ExchangePyBaseCreateOrderTransientErrorTest(unittest.TestCase):
         order = self._create_order_with_error(IOError("Error executing request POST /order. HTTP status is 400."))
         self.assertEqual(OrderState.FAILED, order.current_state)
         self.assertNotIn(order.client_order_id, self.exchange._order_tracker.active_orders)
+
+    def _recovered_status(self, order: InFlightOrder, state: OrderState) -> OrderUpdate:
+        return OrderUpdate(
+            client_order_id=order.client_order_id,
+            exchange_order_id="someExchangeOrderId",
+            trading_pair="COINALPHA-HBOT",
+            update_timestamp=1640000001.0,
+            new_state=state,
+        )
+
+    def test_recovered_open_order_gets_exchange_id(self):
+        order = self._create_order_with_error(asyncio.TimeoutError())
+        self.exchange.order_status_update = self._recovered_status(order, OrderState.OPEN)
+
+        self.async_run_with_timeout(self.exchange._update_order_status())
+        self.async_run_with_timeout(asyncio.sleep(0.1))
+
+        self.assertEqual(OrderState.OPEN, order.current_state)
+        self.assertEqual("someExchangeOrderId", order.exchange_order_id)
+
+    def test_recovered_filled_order_records_fills_before_completing(self):
+        self.exchange._order_tracker.TRADE_FILLS_WAIT_TIMEOUT = 0.05
+        order = self._create_order_with_error(asyncio.TimeoutError())
+        self.exchange.order_status_update = self._recovered_status(order, OrderState.FILLED)
+        self.exchange.trade_updates = [TradeUpdate(
+            trade_id="someTradeId",
+            client_order_id=order.client_order_id,
+            exchange_order_id="someExchangeOrderId",
+            trading_pair="COINALPHA-HBOT",
+            fill_timestamp=1640000001.0,
+            fill_price=Decimal("10"),
+            fill_base_amount=Decimal("1"),
+            fill_quote_amount=Decimal("10"),
+            fee=AddedToCostTradeFee(),
+        )]
+
+        self.async_run_with_timeout(self.exchange._update_order_status())
+        self.async_run_with_timeout(asyncio.sleep(0.2))
+
+        self.assertEqual(OrderState.FILLED, order.current_state)
+        self.assertEqual(Decimal("1"), order.executed_amount_base)
+
+    def test_timeout_on_create_fails_order_when_connector_has_not_opted_in(self):
+        self.exchange.recovers_unknown_order_creation = False
+        order = self._create_order_with_error(asyncio.TimeoutError())
+        self.assertEqual(OrderState.FAILED, order.current_state)
+        self.assertNotIn(order.client_order_id, self.exchange._order_tracker.active_orders)
+
+    def test_incomplete_response_on_create_keeps_order_pending(self):
+        order = self._create_order_with_error(aiohttp.ClientPayloadError("Response payload is not completed"))
+        self.assertEqual(OrderState.PENDING_CREATE, order.current_state)
+        self.assertIn(order.client_order_id, self.exchange._order_tracker.active_orders)
