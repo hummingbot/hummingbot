@@ -73,6 +73,7 @@ class DerivePerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
             mark_price=Decimal(str(data["M"])),
             next_funding_utc_timestamp=self._next_funding_time(),
             rate=Decimal(str(data["f"])),
+            funding_interval_hours=CONSTANTS.FUNDING_INTERVAL_SECONDS // 3600,
         )
         return funding_info
 

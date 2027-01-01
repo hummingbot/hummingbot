@@ -405,8 +405,30 @@ class BackpackPerpetualAPIOrderBookDataSourceUnitTests(IsolatedAsyncioWrapperTes
 
         self.assertEqual(1027024, msg.update_id)
 
-    @aioresponses()
-    async def test_get_funding_info(self, mock_api):
+    def _market(self, market_type: str, **overrides):
+        # A row of the markets list. The spot market of a pair maps to the same trading pair as its perpetual.
+        symbol = self.ex_trading_pair if market_type == "PERP" else f"{self.base_asset}_{self.quote_asset}"
+        market = {
+            "symbol": symbol,
+            "baseSymbol": self.base_asset,
+            "quoteSymbol": self.quote_asset,
+            "marketType": market_type,
+            "visible": True,
+            "filters": {
+                "price": {"tickSize": "0.01"},
+                "quantity": {"minQuantity": "0.01", "stepSize": "0.01"},
+            },
+            "fundingInterval": 3600000,
+        }
+        market.update(overrides)
+        return market
+
+    def _mock_markets(self, mock_api, markets):
+        url = web_utils.public_rest_url(path_url=CONSTANTS.EXCHANGE_INFO_PATH_URL, domain=self.domain)
+        regex_url = re.compile(f"^{url}".replace(".", r"\.").replace("?", r"\?"))
+        mock_api.get(regex_url, body=json.dumps(markets))
+
+    def _mock_mark_prices(self, mock_api):
         url = web_utils.public_rest_url(path_url=CONSTANTS.MARK_PRICE_PATH_URL, domain=self.domain)
         regex_url = re.compile(f"^{url}".replace(".", r"\.").replace("?", r"\?"))
 
@@ -422,6 +444,11 @@ class BackpackPerpetualAPIOrderBookDataSourceUnitTests(IsolatedAsyncioWrapperTes
 
         mock_api.get(regex_url, body=json.dumps(funding_resp))
 
+    @aioresponses()
+    async def test_get_funding_info(self, mock_api):
+        self._mock_mark_prices(mock_api)
+        self._mock_markets(mock_api, [self._market("PERP", fundingInterval=3600000)])
+
         funding_info: FundingInfo = await self.data_source.get_funding_info(self.trading_pair)
 
         self.assertEqual(self.trading_pair, funding_info.trading_pair)
@@ -429,6 +456,64 @@ class BackpackPerpetualAPIOrderBookDataSourceUnitTests(IsolatedAsyncioWrapperTes
         self.assertEqual(Decimal("50001.50"), funding_info.mark_price)
         self.assertEqual(1234567890, funding_info.next_funding_utc_timestamp)
         self.assertEqual(Decimal("0.0001"), funding_info.rate)
+        self.assertEqual(1, funding_info.funding_interval_hours)
+
+    @aioresponses()
+    async def test_get_funding_info_reads_the_funding_interval_of_the_market(self, mock_api):
+        # fundingInterval is in milliseconds, and null or absent for some markets
+        market_without_interval = self._market("PERP")
+        del market_without_interval["fundingInterval"]
+        cases = (
+            (self._market("PERP", fundingInterval=3600000), 1),
+            (self._market("PERP", fundingInterval=28800000), 8),
+            (self._market("PERP", fundingInterval=None), None),
+            (market_without_interval, None),
+        )
+
+        for market, expected_hours in cases:
+            with self.subTest(funding_interval=market.get("fundingInterval", "missing")):
+                # The trading-rules poll has stored the interval. The markets list is not mocked, so requesting it
+                # again would fail the test.
+                await self.connector._format_trading_rules([market])
+                self._mock_mark_prices(mock_api)
+
+                funding_info: FundingInfo = await self.data_source.get_funding_info(self.trading_pair)
+
+                self.assertEqual(expected_hours, funding_info.funding_interval_hours)
+
+    @aioresponses()
+    async def test_get_funding_info_ignores_the_funding_interval_of_the_spot_market(self, mock_api):
+        spot_market = self._market("SPOT", fundingInterval=28800000)
+        perp_market = self._market("PERP", fundingInterval=3600000)
+
+        for markets in ([spot_market, perp_market], [perp_market, spot_market]):
+            with self.subTest(order=[market["marketType"] for market in markets]):
+                await self.connector._format_trading_rules(markets)
+                self._mock_mark_prices(mock_api)
+
+                funding_info: FundingInfo = await self.data_source.get_funding_info(self.trading_pair)
+
+                self.assertEqual(1, funding_info.funding_interval_hours)
+
+    @aioresponses()
+    async def test_get_funding_info_requests_the_markets_only_when_they_were_not_polled_yet(self, mock_api):
+        self._mock_mark_prices(mock_api)
+        self._mock_markets(
+            mock_api,
+            [self._market("PERP", fundingInterval=3600000), self._market("SPOT", fundingInterval=28800000)],
+        )
+
+        funding_info: FundingInfo = await self.data_source.get_funding_info(self.trading_pair)
+
+        self.assertEqual(1, funding_info.funding_interval_hours)
+
+        # The interval is stored now. The markets list is not mocked a second time, so requesting it again would
+        # fail the test.
+        self._mock_mark_prices(mock_api)
+
+        funding_info = await self.data_source.get_funding_info(self.trading_pair)
+
+        self.assertEqual(1, funding_info.funding_interval_hours)
 
     # Dynamic subscription tests
 

@@ -471,6 +471,28 @@ class DeriveAPIOrderBookDataSourceTests(IsolatedAsyncioWrapperTestCase):
         self.assertEqual(Decimal(str(msg_result["result"]["I"])), funding_info.index_price)
         self.assertEqual(Decimal(str(msg_result["result"]["M"])), funding_info.mark_price)
 
+    @aioresponses()
+    async def test_funding_interval_is_one_hour_and_is_kept_after_a_websocket_update(self, mock_api):
+        endpoint = CONSTANTS.TICKER_PRICE_CHANGE_PATH_URL
+        url = web_utils.public_rest_url(endpoint)
+        regex_url = re.compile(f"^{url}".replace(".", r"\.").replace("?", r"\?") + ".*")
+        mock_api.post(regex_url, body=json.dumps(self.get_funding_info_rest_msg()))
+
+        funding_info: FundingInfo = await self.data_source.get_funding_info(self.trading_pair)
+
+        self.assertEqual(1, funding_info.funding_interval_hours)
+
+        # the ticker stream does not carry the interval
+        await self._simulate_trading_rules_initialized()
+        ws_message = self.get_ws_funding_info_msg()
+        ws_message["params"]["data"]["instrument_ticker"]["f"] = "0.00002"
+        output_queue = asyncio.Queue()
+        await self.data_source._parse_funding_info_message(ws_message, output_queue)
+        funding_info.update(output_queue.get_nowait())
+
+        self.assertEqual(Decimal("0.00002"), funding_info.rate)
+        self.assertEqual(1, funding_info.funding_interval_hours)
+
     async def _simulate_trading_rules_initialized(self):
         mocked_response = self.get_trading_rule_rest_msg()
         self.connector._initialize_trading_pair_symbols_from_exchange_info(mocked_response)

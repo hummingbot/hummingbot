@@ -173,6 +173,7 @@ class PacificaPerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
             mark_price=Decimal(price_info["mark"]),
             next_funding_utc_timestamp=int((time.time() // 3600 + 1) * 3600),
             rate=Decimal(price_info["funding"]),
+            funding_interval_hours=CONSTANTS.FUNDING_INTERVAL_SECONDS // 3600,
         )
 
     async def _connected_websocket_assistant(self) -> WSAssistant:

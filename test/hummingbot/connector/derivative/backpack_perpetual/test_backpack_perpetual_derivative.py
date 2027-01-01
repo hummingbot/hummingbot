@@ -20,6 +20,7 @@ from hummingbot.connector.derivative.backpack_perpetual.backpack_perpetual_deriv
 from hummingbot.connector.test_support.network_mocking_assistant import NetworkMockingAssistant
 from hummingbot.connector.trading_rule import TradingRule
 from hummingbot.core.data_type.common import OrderType, PositionAction, PositionMode, TradeType
+from hummingbot.core.data_type.funding_info import FundingInfo
 from hummingbot.core.data_type.in_flight_order import InFlightOrder, OrderState
 from hummingbot.core.data_type.trade_fee import AddedToCostTradeFee, TokenAmount
 from hummingbot.core.event.event_logger import EventLogger
@@ -434,6 +435,54 @@ class BackpackPerpetualDerivativeUnitTest(IsolatedAsyncioWrapperTestCase):
         self.assertEqual(Decimal(str(min_order_size)), trading_rule.min_order_size)
         self.assertEqual(Decimal(str(min_price_increment)), trading_rule.min_price_increment)
         self.assertEqual(Decimal(str(min_base_amount_increment)), trading_rule.min_base_amount_increment)
+
+    async def test_trading_rules_update_refreshes_a_changed_funding_interval(self):
+        # The interval is read when the funding info is initialised and the markPrice stream does not carry it, so
+        # a market the exchange moves to another interval is picked up from the periodic markets poll.
+        funding_info = FundingInfo(
+            trading_pair=self.trading_pair,
+            index_price=Decimal("50000"),
+            mark_price=Decimal("50001.5"),
+            next_funding_utc_timestamp=1234567890,
+            rate=Decimal("0.0001"),
+            funding_interval_hours=8,
+        )
+        self.exchange._perpetual_trading.initialize_funding_info(funding_info)
+        funding_info_stream = self.exchange._perpetual_trading.funding_info_stream
+
+        for funding_interval_ms, expected_hours in ((3600000, 1), (14400000, 4), (28800000, 8)):
+            with self.subTest(funding_interval_ms=funding_interval_ms):
+                markets = self._get_exchange_info_mock_response()
+                markets[0]["fundingInterval"] = funding_interval_ms
+
+                rules = await self.exchange._format_trading_rules(markets)
+
+                self.assertEqual(1, len(rules))
+                self.assertEqual(1, funding_info_stream.qsize())
+                funding_info_update = funding_info_stream.get_nowait()
+                self.assertEqual(self.trading_pair, funding_info_update.trading_pair)
+                funding_info.update(funding_info_update)
+                self.assertEqual(
+                    expected_hours, self.exchange.get_funding_info(self.trading_pair).funding_interval_hours
+                )
+                # nothing else in the funding info is touched by the refresh
+                self.assertEqual(Decimal("0.0001"), funding_info.rate)
+                self.assertEqual(1234567890, funding_info.next_funding_utc_timestamp)
+
+    async def test_trading_rules_update_only_refreshes_the_funding_interval_it_is_given(self):
+        # the traded market reports no interval (fundingInterval is null in the mock)
+        markets = self._get_exchange_info_mock_response()
+        # a market this connector does not trade
+        other_market = self._get_exchange_info_mock_response()[0]
+        other_market.update(
+            {"symbol": "ETH_USDC_PERP", "baseSymbol": "ETH", "quoteSymbol": "USDC", "fundingInterval": 3600000}
+        )
+        markets.append(other_market)
+
+        rules = await self.exchange._format_trading_rules(markets)
+
+        self.assertEqual(2, len(rules))
+        self.assertEqual(0, self.exchange._perpetual_trading.funding_info_stream.qsize())
 
     async def test_buy_order_fill_event_takes_fee_from_update_event(self):
         self.exchange.start_tracking_order(

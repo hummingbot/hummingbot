@@ -51,11 +51,14 @@ class BackpackPerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
             path_url=CONSTANTS.MARK_PRICE_PATH_URL,
             params=params,
             throttler_limit_id=CONSTANTS.MARK_PRICE_PATH_URL)
+        # "fundingRate" covers the funding interval of the market, which only the markets list reports
+        funding_interval_hours = await self._connector.funding_interval_hours(trading_pair=trading_pair)
         return FundingInfo(trading_pair=trading_pair,
                            index_price=Decimal(data[0]["indexPrice"]),
                            mark_price=Decimal(data[0]["markPrice"]),
                            next_funding_utc_timestamp=data[0]["nextFundingTimestamp"] * 1e-3,
-                           rate=Decimal(data[0]["fundingRate"]))
+                           rate=Decimal(data[0]["fundingRate"]),
+                           funding_interval_hours=funding_interval_hours)
 
     async def _request_order_book_snapshot(self, trading_pair: str) -> Dict[str, Any]:
         """
