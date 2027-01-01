@@ -226,7 +226,8 @@ class LPRebalancer(ControllerBase):
 
         # Order executor tracking (for autoswap feature)
         self._swap_executor_id: Optional[str] = None
-        self._pending_swap_side: Optional[TradeType] = None  # LP side to create after swap completes
+        self._pending_swap_side: Optional[TradeType] = None
+        self._autoswap_insufficient_balance: bool = False  # LP side to create after swap completes
 
         # Track if initial position has been created (after that, always use side 1 or 2)
         self._initial_position_created: bool = False
@@ -289,6 +290,7 @@ class LPRebalancer(ControllerBase):
         Returns OrderExecutorConfig if swap is needed, None otherwise.
         Uses network's configured swapProvider via Gateway connector.
         """
+        self._autoswap_insufficient_balance = False
         if not self.config.autoswap:
             return None
 
@@ -369,6 +371,7 @@ class LPRebalancer(ControllerBase):
                     f"Autoswap: insufficient quote surplus ({quote_surplus:.6f}, "
                     f"balance={quote_balance:.6f}, reserved={quote_balance - quote_surplus:.6f}) to buy {swap_amount:.6f} base"
                 )
+                self._autoswap_insufficient_balance = True
                 return None
 
         elif quote_deficit > 0 and base_deficit <= 0:
@@ -392,6 +395,7 @@ class LPRebalancer(ControllerBase):
                     f"Autoswap: insufficient base surplus ({base_surplus:.6f}, "
                     f"balance={base_balance:.6f}, reserved={base_balance - base_surplus:.6f}) to sell for {quote_deficit:.6f} quote"
                 )
+                self._autoswap_insufficient_balance = True
                 return None
 
         elif base_deficit > 0 and quote_deficit > 0:
@@ -400,6 +404,7 @@ class LPRebalancer(ControllerBase):
                 f"Autoswap: cannot swap - both tokens in deficit (side=RANGE). "
                 f"Total deficit: {total_deficit_quote:.2f} {self._quote_token}"
             )
+            self._autoswap_insufficient_balance = True
             return None
 
         # No swap needed
@@ -671,6 +676,11 @@ class LPRebalancer(ControllerBase):
                         controller_id=self.config.id,
                         executor_config=swap_config
                     ))
+                    return actions
+                elif self._autoswap_insufficient_balance:
+                    self.logger().warning(
+                        "Autoswap: skipping LP position creation due to insufficient balance/surplus"
+                    )
                     return actions
                 else:
                     self.logger().info("Autoswap: no swap needed, balances sufficient")

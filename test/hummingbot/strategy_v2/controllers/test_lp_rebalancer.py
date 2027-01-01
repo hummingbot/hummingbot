@@ -48,6 +48,7 @@ def make_rebalancer(
     controller._swap_pending = False
     controller._swap_executor_id = None
     controller._pending_swap_side = None
+    controller._autoswap_insufficient_balance = False
     controller._current_executor_id = None
     controller.executors_info = []
 
@@ -183,3 +184,20 @@ class TestLPRebalancerAutoswapAndState(TestCase):
         self.assertIsNone(controller._last_closed_quote_amount)
         self.assertIsNone(controller._last_closed_base_fee)
         self.assertIsNone(controller._last_closed_quote_fee)
+
+    def test_determine_executor_actions_skips_lp_when_autoswap_surplus_insufficient(self):
+        controller = make_rebalancer(base_balance=Decimal("0.5"), quote_balance=Decimal("130"))
+        controller._pool_price = Decimal("100")
+        controller.config.side = TradeType.RANGE
+        controller.active_executor = MagicMock(return_value=None)
+        controller.is_tracked_executor_terminated = MagicMock(return_value=True)
+        controller.get_tracked_executor = MagicMock(return_value=None)
+        controller._is_price_within_limits = MagicMock(return_value=True)
+        controller._calculate_amounts = MagicMock(return_value=(Decimal("1"), Decimal("100")))
+        controller._create_executor_config = MagicMock()
+
+        actions = controller.determine_executor_actions()
+
+        self.assertEqual(actions, [])
+        self.assertTrue(controller._autoswap_insufficient_balance)
+        controller._create_executor_config.assert_not_called()
