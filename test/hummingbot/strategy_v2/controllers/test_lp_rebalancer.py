@@ -25,7 +25,7 @@ def make_rebalancer(
     controller.config.id = "lp-rebalancer-test"
     controller.config.connector_name = "solana-mainnet-beta"
     controller.config.trading_pair = "SOL-USDC"
-    controller.config.auto_swap = True
+    controller.config.autoswap = True
     controller.config.swap_buffer_pct = swap_buffer_pct
     controller.config.total_amount_quote = Decimal("200")
     controller.config.position_width_pct = Decimal("10")
@@ -161,7 +161,17 @@ class TestLPRebalancerAutoswapAndState(TestCase):
         controller.is_swap_executor_done = MagicMock(return_value=True)
         controller.get_swap_executor = MagicMock(return_value=swap_info)
         controller._trigger_balance_update = MagicMock()
-        lp_cfg = MagicMock(spec=LPExecutorConfig)
+        lp_cfg = LPExecutorConfig(
+            timestamp=1700000000.0,
+            connector_name="solana-mainnet-beta",
+            trading_pair="SOL-USDC",
+            pool_address="pool-address",
+            lower_price=Decimal("95"),
+            upper_price=Decimal("105"),
+            base_amount=Decimal("1"),
+            quote_amount=Decimal("100"),
+            side=1,
+        )
         controller._create_executor_config = MagicMock(return_value=lp_cfg)
 
         actions = controller.determine_executor_actions()
