@@ -28,6 +28,43 @@ class LighterPerpetualAPIOrderBookDataSourceTests(TestCase):
         super().setUp()
         self.data_source = LighterPerpetualAPIOrderBookDataSource.__new__(LighterPerpetualAPIOrderBookDataSource)
 
+    @staticmethod
+    def _funding_rates_response():
+        # Shape and order of the live /api/v1/funding-rates response: one row per venue for the market, binance first
+        return {
+            "code": 200,
+            "funding_rates": [
+                {"market_id": 1, "exchange": "binance", "symbol": "BTC", "rate": -0.00004043},
+                {"market_id": 1, "exchange": "bybit", "symbol": "BTC", "rate": -0.00005861},
+                {"market_id": 1, "exchange": "hyperliquid", "symbol": "BTC", "rate": 0.0001},
+                {"market_id": 1, "exchange": "lighter", "symbol": "BTC", "rate": 0.000096},
+            ],
+        }
+
+    @staticmethod
+    def _funding_info_from_rest(response):
+        market = SimpleNamespace(market_id=1, raw_info={"mark_price": "49318.3", "index_price": "49337.1"})
+        connector = SimpleNamespace(
+            market_info_for_trading_pair=MagicMock(return_value=market),
+            _api_get=AsyncMock(return_value=response),
+        )
+        data_source = LighterPerpetualAPIOrderBookDataSource(["BTC-USDC"], connector, SimpleNamespace())
+
+        return asyncio.run(data_source.get_funding_info("BTC-USDC"))
+
+    def _funding_info_update_from_market_stats(self, market_stats):
+        market = SimpleNamespace(trading_pair="BTC-USDC")
+        self.data_source._connector = SimpleNamespace(market_info_for_market_id=lambda market_id: market)
+        queue = asyncio.Queue()
+
+        asyncio.run(
+            self.data_source._parse_funding_info_message(
+                {"channel": "market_stats:1", "market_stats": market_stats, "type": "update/market_stats"}, queue
+            )
+        )
+
+        return queue.get_nowait()
+
     def test_init_sets_dependencies(self):
         connector = SimpleNamespace()
         api_factory = SimpleNamespace()
@@ -69,7 +106,8 @@ class LighterPerpetualAPIOrderBookDataSourceTests(TestCase):
         self.assertEqual("ETH-USD", funding_info.trading_pair)
         self.assertEqual(Decimal("2500"), funding_info.index_price)
         self.assertEqual(Decimal("2501"), funding_info.mark_price)
-        self.assertEqual(Decimal("0.0002"), funding_info.rate)
+        # the response quotes 0.0002 per 8 hours
+        self.assertEqual(Decimal("0.000025"), funding_info.rate)
         self.assertEqual(123, funding_info.next_funding_utc_timestamp)
 
     def test_request_order_book_snapshot_uses_market_id(self):
@@ -178,6 +216,19 @@ class LighterPerpetualAPIOrderBookDataSourceTests(TestCase):
 
         self.assertEqual(Decimal("0"), rate)
 
+    def test_funding_rate_from_response_uses_the_lighter_row_when_other_exchanges_report_the_market(self):
+        rate = self.data_source._funding_rate_from_response(response=self._funding_rates_response(), market_id=1)
+
+        self.assertEqual(Decimal("0.000096"), rate)
+
+    def test_funding_rate_from_response_returns_zero_when_only_other_exchanges_report_the_market(self):
+        response = self._funding_rates_response()
+        response["funding_rates"] = [row for row in response["funding_rates"] if row["exchange"] != "lighter"]
+
+        rate = self.data_source._funding_rate_from_response(response=response, market_id=1)
+
+        self.assertEqual(Decimal("0"), rate)
+
     @patch("hummingbot.connector.derivative.lighter_perpetual.lighter_perpetual_api_order_book_data_source.time.time")
     def test_next_funding_utc_timestamp(self, time_mock):
         time_mock.return_value = 1724979600  # 2024-08-30 01:00:00 UTC
@@ -282,8 +333,45 @@ class LighterPerpetualAPIOrderBookDataSourceTests(TestCase):
         self.assertEqual("ETH-USD", update.trading_pair)
         self.assertEqual(Decimal("2500"), update.index_price)
         self.assertEqual(Decimal("2499"), update.mark_price)
-        self.assertEqual(Decimal("0.0003"), update.rate)
+        # market_stats quotes 0.0003% per hour
+        self.assertEqual(Decimal("0.000003"), update.rate)
         self.assertEqual(1724983200, update.next_funding_utc_timestamp)
+
+    def test_parse_funding_info_message_converts_the_percentage_rate_to_a_fraction(self):
+        # market_stats quotes "0.0012" for 0.0012% per hour. Each key the parser can read the rate from is converted
+        # once, including the fallback taken when current_funding_rate is null.
+        payloads = (
+            {"market_id": 1, "current_funding_rate": "0.0012", "funding_rate": "0.0009"},
+            {"market_id": 1, "rate": "0.0012"},
+            {"market_id": 1, "funding_rate": "0.0012"},
+            {"market_id": 1, "current_funding_rate": None, "funding_rate": "0.0012"},
+        )
+
+        for market_stats in payloads:
+            with self.subTest(market_stats=market_stats):
+                update = self._funding_info_update_from_market_stats(market_stats)
+
+                self.assertEqual(Decimal("0.000012"), update.rate)
+
+    def test_rest_and_websocket_report_the_same_funding_rate(self):
+        # 0.000096 per 8 hours (REST) and 0.0012% per hour (websocket) are the same rate: 0.000012 per hour
+        funding_info = self._funding_info_from_rest(self._funding_rates_response())
+        update = self._funding_info_update_from_market_stats({"market_id": 1, "current_funding_rate": "0.0012"})
+
+        self.assertEqual(Decimal("0.000012"), funding_info.rate)
+        self.assertEqual(funding_info.rate, update.rate)
+
+    def test_funding_interval_is_one_hour_and_is_kept_after_a_websocket_update(self):
+        funding_info = self._funding_info_from_rest(self._funding_rates_response())
+
+        self.assertEqual(1, funding_info.funding_interval_hours)
+
+        funding_info.update(
+            self._funding_info_update_from_market_stats({"market_id": 1, "current_funding_rate": "0.0024"})
+        )
+
+        self.assertEqual(Decimal("0.000024"), funding_info.rate)
+        self.assertEqual(1, funding_info.funding_interval_hours)
 
     def test_parse_funding_info_message_ignores_missing_or_invalid_market_id(self):
         queue = asyncio.Queue()
