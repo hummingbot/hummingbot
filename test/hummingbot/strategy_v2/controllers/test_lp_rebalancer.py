@@ -164,6 +164,7 @@ class TestLPRebalancerAutoswapAndState(TestCase):
         lp_cfg = LPExecutorConfig(
             timestamp=1700000000.0,
             connector_name="solana-mainnet-beta",
+            lp_provider="meteora/clmm",
             trading_pair="SOL-USDC",
             pool_address="pool-address",
             lower_price=Decimal("95"),
