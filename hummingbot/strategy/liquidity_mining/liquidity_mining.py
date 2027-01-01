@@ -8,11 +8,9 @@ import numpy as np
 import pandas as pd
 
 from hummingbot.connector.exchange_base import ExchangeBase
-from hummingbot.connector.parrot import get_campaign_summary
 from hummingbot.core.clock import Clock
 from hummingbot.core.data_type.common import OrderType, TradeType
 from hummingbot.core.data_type.limit_order import LimitOrder
-from hummingbot.core.rate_oracle.rate_oracle import RateOracle
 from hummingbot.core.utils.estimate_fee import build_trade_fee
 from hummingbot.logger import HummingbotLogger
 from hummingbot.strategy.market_trading_pair_tuple import MarketTradingPairTuple
@@ -216,33 +214,9 @@ class LiquidityMiningStrategy(StrategyPyBase):
         df.sort_values(by=["Market"], inplace=True)
         return df
 
-    async def miner_status_df(self) -> pd.DataFrame:
-        """
-        Return the miner status (payouts, rewards, liquidity, etc.) in a DataFrame
-        """
-        data = []
-        g_sym = self._client_config_map.global_token.global_token_symbol
-        columns = ["Market", "Payout", "Reward/wk", "Liquidity", "Yield/yr", "Max spread"]
-        campaigns = await get_campaign_summary(self._exchange.display_name, list(self._market_infos.keys()))
-        for market, campaign in campaigns.items():
-            reward = await RateOracle.get_instance().get_value(
-                amount=campaign.reward_per_wk, base_token=campaign.payout_asset
-            )
-            data.append([
-                market,
-                campaign.payout_asset,
-                f"{g_sym}{reward:.0f}",
-                f"{g_sym}{campaign.liquidity_usd:.0f}",
-                f"{campaign.apy:.2%}",
-                f"{campaign.spread_max:.2%}%"
-            ])
-        df = pd.DataFrame(data=data, columns=columns).replace(np.nan, '', regex=True)
-        df.sort_values(by=["Market"], inplace=True)
-        return df
-
     async def format_status(self) -> str:
         """
-        Return the budget, market, miner and order statuses.
+        Return the budget, market and order statuses.
         """
         if not self._ready_to_trade:
             return "Market connectors are not ready."
@@ -255,10 +229,6 @@ class LiquidityMiningStrategy(StrategyPyBase):
 
         market_df = self.market_status_df()
         lines.extend(["", "  Markets:"] + ["    " + line for line in market_df.to_string(index=False).split("\n")])
-
-        miner_df = await self.miner_status_df()
-        if not miner_df.empty:
-            lines.extend(["", "  Miner:"] + ["    " + line for line in miner_df.to_string(index=False).split("\n")])
 
         # See if there are any open orders.
         if len(self.active_orders) > 0:
