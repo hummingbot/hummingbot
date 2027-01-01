@@ -226,7 +226,8 @@ class LPRebalancer(ControllerBase):
 
         # Order executor tracking (for autoswap feature)
         self._swap_executor_id: Optional[str] = None
-        self._pending_swap_side: Optional[TradeType] = None  # LP side to create after swap completes
+        self._pending_swap_side: Optional[TradeType] = None
+        self._autoswap_insufficient_balance: bool = False  # LP side to create after swap completes
 
         # Track if initial position has been created (after that, always use side 1 or 2)
         self._initial_position_created: bool = False
@@ -289,6 +290,7 @@ class LPRebalancer(ControllerBase):
         Returns OrderExecutorConfig if swap is needed, None otherwise.
         Uses network's configured swapProvider via Gateway connector.
         """
+        self._autoswap_insufficient_balance = False
         if not self.config.autoswap:
             return None
 
@@ -345,12 +347,13 @@ class LPRebalancer(ControllerBase):
         # Buffer multiplier only applied to swap amount
         buffer_multiplier = Decimal("1") + (self.config.swap_buffer_pct / Decimal("100"))
 
-        # If any deficit, swap
+        # If any deficit, swap using only surplus above LP collateral (and native buffer)
         if base_deficit > 0 and quote_deficit <= 0:
-            # Need more base, have enough quote - BUY base with quote
+            # Need more base, have quote surplus - BUY base with quote surplus
             swap_amount = base_deficit * buffer_multiplier
             required_quote = swap_amount * current_price * Decimal("1.02")
-            if quote_balance >= required_quote:
+            quote_surplus = -quote_deficit
+            if quote_surplus >= required_quote:
                 self.logger().info(
                     f"Autoswap: BUY {swap_amount:.6f} {self._base_token} "
                     f"(deficit={base_deficit:.6f} + {self.config.swap_buffer_pct}% buffer)"
@@ -365,14 +368,17 @@ class LPRebalancer(ControllerBase):
                 )
             else:
                 self.logger().warning(
-                    f"Autoswap: insufficient quote ({quote_balance:.6f}) to buy {swap_amount:.6f} base"
+                    f"Autoswap: insufficient quote surplus ({quote_surplus:.6f}, "
+                    f"balance={quote_balance:.6f}, reserved={quote_balance - quote_surplus:.6f}) to buy {swap_amount:.6f} base"
                 )
+                self._autoswap_insufficient_balance = True
                 return None
 
         elif quote_deficit > 0 and base_deficit <= 0:
-            # Need more quote, have enough base - SELL base for quote
+            # Need more quote, have base surplus - SELL base surplus for quote
             swap_amount = (quote_deficit / current_price) * buffer_multiplier
-            if base_balance >= swap_amount * Decimal("1.02"):
+            base_surplus = -base_deficit
+            if base_surplus >= swap_amount * Decimal("1.02"):
                 self.logger().info(
                     f"Autoswap: SELL {swap_amount:.6f} {self._base_token} for ~{quote_deficit:.6f} {self._quote_token}"
                 )
@@ -386,8 +392,10 @@ class LPRebalancer(ControllerBase):
                 )
             else:
                 self.logger().warning(
-                    f"Autoswap: insufficient base ({base_balance:.6f}) to sell for {quote_deficit:.6f} quote"
+                    f"Autoswap: insufficient base surplus ({base_surplus:.6f}, "
+                    f"balance={base_balance:.6f}, reserved={base_balance - base_surplus:.6f}) to sell for {quote_deficit:.6f} quote"
                 )
+                self._autoswap_insufficient_balance = True
                 return None
 
         elif base_deficit > 0 and quote_deficit > 0:
@@ -396,10 +404,17 @@ class LPRebalancer(ControllerBase):
                 f"Autoswap: cannot swap - both tokens in deficit (side=RANGE). "
                 f"Total deficit: {total_deficit_quote:.2f} {self._quote_token}"
             )
+            self._autoswap_insufficient_balance = True
             return None
 
         # No swap needed
         return None
+
+    def _clear_last_closed_amounts(self):
+        self._last_closed_base_amount = None
+        self._last_closed_quote_amount = None
+        self._last_closed_base_fee = None
+        self._last_closed_quote_fee = None
 
     def _trigger_balance_update(self):
         """Trigger a balance update on the connector after position changes."""
@@ -509,6 +524,7 @@ class LPRebalancer(ControllerBase):
                         ))
                         self._initial_position_created = True
                         self._pending_balance_update = True
+                        self._clear_last_closed_amounts()
             else:
                 close_type = swap_executor.close_type if swap_executor else "unknown"
                 self.logger().error(
@@ -661,6 +677,11 @@ class LPRebalancer(ControllerBase):
                         executor_config=swap_config
                     ))
                     return actions
+                elif self._autoswap_insufficient_balance:
+                    self.logger().warning(
+                        "Autoswap: skipping LP position creation due to insufficient balance/surplus"
+                    )
+                    return actions
                 else:
                     self.logger().info("Autoswap: no swap needed, balances sufficient")
 
@@ -678,10 +699,7 @@ class LPRebalancer(ControllerBase):
             self._pending_balance_update = True
 
             # Clear closed position amounts after LP position is created
-            self._last_closed_base_amount = None
-            self._last_closed_quote_amount = None
-            self._last_closed_base_fee = None
-            self._last_closed_quote_fee = None
+            self._clear_last_closed_amounts()
 
             return actions
 
