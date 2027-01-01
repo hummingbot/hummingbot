@@ -565,8 +565,8 @@ class LighterPerpetualDerivative(PerpetualDerivativePyBase):
             return 0, Decimal("-1"), Decimal("-1")
 
         rate = self._safe_decimal(latest.get("rate", "-1"))
-        timestamp_ms = int(latest.get("timestamp", 0))
-        return timestamp_ms * 1e-3, rate, payment
+        timestamp = int(latest.get("timestamp", 0))
+        return timestamp, rate, payment
 
     async def _get_last_traded_price(self, trading_pair: str) -> float:
         if trading_pair not in self._markets_by_trading_pair:

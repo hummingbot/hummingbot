@@ -346,15 +346,13 @@ class LighterPerpetualDerivativeTests(AbstractPerpetualDerivativeTests.Perpetual
 
     @property
     def funding_payment_mock_response(self):
-        # lighter returns timestamp in ms, converts to seconds via * 1e-3
-        # target_funding_payment_timestamp = 1000 → need timestamp_ms = 1_000_000
-        timestamp_ms = int(self.target_funding_payment_timestamp * 1000)
+        # lighter returns the funding payment timestamp in seconds
         return {
             "position_fundings": [
                 {
                     "change": str(self.target_funding_payment_payment_amount),
                     "rate": str(self.target_funding_payment_funding_rate),
-                    "timestamp": str(timestamp_ms),
+                    "timestamp": self.target_funding_payment_timestamp,
                 }
             ]
         }
@@ -1201,11 +1199,11 @@ class LighterPerpetualDerivativeTests(AbstractPerpetualDerivativeTests.Perpetual
     async def test_lighter_fetch_last_fee_payment_with_entry(self):
         self.exchange._api_get = AsyncMock(
             return_value={
-                "position_fundings": [{"change": "1.5", "rate": "0.0002", "timestamp": "1000000"}]
+                "position_fundings": [{"change": "1.5", "rate": "0.0002", "timestamp": 1788343200}]
             }
         )
         ts, rate, amount = await self.exchange._fetch_last_fee_payment(self.trading_pair)
-        self.assertEqual(1000.0, ts)  # 1_000_000 ms * 1e-3 = 1000 s
+        self.assertEqual(1788343200, ts)  # seconds, 2026-09-02 10:00 UTC
         self.assertEqual(Decimal("0.0002"), rate)
         self.assertEqual(Decimal("1.5"), amount)
 
