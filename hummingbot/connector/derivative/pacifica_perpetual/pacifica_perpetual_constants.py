@@ -45,6 +45,9 @@ CREATE_LIMIT_ORDER_PATH_URL = "/orders/create"
 # Default maximum slippage tolerance for market orders (percentage string, e.g. "5" = 5%)
 MARKET_ORDER_MAX_SLIPPAGE = "5"
 
+# Funding is paid every hour, and the "funding" rate of the prices endpoint and stream covers one hour
+FUNDING_INTERVAL_SECONDS = 60 * 60
+
 # WebSocket Channels
 
 WS_ORDER_BOOK_SNAPSHOT_CHANNEL = "book"

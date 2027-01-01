@@ -24,6 +24,7 @@ from hummingbot.connector.perpetual_derivative_py_base import PerpetualDerivativ
 from hummingbot.connector.trading_rule import TradingRule
 from hummingbot.connector.utils import combine_to_hb_trading_pair, get_new_numeric_client_order_id
 from hummingbot.core.data_type.common import OrderType, PositionAction, PositionMode, PositionSide, TradeType
+from hummingbot.core.data_type.funding_info import FundingInfoUpdate
 from hummingbot.core.data_type.in_flight_order import InFlightOrder, OrderState, OrderUpdate, TradeUpdate
 from hummingbot.core.data_type.order_book_tracker_data_source import OrderBookTrackerDataSource
 from hummingbot.core.data_type.trade_fee import AddedToCostTradeFee, TokenAmount, TradeFeeBase
@@ -70,6 +71,7 @@ class BackpackPerpetualDerivative(PerpetualDerivativePyBase):
         self._leverage = None  # Will be fetched on first use
         self._leverage_initialized = False
         self._position_mode = None
+        self._funding_interval_hours_by_pair: Dict[str, Optional[int]] = {}
         super().__init__(balance_asset_limit, rate_limits_share_pct)
         # Backpack exposes no balance websocket stream, so available balance is refreshed only by the
         # REST collateralQuery poll (~5s). real_time_balance_update = False lets the base class bridge
@@ -462,9 +464,32 @@ class BackpackPerpetualDerivative(PerpetualDerivativePyBase):
                                 min_price_increment=Decimal(tick_size),
                                 min_base_amount_increment=Decimal(step_size),
                                 min_notional_size=Decimal(min_notional)))
+                self._refresh_funding_interval(trading_pair=trading_pair, market=rule)
             except Exception:
                 self.logger().exception(f"Error parsing the trading pair rule {rule}. Skipping.")
         return retval
+
+    async def funding_interval_hours(self, trading_pair: str) -> Optional[int]:
+        # The trading-rules poll stores the interval of every perpetual market. It is run here only if it has not
+        # stored one for the pair yet, so the markets list is not requested when the data is already there.
+        if trading_pair not in self._funding_interval_hours_by_pair:
+            await self._update_trading_rules()
+        return self._funding_interval_hours_by_pair.get(trading_pair)
+
+    def _refresh_funding_interval(self, trading_pair: str, market: Dict[str, Any]) -> None:
+        # "fundingInterval" is per market, in milliseconds, and null for some markets. It can change while the
+        # connector runs and the markPrice stream does not carry it, so it is kept current from the markets list
+        # that is polled with the trading rules. Only PERP rows get here: the SPOT row of the same pair carries a
+        # fundingInterval of its own.
+        funding_interval_ms = market.get("fundingInterval")
+        funding_interval_hours = (
+            int(Decimal(str(funding_interval_ms)) / Decimal(60 * 60 * 1000)) if funding_interval_ms else None
+        )
+        self._funding_interval_hours_by_pair[trading_pair] = funding_interval_hours
+        if funding_interval_hours and trading_pair in (self._trading_pairs or []):
+            self._perpetual_trading.funding_info_stream.put_nowait(
+                FundingInfoUpdate(trading_pair=trading_pair, funding_interval_hours=funding_interval_hours)
+            )
 
     async def _update_trading_fees(self):
         pass

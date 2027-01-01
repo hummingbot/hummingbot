@@ -216,6 +216,25 @@ class PacificaPerpetualAPIOrderBookDataSourceTests(IsolatedAsyncioWrapperTestCas
         self.assertEqual(Decimal("105400.00"), funding_info.index_price)
         self.assertAlmostEqual(0.000105, float(funding_info.rate), places=6)
 
+    @aioresponses()
+    async def test_funding_interval_is_one_hour_and_is_kept_after_a_websocket_update(self, mock_api):
+        url = f"{CONSTANTS.REST_URL}{CONSTANTS.GET_PRICES_PATH_URL}"
+        mock_api.get(url, body=json.dumps(self.get_funding_info_msg()))
+
+        funding_info = await self.data_source.get_funding_info(trading_pair=self.trading_pair)
+
+        self.assertEqual(1, funding_info.funding_interval_hours)
+
+        # the prices stream does not carry the interval
+        ws_message = self.get_funding_info_ws_msg()
+        ws_message["data"][0]["funding"] = "0.00021"
+        message_queue = asyncio.Queue()
+        await self.data_source._parse_funding_info_message(ws_message, message_queue)
+        funding_info.update(message_queue.get_nowait())
+
+        self.assertEqual(Decimal("0.00021"), funding_info.rate)
+        self.assertEqual(1, funding_info.funding_interval_hours)
+
     @patch("aiohttp.ClientSession.ws_connect", new_callable=AsyncMock)
     async def test_listen_for_subscriptions_subscribes_to_required_channels(self, ws_connect_mock):
         """Test that WebSocket subscribes to trades, orderbook, and funding channels"""
