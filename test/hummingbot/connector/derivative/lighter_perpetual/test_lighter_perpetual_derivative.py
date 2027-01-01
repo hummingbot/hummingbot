@@ -207,7 +207,8 @@ class LighterPerpetualDerivativeTests(AbstractPerpetualDerivativeTests.Perpetual
 
     @property
     def target_funding_info_rate(self):
-        return Decimal("3")
+        # funding_info_mock_response quotes "3" per 8 hours; funding info holds the hourly rate
+        return Decimal("0.375")
 
     @property
     def target_funding_payment_timestamp(self):

@@ -51,7 +51,9 @@ class LighterPerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
             params={"market_id": market.market_id},
         )
 
-        funding_rate = self._funding_rate_from_response(response=response, market_id=market.market_id)
+        # The REST "lighter" row is the rate per 8 hours, as a fraction (0.000096 = 0.0096% per 8 hours).
+        # FundingInfo holds the fraction per funding payment, and Lighter pays every hour.
+        funding_rate = self._funding_rate_from_response(response=response, market_id=market.market_id) / Decimal("8")
         mark_price = self._safe_decimal(market.raw_info.get("mark_price", market.raw_info.get("last_trade_price", "0")))
         index_price = self._safe_decimal(market.raw_info.get("index_price", market.raw_info.get("last_trade_price", mark_price)))
 
@@ -61,6 +63,7 @@ class LighterPerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
             mark_price=mark_price,
             next_funding_utc_timestamp=self._next_funding_utc_timestamp(),
             rate=funding_rate,
+            funding_interval_hours=CONSTANTS.FUNDING_INTERVAL_SECONDS // 3600,
         )
 
     async def _request_order_book_snapshot(self, trading_pair: str) -> Dict[str, Any]:
@@ -257,6 +260,9 @@ class LighterPerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
             rate = self._funding_rate_from_response(response=market_stats, market_id=market_id)
         else:
             rate = self._safe_decimal(rate)
+        # market_stats quotes its funding rates as a percentage per hour ("0.0012" = 0.0012% per hour). The value
+        # read above is still in that unit whichever key it came from, so it is converted to a fraction once, here.
+        rate = rate / Decimal("100")
 
         next_funding_timestamp = self._next_funding_utc_timestamp()
         funding_timestamp = market_stats.get("funding_timestamp")
@@ -314,6 +320,7 @@ class LighterPerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
         return Decimal(str(value))
 
     def _funding_rate_from_response(self, response: Any, market_id: int) -> Decimal:
+        # Returns the rate in the unit of the source it was read from. The callers convert it.
         direct_rate = None
         if isinstance(response, dict):
             direct_rate = response.get("rate", response.get("funding_rate"))
@@ -335,6 +342,11 @@ class LighterPerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
                     if int(item_market_id) != market_id:
                         continue
                 except (TypeError, ValueError):
+                    continue
+                # /api/v1/funding-rates ignores market_id and returns one row per venue for each market
+                # (binance, bybit, hyperliquid, lighter). Only Lighter's own row is Lighter's rate.
+                exchange = item.get("exchange")
+                if exchange is not None and exchange != "lighter":
                     continue
                 candidate = item.get("rate", item.get("funding_rate"))
                 if candidate is not None:
